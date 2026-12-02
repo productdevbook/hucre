@@ -145,6 +145,10 @@ export function writeWorkbookXml(
         attrs["comment"] = nr.comment
       }
 
+      if (nr.hidden) {
+        attrs["hidden"] = 1
+      }
+
       // A defined name holds a formula, not only a range — a named LAMBDA
       // is one — so newer functions get their `_xlfn.` here too (#597).
       dnElements.push(xmlElement("definedName", attrs, xmlEscape(addFuturePrefixes(nr.range))))

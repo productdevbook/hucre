@@ -514,6 +514,8 @@ export interface NamedRange {
   /** Scope: undefined = workbook level, string = sheet name */
   scope?: string
   comment?: string
+  /** Hidden from the Name Manager (`hidden="1"`); the name still resolves in formulas. */
+  hidden?: boolean
 }
 
 // ── Page Setup / Print ─────────────────────────────────────────────
