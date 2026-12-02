@@ -147,8 +147,8 @@ interface RowSaxState {
   currentRunText: string
   /** Implicit column counter for cells without r attribute */
   implicitCol: number
-  /** Whether the current cell's `<f>` had any text — an empty shared-formula `<f/>` does not count. */
-  cellHasFormulaText: boolean
+  /** Whether the current cell has a formula: `<f>` text, or a shared-formula `<f/>` with an `si`. */
+  cellHasFormula: boolean
   /** Columns of the current row's cells that `readXlsx` would count; see `cellCarriesData` in `worksheet.ts`. */
   rowContentCols: number[]
 }
@@ -175,7 +175,7 @@ function createRowSaxState(): RowSaxState {
     inlineRichTextParts: [],
     currentRunText: "",
     implicitCol: 0,
-    cellHasFormulaText: false,
+    cellHasFormula: false,
     rowContentCols: [],
   }
 }
@@ -225,7 +225,7 @@ function handleOpenTag(tag: string, attrs: Record<string, string>, s: RowSaxStat
         s.cellHasValue = false
         s.inlineText = ""
         s.inlineRichTextParts = []
-        s.cellHasFormulaText = false
+        s.cellHasFormula = false
       }
       break
     case "v":
@@ -235,7 +235,10 @@ function handleOpenTag(tag: string, attrs: Record<string, string>, s: RowSaxStat
       }
       break
     case "f":
-      if (s.inCell) s.inFormula = true
+      if (s.inCell) {
+        s.inFormula = true
+        if (attrs["t"] === "shared" && Number(attrs["si"]) >= 0) s.cellHasFormula = true
+      }
       break
     case "is":
       if (s.inCell) s.inInlineStr = true
@@ -260,7 +263,7 @@ function handleText(text: string, s: RowSaxState): void {
   if (s.inValue) {
     s.cellValueText += text
   } else if (s.inFormula) {
-    if (text !== "") s.cellHasFormulaText = true
+    if (text !== "") s.cellHasFormula = true
   } else if (s.inInlineT) {
     s.inlineText += text
   } else if (s.inInlineRT) {
@@ -300,7 +303,7 @@ function handleCloseTag(
           s.cellValueText,
           s.inlineText,
           s.inlineRichTextParts.length,
-          s.cellHasFormulaText,
+          s.cellHasFormula,
           s.cellStyleIndex,
           styles,
         )
@@ -309,8 +312,11 @@ function handleCloseTag(
         // `false`, an empty `t="str"` `""`, and `<c t="s"/>` the first
         // shared string — `Number("")` is 0 — in a row that had other
         // data, where `readXlsx` had nothing at that position.
+        // A boolean formula with no `<v>` has no cached result, not `false`; a
+        // boolean cell with no formula, a checkbox, is `false`. See #644.
+        const uncached = s.cellType === "b" && s.cellValueText === "" && s.cellHasFormula
         // A `t="str"` formula with no `<v>` has no cached result either. See #649.
-        const resolves = carries && (s.cellType !== "str" || s.cellHasValue)
+        const resolves = carries && !uncached && (s.cellType !== "str" || s.cellHasValue)
         const value = resolves
           ? resolveStreamCellValue(
               s.cellType,

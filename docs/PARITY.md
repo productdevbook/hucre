@@ -693,14 +693,17 @@ theme and inventing one would be answering a question the file did not
 ask. The same is true of any index past the end of the palette — Excel
 writes 81 for tooltip text.
 
-**A cell whose text is literally `_x0041_` reads back as `A` — in XLSX.**
-OOXML uses `_xHHHH_` to encode characters XML cannot hold, and hucre
-decodes it on read. Excel disambiguates by escaping a leading underscore
-as `_x005F_`; hucre deliberately does not, because doing so would mangle
-the far more common case of ordinary text that happens to contain an
-underscore. The ambiguity is accepted, and now written down.
+**A cell whose text is literally `_x0041_` is written as `_x005F_x0041_`
+— in XLSX.** OOXML uses `_xHHHH_` to encode characters XML cannot hold,
+and hucre decodes it on read. Excel disambiguates by escaping the
+underscore that opens a literal one as `_x005F_`, and so does hucre, for
+shared strings, inline strings and rich-text runs. Only an underscore
+that starts a `_xHHHH_` sequence is touched, so `snake_case_name`, `_x`
+and `x_0041_` are written exactly as given, and the text reads back
+unchanged (#666). It was once left unescaped for fear of mangling
+ordinary underscored text; escaping just that underscore does not.
 
-It is an OOXML convention and the loss is OOXML's alone. ODF has no
+The convention is OOXML's alone. ODF has no
 `_xHHHH_`, so the same string round-trips through ODS unchanged. The ODS
 writer used to borrow the spelling for carriage returns, which meant
 `"a\r\nb"` came back as `"a_x000D_\nb"` — and LibreOffice showed those

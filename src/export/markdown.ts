@@ -25,6 +25,17 @@ export interface MarkdownExportOptions {
    * the table. See #474.
    */
   escapeInline?: boolean
+  /**
+   * Put a space between each cell and its delimiters. Default: true.
+   * Set false for the compact `|a|b|` form. See #641.
+   */
+  padding?: boolean
+  /**
+   * Pad cells and the separator row to the column width. Default: true.
+   * Set false for the smallest output: cells are written as they are and
+   * the separator uses `-`, `:-`, `-:` or `:-:`. See #641.
+   */
+  alignDelimiters?: boolean
 }
 
 /**
@@ -88,31 +99,54 @@ function detectAlignment(
   return "left"
 }
 
+interface Layout {
+  padding: boolean
+  alignDelimiters: boolean
+}
+
 /** Build the separator row (e.g., | --- | ---: |) */
-function buildSeparator(alignments: Array<"left" | "center" | "right">, widths: number[]): string {
+function buildSeparator(
+  alignments: Array<"left" | "center" | "right">,
+  widths: number[],
+  layout: Layout,
+): string {
+  const edge = layout.padding ? " " : ""
+  const e = edge.length
   const parts = alignments.map((align, i) => {
     const w = Math.max(widths[i], 3)
-    // Each cell in padCell is: " " + content(w chars) + " " = w + 2 chars total
-    // Separator must match that width exactly
-    if (align === "right") return " " + "-".repeat(w) + ":"
-    if (align === "center") return ":" + "-".repeat(w) + ":"
-    return " " + "-".repeat(w) + " "
+    if (!layout.alignDelimiters) {
+      if (align === "right") return edge + "-:" + edge
+      if (align === "center") return edge + ":-:" + edge
+      return edge + "-" + edge
+    }
+    // Each cell from padCell is w chars plus the edge on both sides; the
+    // separator must match that width exactly.
+    if (align === "right") return edge + "-".repeat(w - 1 + e) + ":"
+    if (align === "center") return ":" + "-".repeat(w - 2 + 2 * e) + ":"
+    return edge + "-".repeat(w) + edge
   })
   return "|" + parts.join("|") + "|"
 }
 
 /** Pad a cell value to a given width according to alignment */
-function padCell(value: string, width: number, align: "left" | "center" | "right"): string {
+function padCell(
+  value: string,
+  width: number,
+  align: "left" | "center" | "right",
+  layout: Layout,
+): string {
+  const edge = layout.padding ? " " : ""
+  if (!layout.alignDelimiters) return edge + value + edge
   if (align === "right") {
-    return " " + value.padStart(width) + " "
+    return edge + value.padStart(width) + edge
   }
   if (align === "center") {
     const totalPad = width - value.length
     const leftPad = Math.floor(totalPad / 2)
     const rightPad = totalPad - leftPad
-    return " " + " ".repeat(leftPad) + value + " ".repeat(rightPad) + " "
+    return edge + " ".repeat(leftPad) + value + " ".repeat(rightPad) + edge
   }
-  return " " + value.padEnd(width) + " "
+  return edge + value.padEnd(width) + edge
 }
 
 /**
@@ -127,7 +161,10 @@ export function toMarkdown(sheet: Sheet, options?: MarkdownExportOptions): strin
     alignment: options?.alignment ?? [],
     maxWidth: options?.maxWidth ?? 50,
     escapeInline: options?.escapeInline ?? true,
+    padding: options?.padding ?? true,
+    alignDelimiters: options?.alignDelimiters ?? true,
   }
+  const layout: Layout = { padding: opts.padding, alignDelimiters: opts.alignDelimiters }
 
   const rows = sheet.rows
   if (!rows || rows.length === 0) return ""
@@ -176,31 +213,31 @@ export function toMarkdown(sheet: Sheet, options?: MarkdownExportOptions): strin
 
   if (opts.hasHeaderRow) {
     // Header row
-    const headerCells = formatted[0].map((val, c) => padCell(val, widths[c], alignments[c]))
+    const headerCells = formatted[0].map((val, c) => padCell(val, widths[c], alignments[c], layout))
     lines.push("|" + headerCells.join("|") + "|")
 
     // Separator row
-    lines.push(buildSeparator(alignments, widths))
+    lines.push(buildSeparator(alignments, widths, layout))
 
     // Data rows
     for (let r = 1; r < formatted.length; r++) {
-      const cells = formatted[r].map((val, c) => padCell(val, widths[c], alignments[c]))
+      const cells = formatted[r].map((val, c) => padCell(val, widths[c], alignments[c], layout))
       lines.push("|" + cells.join("|") + "|")
     }
   } else {
     // No header: generate a generic header from column indices
     const headerCells: string[] = []
     for (let c = 0; c < numCols; c++) {
-      headerCells.push(padCell(String(c + 1), widths[c], alignments[c]))
+      headerCells.push(padCell(String(c + 1), widths[c], alignments[c], layout))
     }
     lines.push("|" + headerCells.join("|") + "|")
 
     // Separator row
-    lines.push(buildSeparator(alignments, widths))
+    lines.push(buildSeparator(alignments, widths, layout))
 
     // All rows as data
     for (const row of formatted) {
-      const cells = row.map((val, c) => padCell(val, widths[c], alignments[c]))
+      const cells = row.map((val, c) => padCell(val, widths[c], alignments[c], layout))
       lines.push("|" + cells.join("|") + "|")
     }
   }
