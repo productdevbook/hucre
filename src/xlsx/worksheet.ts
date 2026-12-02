@@ -34,7 +34,7 @@ import type { ParsedStyles } from "./styles"
 import type { Relationship } from "./relationships"
 import { resolveStyle, isDateStyle } from "./styles"
 import { cloneCellStyle } from "../_style"
-import { PAPER_SIZE_REVERSE } from "./worksheet-writer"
+import { EXCEL_ERRORS, PAPER_SIZE_REVERSE } from "./worksheet-writer"
 import { dateToSerial, serialToDate } from "../_date"
 import { parseSax, parseSaxStream, decodeOoxmlEscapes, type SaxHandlers } from "../xml/parser"
 import { MAX_CELL_MAP_ENTRIES, MAX_COL_INDEX, MAX_ROW_INDEX, MAX_TOTAL_CELLS } from "../limits"
@@ -1491,54 +1491,88 @@ function worksheetParser(
     }
 
     for (const hl of rawHyperlinks) {
-      const pos = parseCellRef(hl.ref)
-      const key = `${pos.row},${pos.col}`
-
-      // Get or create cell in the cells map
-      let cell = cells.get(key)
-      if (!cell) {
-        cell = {
-          value: (rows[pos.row] && rows[pos.row][pos.col]) ?? null,
-          type: "string",
-        }
-        // Far fewer hyperlinks than cells in any real file, but this is
-        // the other place `cells` grows and the check is one comparison.
-        assertCellMapCapacity(cells, key, name)
-        cells.set(key, cell)
+      // `ref` is a cell or a block of cells; the link applies to each of them (#645).
+      const span = parseRangeRef(hl.ref)
+      if (
+        !Number.isInteger(span.startRow) ||
+        !Number.isInteger(span.endRow) ||
+        !Number.isInteger(span.startCol) ||
+        !Number.isInteger(span.endCol) ||
+        span.startRow < 0 ||
+        span.startCol < 0 ||
+        span.endRow > MAX_ROW_INDEX ||
+        span.endCol > MAX_COL_INDEX
+      ) {
+        continue
       }
 
-      const hyperlink: Hyperlink = { target: "" }
+      // A range can span the whole grid; only the part inside `ctx.range` is read.
+      const firstRow = rangeFilter ? Math.max(span.startRow, rangeFilter.startRow) : span.startRow
+      const lastRow = rangeFilter ? Math.min(span.endRow, rangeFilter.endRow) : span.endRow
+      const firstCol = rangeFilter ? Math.max(span.startCol, rangeFilter.startCol) : span.startCol
+      const lastCol = rangeFilter ? Math.min(span.endCol, rangeFilter.endCol) : span.endCol
 
-      if (hl.location) {
-        // Internal hyperlink, or an anchor inside the external document its
-        // r:id points at, where the relationship is still the target. See #646.
-        hyperlink.location = hl.location
-        hyperlink.target = (hl.rId && relMap.get(hl.rId)) || hl.location
-      } else if (hl.rId) {
-        // External hyperlink — resolve from relationships
-        const target = relMap.get(hl.rId)
-        if (target) {
-          hyperlink.target = target
-        } else {
-          // The cell keeps a hyperlink with an empty target, which reads as
-          // a link that goes nowhere rather than as a missing relationship.
-          // See #474.
-          ctx.onWarning?.({
-            code: "unresolved-hyperlink",
-            message:
-              `Cell ${hl.ref} links through ${hl.rId}, which the sheet's ` +
-              "relationships do not define. Read with an empty target.",
-            sheet: ctx.sheetName,
-            row: pos.row,
-            col: pos.col,
-          })
+      let warned = false
+      for (let row = firstRow; row <= lastRow; row++) {
+        for (let col = firstCol; col <= lastCol; col++) {
+          const key = `${row},${col}`
+
+          // Get or create cell in the cells map
+          let cell = cells.get(key)
+          if (!cell) {
+            const value = (rows[row] && rows[row][col]) ?? null
+            cell = {
+              value,
+              type:
+                typeof value === "number"
+                  ? "number"
+                  : typeof value === "boolean"
+                    ? "boolean"
+                    : value instanceof Date
+                      ? "date"
+                      : "string",
+            }
+            // Far fewer hyperlinks than cells in any real file, but this is
+            // the other place `cells` grows and the check is one comparison.
+            assertCellMapCapacity(cells, key, name)
+            cells.set(key, cell)
+          }
+
+          const hyperlink: Hyperlink = { target: "" }
+
+          if (hl.location) {
+            // Internal hyperlink, or an anchor inside the external document its
+            // r:id points at, where the relationship is still the target. See #646.
+            hyperlink.location = hl.location
+            hyperlink.target = (hl.rId && relMap.get(hl.rId)) || hl.location
+          } else if (hl.rId) {
+            // External hyperlink — resolve from relationships
+            const target = relMap.get(hl.rId)
+            if (target) {
+              hyperlink.target = target
+            } else if (!warned) {
+              warned = true
+              // The cell keeps a hyperlink with an empty target, which reads as
+              // a link that goes nowhere rather than as a missing relationship.
+              // See #474.
+              ctx.onWarning?.({
+                code: "unresolved-hyperlink",
+                message:
+                  `Cell ${hl.ref} links through ${hl.rId}, which the sheet's ` +
+                  "relationships do not define. Read with an empty target.",
+                sheet: ctx.sheetName,
+                row: firstRow,
+                col: firstCol,
+              })
+            }
+          }
+
+          if (hl.tooltip) hyperlink.tooltip = hl.tooltip
+          if (hl.display) hyperlink.display = hl.display
+
+          cell.hyperlink = hyperlink
         }
       }
-
-      if (hl.tooltip) hyperlink.tooltip = hl.tooltip
-      if (hl.display) hyperlink.display = hl.display
-
-      cell.hyperlink = hyperlink
     }
 
     const sheet: Sheet = {
@@ -2253,7 +2287,10 @@ function processCell(
     isCheckbox ||
     cellType === "error" ||
     cellType === "formula" ||
-    cellType === "richText"
+    cellType === "richText" ||
+    // Text that reads like an error token: the cell's type is all that
+    // tells the writer not to turn it into an error cell. See #640.
+    (cellType === "string" && typeof value === "string" && EXCEL_ERRORS.has(value))
 
   if (hasDetails) {
     const cell: Cell = {

@@ -343,6 +343,14 @@ The flag is honoured only when the cached string is a known error token
 whose token is outside both sets is therefore rewritten as `t="str"`: the
 text survives, its error type does not.
 
+A plain text cell is told apart from an error cell the same way. A string
+equal to an error token written bare is still an error cell, but
+`type: "string"` on the cell now writes it as text. The reader reports
+text that reads like an error token (`#N/A` stored as a string) as a
+`cells` entry with `type: "string"`, so `readXlsx` → `writeXlsx` keeps
+it as text instead of turning it into an error. `writeXlsxStream` has no
+per-cell type and still writes such a string as an error. See #640.
+
 ### ISO-8601 date cells
 
 `ST_CellType` (§18.18.11) has seven members and the reader's switch had
@@ -696,6 +704,12 @@ seven characters too, since to anything but Excel that is all they are.
 ODS now writes `&#13;`, which is what XML gives you for this: a character
 reference is not subject to the end-of-line normalisation of §2.11, so it
 survives any conforming parse.
+
+The characters XML 1.0 cannot hold at all — the C0 controls other than
+tab, LF and CR, and U+FFFE and U+FFFF — have no ODS spelling. A character
+reference cannot carry them either, so the ODS writers drop them: a string
+with a `\u0001` in it comes back from ODS without it. XLSX keeps them as
+`_xHHHH_`.
 
 **Serial 60 collapses onto 59.** Serial 60 in the 1900 system is the
 Lotus 1-2-3 phantom 29 February 1900, a date that does not exist. It has

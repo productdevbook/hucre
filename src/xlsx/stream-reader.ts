@@ -360,6 +360,20 @@ function rowHasContent(s: RowSaxState, range: RangeFilter | undefined): boolean 
 
 // ── Streaming row parser via SAX (async — ReadableStream) ──────────
 
+/**
+ * Rows the parser may run ahead of the consumer before it stops pulling.
+ *
+ * The SAX handlers are synchronous, so the parser can only pause between
+ * chunks; `PARSE_SLICE_BYTES` keeps that gap small. Without a bound a
+ * consumer slower than the parser got the whole sheet queued as
+ * `StreamRow`s, which is the memory the streaming reader exists to avoid.
+ * See #668.
+ */
+const MAX_PENDING_ROWS = 1024
+
+/** Largest piece of an upstream chunk handed to the parser in one pull. */
+const PARSE_SLICE_BYTES = 64 * 1024
+
 async function* parseWorksheetRowsStreaming(
   stream: ReadableStream<Uint8Array>,
   sharedStrings: SharedString[],
@@ -373,6 +387,13 @@ async function* parseWorksheetRowsStreaming(
   let resolve: (() => void) | null = null
   let done = false
   let aborted = false
+  let resumeParser: (() => void) | null = null
+  const releaseParser = (): void => {
+    if (resumeParser) {
+      resumeParser()
+      resumeParser = null
+    }
+  }
 
   // Wrap the source reader so we can short-circuit chunk pulls (and cancel
   // the underlying ZIP/decompression stream) once a stop condition fires.
@@ -382,19 +403,34 @@ async function* parseWorksheetRowsStreaming(
   const cancelSource = (reason?: unknown): void => {
     sourceReader.cancel(reason).catch(() => {})
   }
+  let held: Uint8Array | null = null
   const cancellable = new ReadableStream<Uint8Array>({
     async pull(controller) {
+      while (!aborted && pendingRows.length >= MAX_PENDING_ROWS) {
+        await new Promise<void>((r) => {
+          resumeParser = r
+        })
+      }
       if (aborted) {
         controller.close()
         return
       }
       try {
-        const { done: rDone, value } = await sourceReader.read()
-        if (rDone) {
-          controller.close()
-          return
+        if (!held) {
+          const { done: rDone, value } = await sourceReader.read()
+          if (rDone) {
+            controller.close()
+            return
+          }
+          held = value
         }
-        controller.enqueue(value)
+        if (held.length > PARSE_SLICE_BYTES) {
+          controller.enqueue(held.subarray(0, PARSE_SLICE_BYTES))
+          held = held.subarray(PARSE_SLICE_BYTES)
+        } else {
+          controller.enqueue(held)
+          held = null
+        }
       } catch (err) {
         controller.error(err)
       }
@@ -489,7 +525,9 @@ async function* parseWorksheetRowsStreaming(
   try {
     while (!done || pendingRows.length > 0) {
       if (pendingRows.length > 0) {
-        yield pendingRows.shift()!
+        const next = pendingRows.shift()!
+        if (pendingRows.length < MAX_PENDING_ROWS / 2) releaseParser()
+        yield next
       } else if (!done) {
         await new Promise<void>((r) => {
           resolve = r
@@ -501,6 +539,7 @@ async function* parseWorksheetRowsStreaming(
     // before the stream finished. Cancellation is idempotent — if we've
     // already cancelled because of maxRows/range, this is a no-op.
     aborted = true
+    releaseParser()
     cancelSource()
   }
 
