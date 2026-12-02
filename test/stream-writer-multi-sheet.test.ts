@@ -3,6 +3,7 @@ import {
   writeXlsxStream,
   writeXlsxStreamSheets,
   type XlsxStreamRow,
+  type XlsxStreamSheet,
 } from "../src/xlsx/stream-writer"
 import { readXlsx } from "../src/xlsx/reader"
 import { ZipReader } from "../src/zip/reader"
@@ -290,6 +291,75 @@ describe("writeXlsxStreamSheets", () => {
 
     expect(wb.sheets[0]!.rows[0]![0]).toEqual(date)
     expect(wb.sheets[1]!.rows[0]![0]).toEqual(date)
+  })
+})
+
+describe("writeXlsxStreamSheets — lazy sheet list", () => {
+  it("accepts an async iterable of sheets", async () => {
+    async function* sheets(): AsyncGenerator<XlsxStreamSheet> {
+      yield { name: "First", rows: [["a"]] }
+      yield { name: "Last", rows: [["b"]] }
+    }
+
+    const wb = await readXlsx(await drain(writeXlsxStreamSheets(sheets())))
+
+    expect(wb.sheets.map((sheet) => sheet.name)).toEqual(["First", "Last"])
+    expect(wb.sheets[1]!.rows).toEqual([["b"]])
+  })
+
+  it("accepts a sync iterable of sheets", async () => {
+    const wb = await readXlsx(
+      await drain(writeXlsxStreamSheets(new Set([{ name: "Only", rows: [[1]] }]))),
+    )
+
+    expect(wb.sheets.map((sheet) => sheet.name)).toEqual(["Only"])
+  })
+
+  it("does not pull the next sheet before the previous one is drained", async () => {
+    const log: string[] = []
+    async function* sheets(): AsyncGenerator<XlsxStreamSheet> {
+      log.push("pull one")
+      yield { name: "One", rows: [[1]] }
+      log.push("pull two")
+      yield { name: "Two", rows: [[2]] }
+    }
+
+    const stream = writeXlsxStreamSheets(sheets())
+    expect(log).toEqual([])
+    await drain(stream)
+    expect(log).toEqual(["pull one", "pull two"])
+  })
+
+  it("errors the stream on a duplicate name as it arrives", async () => {
+    async function* sheets(): AsyncGenerator<XlsxStreamSheet> {
+      yield { name: "Data", rows: [[1]] }
+      yield { name: "data", rows: [[2]] }
+    }
+
+    await expect(drain(writeXlsxStreamSheets(sheets()))).rejects.toThrow(InvalidArgumentError)
+  })
+
+  it("errors the stream on an invalid name as it arrives", async () => {
+    async function* sheets(): AsyncGenerator<XlsxStreamSheet> {
+      yield { name: "Good", rows: [[1]] }
+      yield { name: "with/slash", rows: [[2]] }
+    }
+
+    await expect(drain(writeXlsxStreamSheets(sheets()))).rejects.toThrow(InvalidArgumentError)
+  })
+
+  it("errors the stream when the source yields no sheet", async () => {
+    async function* sheets(): AsyncGenerator<XlsxStreamSheet> {}
+
+    await expect(drain(writeXlsxStreamSheets(sheets()))).rejects.toThrow(InvalidArgumentError)
+  })
+
+  it("errors the stream on an unusable row cap as the sheet arrives", async () => {
+    async function* sheets(): AsyncGenerator<XlsxStreamSheet> {
+      yield { name: "Data", rows: [[1]], maxRowsPerSheet: 1 }
+    }
+
+    await expect(drain(writeXlsxStreamSheets(sheets()))).rejects.toThrow(InvalidArgumentError)
   })
 })
 

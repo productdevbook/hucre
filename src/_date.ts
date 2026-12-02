@@ -197,9 +197,15 @@ export function isDateFormat(numFmt: string): boolean {
   // Normalize: strip locale prefix [$-xxx], color directives [Red], etc.
   let cleaned = numFmt.replace(/\[[$\-\w]*\]/g, "")
 
-  // Strip escaped characters (backslash + char) and quoted strings
-  cleaned = cleaned.replace(/\\./g, "")
-  cleaned = cleaned.replace(/"[^"]*"/g, "")
+  // Literals become a space, not nothing: h"h"mm must not collapse into hmm
+  cleaned = cleaned.replace(/\\./g, " ")
+  cleaned = cleaned.replace(/"[^"]*"/g, " ")
+  // Excel reads the m runs on both sides of a literal as one month token
+  const joined = numFmt
+    .replace(/\[[$\-\w]*\]/g, "")
+    .replace(/\\.|"[^"]*"/g, "")
+    .replace(/[*_]./g, "")
+    .toLowerCase()
 
   // Strip fill/repeat characters (*x, _x)
   cleaned = cleaned.replace(/[*_]./g, "")
@@ -251,7 +257,7 @@ export function isDateFormat(numFmt: string): boolean {
   // so a lone "m" or "mm" is NOT a date format.
   // However, "mmm" (abbreviated month name) or "mmmm" (full month name)
   // are always date formats.
-  if (/m{3,}/.test(lower)) {
+  if (/m{3,}/.test(lower) || /m{3,}/.test(joined)) {
     return true
   }
 
@@ -327,7 +333,7 @@ export function formatDate(date: Date, format: string, serial?: number): string 
 
   // Tokenize the format string to correctly distinguish month vs minute "m"/"mm".
   // We parse left to right, tracking whether the last date/time token was "h"/"hh".
-  const tokens = tokenize(format)
+  const { tokens, literals } = tokenize(format)
 
   // Elapsed-time totals (can exceed the usual ranges). Only meaningful when a
   // serial value is provided. Negative serials clamp to 0 for elapsed display.
@@ -341,11 +347,13 @@ export function formatDate(date: Date, format: string, serial?: number): string 
   // separators) OR an s/ss token (after, ignoring separators).
   const isMinute: boolean[] = Array.from({ length: tokens.length }, () => false)
   for (let t = 0; t < tokens.length; t++) {
+    if (literals.has(t)) continue
     const lt = tokens[t].toLowerCase()
     if (lt !== "m" && lt !== "mm") continue
     // Look backwards for an hour token (including elapsed [h])
     let backHour = false
     for (let k = t - 1; k >= 0; k--) {
+      if (literals.has(k)) continue
       const lk = tokens[k].toLowerCase()
       if (lk === "h" || lk === "hh" || /^\[h+\]$/.test(lk)) {
         backHour = true
@@ -357,6 +365,7 @@ export function formatDate(date: Date, format: string, serial?: number): string 
     // Look forwards for a seconds token
     let fwdSecond = false
     for (let k = t + 1; k < tokens.length; k++) {
+      if (literals.has(k)) continue
       const lk = tokens[k].toLowerCase()
       if (lk === "s" || lk === "ss") {
         fwdSecond = true
@@ -373,6 +382,11 @@ export function formatDate(date: Date, format: string, serial?: number): string 
   for (let t = 0; t < tokens.length; t++) {
     const token = tokens[t]
     const lower = token.toLowerCase()
+
+    if (literals.has(t)) {
+      result += token
+      continue
+    }
 
     // Elapsed-time tokens [h]/[hh]/[m]/[s] etc.
     if (token.startsWith("[") && token.endsWith("]")) {
@@ -469,8 +483,9 @@ export function formatDate(date: Date, format: string, serial?: number): string 
  *             hh, h, ss, s, .0/.00/.000, AM/PM, A/P
  * Quoted strings and backslash-escaped chars are treated as literals.
  */
-function tokenize(format: string): string[] {
+function tokenize(format: string): { tokens: string[]; literals: Set<number> } {
   const tokens: string[] = []
+  const literals = new Set<number>()
   let i = 0
 
   while (i < format.length) {
@@ -508,6 +523,7 @@ function tokenize(format: string): string[] {
         i++
       }
       i++ // skip closing quote
+      literals.add(tokens.length)
       tokens.push(literal)
       continue
     }
@@ -516,6 +532,7 @@ function tokenize(format: string): string[] {
     if (format[i] === "\\") {
       i++
       if (i < format.length) {
+        literals.add(tokens.length)
         tokens.push(format[i])
         i++
       }
@@ -565,7 +582,7 @@ function tokenize(format: string): string[] {
     i++
   }
 
-  return tokens
+  return { tokens, literals }
 }
 
 /**
@@ -589,8 +606,8 @@ const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\
 export function reviveIsoDate(value: string): Date | null {
   const trimmed = value.trim()
   if (!ISO_DATE_RE.test(trimmed)) return null
-  const d = new Date(trimmed)
-  return Number.isNaN(d.getTime()) ? null : d
+  // A time without a zone is UTC, as for every other date hucre reads.
+  return parseUtcDefaultDateTime(trimmed) ?? null
 }
 
 /**
