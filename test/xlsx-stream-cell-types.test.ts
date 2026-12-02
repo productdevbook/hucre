@@ -72,7 +72,8 @@ const CELLS = [
   `<c r="L1" t="e"><f>1/0</f><v>#DIV/0!</v></c>`,
   `<c r="M1"><f>1+1</f><v>2</v></c>`,
   `<c r="N1" t="b"><f>TRUE()</f><v>1</v></c>`,
-  `<c r="O1"><f t="shared" si="0"/></c>`,
+  `<c r="O1"><f t="shared" ref="O1:P1" si="0">1+1</f><v>2</v></c>`,
+  `<c r="P1"><f t="shared" si="0"/><v>2</v></c>`,
   `<c r="Q1" t="s"><v>9</v></c>`,
   `<c r="R1" t="inlineStr"><is><t></t></is></c>`,
 ].join("")
@@ -107,6 +108,7 @@ describe("streamXlsxRows with cellTypes", () => {
     expect(row.types![11]).toBe("formula")
     expect(row.formulaResultTypes![11]).toBe("error")
     expect(row.types![14]).toBe("formula")
+    expect(row.types![15]).toBe("formula")
   })
 
   it("leaves types out unless asked", async () => {
