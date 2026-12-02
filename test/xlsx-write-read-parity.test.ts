@@ -17,7 +17,7 @@
 import { describe, expect, it } from "vitest"
 import { readXlsx, writeXlsx } from "../src/xlsx"
 import { ZipReader } from "../src/zip"
-import type { Sheet, WriteOptions, WriteSheet, Workbook } from "../src/_types"
+import type { ReadOptions, Sheet, WriteOptions, WriteSheet, Workbook } from "../src/_types"
 
 // ── Register shapes ──────────────────────────────────────────────────
 
@@ -35,6 +35,8 @@ interface Probe<T> {
   expected?: unknown
   /** Extra fields the probe needs to be meaningful (e.g. `data` needs `columns`). */
   with?: Partial<WriteSheet>
+  /** Read options this field only comes back under (e.g. `columnRanges`). */
+  readOptions?: ReadOptions
 }
 
 /**
@@ -98,6 +100,25 @@ const SHEET_FIELDS: { [K in keyof Required<WriteSheet>]: Entry<WriteSheet[K]> } 
         { width: 12, outlineLevel: undefined },
       ],
       bodyStyle: { numFmt: "0.000", font: { bold: true, size: 13, name: "Georgia" } },
+    },
+  },
+
+  columnRanges: {
+    value: [{ start: 1, end: 16383, width: 12, hidden: true, style: { numFmt: "0.000" } }],
+    readOptions: { columnRanges: true },
+    read: (sheet) => ({
+      ranges: sheet.columnRanges?.map((r) => ({
+        start: r.start,
+        end: r.end,
+        width: r.width,
+        hidden: r.hidden,
+        numFmt: r.style?.numFmt,
+      })),
+      columns: sheet.columns,
+    }),
+    expected: {
+      ranges: [{ start: 1, end: 16383, width: 12, hidden: true, numFmt: "0.000" }],
+      columns: undefined,
     },
   },
 
@@ -560,17 +581,19 @@ describe("xlsx write → read parity", () => {
     const bytes = await writeXlsx(fixture)
     const workbook = await readXlsx(bytes, { readStyles: true })
 
-    const byName = new Map(workbook.sheets.map((s) => [s.name, s]))
     const failures: string[] = []
 
     for (const [key, entry] of SHEET_ENTRIES) {
       if (isOneWay(entry)) continue
-      const sheet = byName.get(key)
+      const parsed = entry.readOptions
+        ? await readXlsx(bytes, { readStyles: true, ...entry.readOptions })
+        : workbook
+      const sheet = parsed.sheets.find((s) => s.name === key)
       if (!sheet) {
         failures.push(`WriteSheet.${key}: sheet "${key}" is missing from the parsed workbook`)
         continue
       }
-      const actual = entry.read(sheet, workbook)
+      const actual = entry.read(sheet, parsed)
       const expected = "expected" in entry ? entry.expected : entry.value
       try {
         expect(actual).toEqual(expected)

@@ -64,6 +64,7 @@ export interface SerializedSheet {
   rows: SerializedCellValue[][]
   cells?: Record<string, SerializedCell>
   columns?: Sheet["columns"]
+  columnRanges?: Sheet["columnRanges"]
   rowDefs?: Array<[number, RowDef]>
   merges?: Sheet["merges"]
   dataValidations?: Sheet["dataValidations"]
@@ -205,6 +206,7 @@ function serializeSheet(sheet: Sheet): SerializedSheet {
   }
 
   if (sheet.columns) out.columns = sheet.columns
+  if (sheet.columnRanges) out.columnRanges = sheet.columnRanges
 
   if (sheet.rowDefs) {
     out.rowDefs = Array.from(sheet.rowDefs.entries())
@@ -397,6 +399,7 @@ function deserializeSheet(ss: SerializedSheet): Sheet {
   }
 
   if (ss.columns) sheet.columns = ss.columns
+  if (ss.columnRanges) sheet.columnRanges = ss.columnRanges
 
   if (ss.rowDefs) {
     sheet.rowDefs = new Map(ss.rowDefs)

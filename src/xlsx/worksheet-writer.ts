@@ -11,6 +11,7 @@ import type {
   CellValue,
   CellStyle,
   ColumnDef,
+  ColumnRange,
   ConditionalRule,
   DataValidation,
   SheetProtection,
@@ -122,7 +123,22 @@ export interface ColumnRun {
  * attribute matches, so what Excel sees is unchanged.
  */
 export function coalesceColumns(runs: ColumnRun[]): string[] {
-  const out: string[] = []
+  return columnSpans(runs).map(spanElement)
+}
+
+/** A `<col>` as it will be written: 1-based `min`/`max` and the attributes after them. */
+interface ColumnSpan {
+  min: number
+  max: number
+  attrs: Record<string, string | number | boolean>
+}
+
+function spanElement(span: ColumnSpan): string {
+  return xmlSelfClose("col", { min: span.min, max: span.max, ...span.attrs })
+}
+
+function columnSpans(runs: ColumnRun[]): ColumnSpan[] {
+  const out: ColumnSpan[] = []
   let i = 0
   while (i < runs.length) {
     const first = runs[i]!
@@ -137,10 +153,93 @@ export function coalesceColumns(runs: ColumnRun[]): string[] {
       last = runs[j]!.index
       j++
     }
-    out.push(xmlSelfClose("col", { min: first.index + 1, max: last + 1, ...first.attrs }))
+    out.push({ min: first.index + 1, max: last + 1, attrs: first.attrs })
     i = j
   }
   return out
+}
+
+/** The parts of `min..max` that no interval in `taken` covers. */
+function freeIntervals(min: number, max: number, taken: Array<[number, number]>) {
+  const out: Array<[number, number]> = []
+  let from = min
+  for (const [a, b] of [...taken].sort((x, y) => x[0] - y[0])) {
+    if (b < from) continue
+    if (a > max) break
+    if (a > from) out.push([from, a - 1])
+    from = Math.max(from, b + 1)
+    if (from > max) break
+  }
+  if (from <= max) out.push([from, max])
+  return out
+}
+
+/**
+ * Serialize `<col>` elements for per-column definitions and column ranges.
+ * A column the per-column definitions emit wins over a range, which is split
+ * around it, and the earlier of two ranges wins: Excel rejects a file whose
+ * `<col>` elements overlap. See #651.
+ */
+export function serializeColumns(
+  runs: ColumnRun[],
+  ranges: ColumnRange[] | undefined,
+  styles: StylesCollector,
+  defaultColWidth?: number,
+): string[] {
+  const spans = columnSpans(runs)
+  if (ranges && ranges.length > 0) {
+    const taken = spans.map((s): [number, number] => [s.min, s.max])
+    for (const range of ranges) {
+      validateColumnIndex(range.start)
+      validateColumnIndex(range.end)
+      if (range.end < range.start) {
+        throw new InvalidArgumentError(
+          `Column range ${range.start}..${range.end} ends before it starts`,
+        )
+      }
+      const free = freeIntervals(range.start + 1, range.end + 1, taken)
+      if (free.length === 0) continue
+      const attrs = rangeAttributes(range, styles, defaultColWidth)
+      if (!attrs) continue
+      for (const [min, max] of free) {
+        spans.push({ min, max, attrs })
+        taken.push([min, max])
+      }
+    }
+    spans.sort((a, b) => a.min - b.min)
+  }
+  return spans.map(spanElement)
+}
+
+function rangeAttributes(
+  range: ColumnRange,
+  styles: StylesCollector,
+  defaultColWidth: number | undefined,
+): Record<string, string | number | boolean> | undefined {
+  const styleId = range.style ? styles.addStyle(range.style) : 0
+  if (
+    range.width === undefined &&
+    !range.hidden &&
+    !range.outlineLevel &&
+    !range.collapsed &&
+    !range.autoWidth &&
+    styleId === 0
+  ) {
+    return undefined
+  }
+  const attrs: Record<string, string | number | boolean> = {}
+  if (range.width !== undefined) {
+    attrs["width"] = range.width
+    attrs["customWidth"] = true
+  } else {
+    attrs["width"] = defaultColWidth ?? DEFAULT_COL_WIDTH
+  }
+  if (styleId !== 0) attrs["style"] = styleId
+  if (range.hidden) attrs["hidden"] = true
+  if (range.outlineLevel) attrs["outlineLevel"] = range.outlineLevel
+  if (range.collapsed) attrs["collapsed"] = true
+  if (range.autoWidth) attrs["bestFit"] = true
+  return attrs
 }
 
 export function colToLetter(col: number): string {
@@ -560,10 +659,14 @@ export function writeWorksheetXml(
   parts.push(xmlSelfClose("sheetFormatPr", formatPrAttrs))
 
   // ── Columns ──
-  if (sheet.columns && sheet.columns.length > 0) {
+  if (
+    (sheet.columns && sheet.columns.length > 0) ||
+    (sheet.columnRanges && sheet.columnRanges.length > 0)
+  ) {
     const colRuns: ColumnRun[] = []
-    for (let i = 0; i < sheet.columns.length; i++) {
-      const col = sheet.columns[i]
+    const columns = sheet.columns ?? []
+    for (let i = 0; i < columns.length; i++) {
+      const col = columns[i]
 
       // Calculate auto-width if requested and no explicit width is set
       let effectiveWidth = col.width
@@ -622,7 +725,7 @@ export function writeWorksheetXml(
         colRuns.push({ index: i, attrs: colAttrs })
       }
     }
-    const colElements = coalesceColumns(colRuns)
+    const colElements = serializeColumns(colRuns, sheet.columnRanges, styles, sheet.defaultColWidth)
     if (colElements.length > 0) {
       parts.push(xmlElement("cols", undefined, colElements))
     }

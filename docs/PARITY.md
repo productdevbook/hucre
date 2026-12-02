@@ -619,6 +619,24 @@ are all identical back into one `<col min max>`. A B:XFD template therefore
 round-trips as one element, not 16,383. Columns that differ are not merged,
 so the merge changes the XML, never what Excel shows. Fixed in #622.
 
+**`readXlsx(input, { columnRanges: true })` returns the ranges as stored.**
+Expanding costs one `ColumnDef` and one style clone per column, so a
+whole-column format (`B:XFD`, a single `<col min="2" max="16384">`) came back
+as 16,383 of each (#651). With `columnRanges` on, `Sheet.columnRanges` holds
+one `{ start, end, width?, hidden?, outlineLevel?, collapsed?, autoWidth?, style? }`
+per `<col>` element (`start` and `end` are 0-based and inclusive), `style` is one
+record shared by the whole range, and `Sheet.columns` carries no `<col>`-derived
+entries. The default is off and the default read is unchanged.
+
+`WriteSheet.columnRanges` writes each range as one `<col min max>` with its style
+registered once, in `writeXlsx`, `saveXlsx` and the stream writers. Where it
+overlaps an entry of `columns`, the `columns` entry wins and the range is split
+around it, so no two `<col>` elements overlap; of two overlapping ranges the
+earlier wins. `autoWidth` on a range is written as `bestFit="1"` and is not
+measured. `insertColumns`, `deleteColumns` and `hideColumns` operate on
+`columns` only and leave `columnRanges` alone; `cloneSheet` copies it. XLSX
+only: `readOds`, `readXls` and `readXlsb` ignore the option.
+
 ### A `<dataValidation>` with no `type` reads as `type: "none"`
 
 `type` is optional in the schema and defaults to `none` (§18.3.1.32), which
@@ -983,6 +1001,7 @@ _wrong_.
 | `password`             |    yes     |     —     |    yes     |     —     |
 | `maxRows`              |    yes     |    yes    |     —      |     —     |
 | `range`                |    yes     |    yes    |     —      |     —     |
+| `columnRanges`         |    yes     |    n/a    |    n/a     |    n/a    |
 
 `n/a` means the option cannot apply: ODS stores ISO date strings, so
 there is no 1900/1904 system to pick and no serial to return, neither
