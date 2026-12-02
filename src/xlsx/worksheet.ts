@@ -34,7 +34,7 @@ import type { ParsedStyles } from "./styles"
 import type { Relationship } from "./relationships"
 import { resolveStyle, isDateStyle } from "./styles"
 import { cloneCellStyle } from "../_style"
-import { PAPER_SIZE_REVERSE } from "./worksheet-writer"
+import { EXCEL_ERRORS, PAPER_SIZE_REVERSE } from "./worksheet-writer"
 import { dateToSerial, serialToDate } from "../_date"
 import { parseSax, parseSaxStream, decodeOoxmlEscapes, type SaxHandlers } from "../xml/parser"
 import { MAX_CELL_MAP_ENTRIES, MAX_COL_INDEX, MAX_ROW_INDEX, MAX_TOTAL_CELLS } from "../limits"
@@ -2245,7 +2245,10 @@ function processCell(
     isCheckbox ||
     cellType === "error" ||
     cellType === "formula" ||
-    cellType === "richText"
+    cellType === "richText" ||
+    // Text that reads like an error token: the cell's type is all that
+    // tells the writer not to turn it into an error cell. See #640.
+    (cellType === "string" && typeof value === "string" && EXCEL_ERRORS.has(value))
 
   if (hasDetails) {
     const cell: Cell = {

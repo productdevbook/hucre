@@ -7,6 +7,7 @@ import type {
   AutoFilterColumn,
   RowDef,
   WriteSheet,
+  CellType,
   CellValue,
   CellStyle,
   ColumnDef,
@@ -308,6 +309,11 @@ export function writeSharedStringsXml(sharedStrings: SharedStringsCollector): st
  */
 export interface ResolvedCell {
   value: CellValue
+  /**
+   * `"string"` writes a string equal to an error token as text. Any other
+   * type, or none, leaves that string an error cell.
+   */
+  type?: CellType
   style?: CellStyle
   checkbox?: boolean
   formula?: string
@@ -369,7 +375,7 @@ const DATE_STYLE_CACHE = /* @__PURE__ */ new WeakMap<CellStyle, CellStyle>()
  * `#SPILL!` read out of a real workbook came back as a *shared string*
  * on the way in again, losing its error type entirely (#423).
  */
-const EXCEL_ERRORS = new Set([
+export const EXCEL_ERRORS = new Set([
   "#VALUE!",
   "#REF!",
   "#N/A",
@@ -996,6 +1002,7 @@ function resolveRows(sheet: WriteSheet): Array<Array<ResolvedCell | null>> {
       const existing = row[c]
       row[c] = {
         value: cellOverride.value ?? existing?.value ?? null,
+        type: cellOverride.type ?? existing?.type,
         style: cellOverride.style ?? existing?.style ?? rowStyle(r),
         checkbox: cellOverride.checkbox ?? existing?.checkbox,
         formula: cellOverride.formula ?? existing?.formula,
@@ -1099,6 +1106,7 @@ export function serializeCell(
     formulaRef,
     formulaDynamic,
     richText,
+    type,
   } = resolved
 
   // Determine style index
@@ -1237,7 +1245,7 @@ export function serializeCell(
   }
 
   // Error value (e.g. #VALUE!, #REF!, #N/A, #NAME?, #NULL!, #DIV/0!, #NUM!)
-  if (typeof value === "string" && EXCEL_ERRORS.has(value)) {
+  if (typeof value === "string" && type !== "string" && EXCEL_ERRORS.has(value)) {
     return simpleCell(ref, styleIdx, "e", value)
   }
 
