@@ -777,6 +777,11 @@ ECMA-376 while Excel defines these ids differently (MS-OI29500 §18.8.30:
 ECMA `#,##0 ;(#,##0)` vs Excel `#,##0_);(#,##0)`, ECMA `mmss.0` vs Excel
 `mm:ss.0`), so mapping the code back to the id would change the rendering.
 
+A code the opened file also declares as a custom `<numFmt>` is written
+custom everywhere, even for the cells that used the built-in id: the
+save cannot tell which of the two each cell meant, so a file holding id 14
+and a custom `m/d/yyyy` loses the locale behaviour on those id-14 cells.
+
 ## ODS
 
 ODS reads and writes the same narrow model, so **ODS → ODS is lossless**.
