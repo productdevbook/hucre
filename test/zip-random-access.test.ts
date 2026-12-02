@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 import { ParseError, ZipError } from "../src/errors"
 import { MAX_CENTRAL_DIRECTORY_BYTES } from "../src/limits"
 import type { RandomAccessInput } from "../src/_types"
+import { readCentralDirectory, readEocd } from "../src/zip/central-directory"
 import { ZipReader } from "../src/zip/reader"
 import { ZipWriter } from "../src/zip/writer"
 import { zipStream } from "../src/zip/stream-writer"
@@ -233,9 +234,13 @@ describe("RandomAccessZip — a hostile directory cannot buy an allocation", () 
 
   it("holds the directory to maxBufferedBytes too", async () => {
     const bytes = await viaStreamWriter(sampleParts())
-    await expect(RandomAccessZip.open(counting(bytes), { maxBufferedBytes: 64 })).rejects.toThrow(
+    const src = counting(bytes)
+    // Admits the tail read (bytes.length), then rejects tail + centralDirSize
+    // before issuing the central-directory read.
+    await expect(RandomAccessZip.open(src, { maxBufferedBytes: bytes.length })).rejects.toThrow(
       /Raise `maxInputBytes`/,
     )
+    expect(src.reads).toEqual([[0, bytes.length]])
   })
 
   it("refuses an entry whose stated size would exceed the buffer budget, before reading it", async () => {
@@ -393,7 +398,28 @@ describe("RandomAccessZip — the remaining shapes", () => {
     const z = new ZipWriter()
     z.add("empty.xml", new Uint8Array(0))
     z.add("stored.bin", enc.encode("ab"), { compress: false })
-    const bytes = await z.build()
+    const raw = await z.build()
+    // ZipWriter writes empty inputs as STORE (method 0); set empty.xml's
+    // compression method to DEFLATE (8) in both headers so the zero-size
+    // DEFLATE branches in extract and extractStream are actually exercised.
+    const bytes = raw.slice()
+    const v = new DataView(bytes.buffer)
+    v.setUint16(8, 8, true)
+    const eocdRec = readEocd(bytes, 0)
+    v.setUint16(eocdRec.centralDirOffset + 10, 8, true)
+    const [emptyEntry, storedEntry] = readCentralDirectory(
+      bytes,
+      eocdRec.centralDirOffset,
+      eocdRec.entryCount,
+    )
+    expect(emptyEntry).toMatchObject({
+      fileName: "empty.xml",
+      compressionMethod: 8,
+      compressedSize: 0,
+      uncompressedSize: 0,
+    })
+    expect(storedEntry).toMatchObject({ fileName: "stored.bin", compressionMethod: 0 })
+
     const zip = await RandomAccessZip.open(counting(bytes))
     for (const path of ["empty.xml", "stored.bin"]) {
       const expected = await new ZipReader(bytes).extract(path)

@@ -152,8 +152,12 @@ function directory(bytes: Uint8Array): CentralDirEntry[] {
 /** Where an entry's body sits, from its local header. */
 function bodyRange(bytes: Uint8Array, e: CentralDirEntry): [number, number] {
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  const start = e.localHeaderOffset + 30 + v.getUint16(e.localHeaderOffset + 26, true)
-  return [start, start + v.getUint16(e.localHeaderOffset + 28, true) + e.compressedSize]
+  const start =
+    e.localHeaderOffset +
+    30 +
+    v.getUint16(e.localHeaderOffset + 26, true) +
+    v.getUint16(e.localHeaderOffset + 28, true)
+  return [start, start + e.compressedSize]
 }
 
 // ── Parity on files hucre did not write ──────────────────────────────
@@ -172,7 +176,8 @@ describe("streamXlsxRows yields the same rows from every input and layout", () =
     const names = fixtureFiles.map((f) => f.split(/[/\\]/).pop()!)
     expect(names.some((n) => n.startsWith("excel-"))).toBe(true)
     expect(names.some((n) => n.startsWith("openpyxl-"))).toBe(true)
-    expect(names.some((n) => !n.startsWith("excel-") && !n.startsWith("openpyxl-"))).toBe(true)
+    // Provenance: test/fixtures/third-party/README.md lists basic-values.xlsx as an ExcelJS fixture.
+    expect(names).toContain("basic-values.xlsx")
   })
 
   for (const file of fixtureFiles) {
@@ -417,7 +422,9 @@ describe("random access reads only what the sheet needs", HEAVY, () => {
     const bytes = await zipParts(parts, SHEETS_FIRST, true)
     const src = counting(bytes)
     const gen = streamXlsxRows(src, { sheet: "Decoy" })
-    await gen.next()
+    const first = await gen.next()
+    expect(first.done).toBe(false)
+    expect(first.value?.index).toBe(0)
     const sheet2 = directory(bytes).find((e) => e.fileName === "xl/worksheets/sheet2.xml")!
     expect(src.requested()).toBeLessThan(sheet2.compressedSize / 2)
     await gen.return()
@@ -447,7 +454,9 @@ describe("a ReadableStream with data descriptors streams when metadata comes fir
     const bytes = await zipParts(parts, METADATA_FIRST, true)
     const { stream, pulled } = pulledStream(bytes)
     const gen = streamXlsxRows(stream)
-    await gen.next()
+    const first = await gen.next()
+    expect(first.done).toBe(false)
+    expect(first.value?.index).toBe(0)
     expect(pulled()).toBeLessThan(bytes.length / 4)
     await gen.return()
   })
@@ -604,7 +613,11 @@ describe("a ReadableStream with data descriptors streams when metadata comes fir
     for (const zeroLocalSizes of [true, false]) {
       const bytes = base.slice()
       const view = new DataView(bytes.buffer)
-      view.setUint16(sheet.localHeaderOffset + 6, view.getUint16(sheet.localHeaderOffset + 6, true) | 0x08, true)
+      view.setUint16(
+        sheet.localHeaderOffset + 6,
+        view.getUint16(sheet.localHeaderOffset + 6, true) | 0x08,
+        true,
+      )
       if (zeroLocalSizes) {
         view.setUint32(sheet.localHeaderOffset + 14, 0, true)
         view.setUint32(sheet.localHeaderOffset + 18, 0, true)
@@ -792,11 +805,14 @@ describe("random access keeps the readers' limits", () => {
 
   it("reads maxDecompressedBytes: 0 as the default, as it reads maxInputBytes: 0", async () => {
     const bytes = await zipParts(workbookParts(200), METADATA_FIRST)
+    const sheetsFirst = await zipParts(workbookParts(200), SHEETS_FIRST)
     const expected = await collect(streamXlsxRows(bytes))
-    const opts = { maxDecompressedBytes: 0 }
+    const opts = { maxDecompressedBytes: 0, maxInputBytes: 0 }
     expect(await collect(streamXlsxRows(bytes, opts))).toEqual(expected)
     expect(await collect(streamXlsxRows(counting(bytes), opts))).toEqual(expected)
     expect(await collect(streamXlsxRows(pulledStream(bytes).stream, opts))).toEqual(expected)
+    // Sheets-first ReadableStream exercises drainToBuffer(maxInputBytes: 0).
+    expect(await collect(streamXlsxRows(pulledStream(sheetsFirst).stream, opts))).toEqual(expected)
     expect((await readXlsx(bytes, opts)).sheets[0]!.rows).toHaveLength(200)
   })
 
@@ -821,9 +837,9 @@ describe("random access keeps the readers' limits", () => {
     const small = await zipParts(workbookParts(50), SHEETS_FIRST)
     expect(small.length).toBeLessThan(65_577)
     const expected = await collect(streamXlsxRows(small))
-    expect(
-      await collect(streamXlsxRows(counting(small), { maxInputBytes: small.length })),
-    ).toEqual(expected)
+    expect(await collect(streamXlsxRows(counting(small), { maxInputBytes: small.length }))).toEqual(
+      expected,
+    )
     // A workbook strictly larger than maxInputBytes whose directory still trips the
     // budget must continue to fail rather than reading whole.
     await expect(
