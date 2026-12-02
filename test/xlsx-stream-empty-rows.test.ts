@@ -95,10 +95,6 @@ describe("rows that carry no cell value are not yielded", () => {
     ["an empty boolean cell", `<row r="2"><c r="A2" t="b"/></row>`],
     ["an empty formula-string result", `<row r="2"><c r="A2" t="str"><v></v></c></row>`],
     ["an empty `<v/>`", `<row r="2"><c r="A2"><v/></c></row>`],
-    [
-      "a shared-formula cell with neither formula text nor value",
-      `<row r="2"><c r="A2"><f t="shared" si="0"/></c></row>`,
-    ],
   ])("%s", async (_label, row2) => {
     const bytes = await workbook(
       `<row r="1">${VALUE("A1", 1)}</row>${row2}<row r="3">${VALUE("A3", 3)}</row>`,
@@ -122,6 +118,12 @@ describe("rows that carry something are yielded, even when it resolves to null",
     // An empty inline string is still a string (see #492's carve-out).
     ["an empty inline string", `<row r="2"><c r="A2" t="inlineStr"><is><t></t></is></c></row>`, ""],
     ["an error cell", `<row r="2"><c r="A2" t="e"><v>#N/A</v></c></row>`, "#N/A"],
+    // A follower of a shared range is part of the formula, not a bare cell. See #644.
+    [
+      "a shared-formula cell with neither formula text nor value",
+      `<row r="2"><c r="A2"><f t="shared" si="0"/></c></row>`,
+      null,
+    ],
   ])("%s", async (_label, row2, value) => {
     const bytes = await workbook(`<row r="1">${VALUE("A1", 1)}</row>${row2}`)
 

@@ -203,6 +203,10 @@ export function parseCellRef(ref: string): { row: number; col: number } {
  * both ways: an out-of-range shared-string index resolves to null and
  * still counts, and `<c t="b"/>` resolves to `false` and does not.
  *
+ * A shared-formula follower is `<f t="shared" si="0"/>` with no text: it
+ * carries the formula even with no `<v>` and no `s`, or the shared range
+ * reads back with a hole in it. See #644.
+ *
  * `inlineRunCount` is not implied by `cellType === "inlineStr"`: an
  * `<is>` is read whatever `t` says, so `<c><is><r><t/></r></is></c>`
  * has a run, no text and no inline type, and counts only through it.
@@ -212,7 +216,7 @@ export function cellCarriesData(
   valueText: string,
   inlineText: string,
   inlineRunCount: number,
-  hasFormulaText: boolean,
+  hasFormula: boolean,
   styleIndex: number,
   styles: ParsedStyles | null,
 ): boolean {
@@ -220,7 +224,7 @@ export function cellCarriesData(
     valueText !== "" ||
     inlineText !== "" ||
     inlineRunCount > 0 ||
-    hasFormulaText ||
+    hasFormula ||
     cellType === "e" ||
     // An empty *inline* string is still a string. The producer
     // wrote `t="inlineStr"` and an `<is>` to say so, which is
@@ -1211,7 +1215,7 @@ function worksheetParser(
                 cellValueText,
                 inlineText,
                 inlineRichText.length,
-                cellFormulaText !== "",
+                cellFormulaText !== "" || (cellFormulaType === "shared" && cellFormulaSi >= 0),
                 cellStyleIndex,
                 ctx.styles,
               ) ||
@@ -2151,7 +2155,11 @@ function processCell(
     }
     case "b": {
       // Boolean
-      value = valueText === "1" || valueText.toLowerCase() === "true"
+      // A formula with no `<v>` has no cached result, not `false`. See #644.
+      value =
+        formula !== undefined && valueText === ""
+          ? null
+          : valueText === "1" || valueText.toLowerCase() === "true"
       // `!== undefined` for the shared-formula slave, as in the "str" arm.
       cellType = formula !== undefined ? "formula" : "boolean"
       if (formula !== undefined) formulaResult = value
@@ -2226,7 +2234,7 @@ function processCell(
     case "n":
     default: {
       // Number (explicit or implied)
-      if (valueText === "" && !formula) {
+      if (valueText === "" && formula === undefined) {
         // Empty cell
         value = null
         cellType = "empty"
