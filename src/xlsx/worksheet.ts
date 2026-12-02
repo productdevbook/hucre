@@ -126,6 +126,8 @@ export interface WorksheetContext {
   maxTotalCells?: number
   /** Skip the dense grid and return cells only; see ReadOptions.sparse. */
   sparse?: boolean
+  /** Return `<col>` elements as ranges; see ReadOptions.columnRanges. */
+  columnRanges?: boolean
   /** Name of the sheet being parsed, so a warning can say where it was. */
   sheetName?: string
   /** Where a dropped reference is reported; see ReadOptions.onWarning. */
@@ -136,6 +138,11 @@ export interface WorksheetContext {
    * metadata part — see {@link isDynamicArrayCm}.
    */
   dynamicArrayCm?: Set<number>
+  /**
+   * Maps a cell's one-based `vm` index to the {@link CellImage.id} of the
+   * picture placed in it. Undefined when the package has no in-cell pictures.
+   */
+  inCellPictures?: ReadonlyMap<number, string>
 }
 
 /**
@@ -432,6 +439,7 @@ function worksheetParser(
 
   // Column definitions (width, hidden, outlineLevel, collapsed) parsed from <col> elements
   const columnDefs: import("../_types").ColumnDef[] = []
+  const columnRanges: import("../_types").ColumnRange[] = []
   let defaultRowHeight: number | undefined
   let defaultColWidth: number | undefined
   let inCols = false
@@ -497,6 +505,7 @@ function worksheetParser(
   let cellFormulaSi = -1 // shared formula index
   let cellFormulaRef = "" // formula ref range
   let cellFormulaCm = false // dynamic array flag
+  let cellImageId: string | undefined // in-cell picture, resolved from `vm`
   let cellFormulaDataTable: DataTableFormula | undefined
   let inlineText = ""
 
@@ -537,6 +546,25 @@ function worksheetParser(
               ctx.readStyles && ctx.styles && styleIndex !== undefined && styleIndex >= 0
                 ? resolveStyle(ctx.styles, styleIndex)
                 : undefined
+
+            if (ctx.columnRanges) {
+              if (maxCol2 >= minCol) {
+                const range: import("../_types").ColumnRange = {
+                  start: minCol - 1,
+                  end: maxCol2 - 1,
+                }
+                if (width !== undefined && !Number.isNaN(width)) range.width = width
+                if (hidden) range.hidden = true
+                if (outlineLevel !== undefined && !Number.isNaN(outlineLevel) && outlineLevel > 0) {
+                  range.outlineLevel = outlineLevel
+                }
+                if (collapsed) range.collapsed = true
+                if (bestFit) range.autoWidth = true
+                if (columnStyle && Object.keys(columnStyle).length > 0) range.style = columnStyle
+                columnRanges.push(range)
+              }
+              break
+            }
 
             // Expand column range (min and max are 1-based in OOXML)
             for (let c = minCol; c <= maxCol2; c++) {
@@ -684,6 +712,8 @@ function worksheetParser(
             // which round-tripped with itself and with nothing else
             // (#423).
             cellFormulaCm = isDynamicArrayCm(attrs["cm"], ctx)
+            cellImageId =
+              attrs["vm"] === undefined ? undefined : ctx.inCellPictures?.get(Number(attrs["vm"]))
             inlineText = ""
             inlineRichText = []
           }
@@ -1226,17 +1256,19 @@ function worksheetParser(
 
             // `streamXlsxRows` calls the same `cellCarriesData`, so a
             // change to what counts belongs there, not beside it here.
-            const carriesValue = cellCarriesData(
-              cellType,
-              cellValueText,
-              inlineText,
-              inlineRichText.length,
-              cellFormulaText !== "" ||
-                (cellFormulaType === "shared" && cellFormulaSi >= 0) ||
-                cellFormulaDataTable !== undefined,
-              cellStyleIndex,
-              ctx.styles,
-            )
+            const carriesValue =
+              cellImageId !== undefined ||
+              cellCarriesData(
+                cellType,
+                cellValueText,
+                inlineText,
+                inlineRichText.length,
+                cellFormulaText !== "" ||
+                  (cellFormulaType === "shared" && cellFormulaSi >= 0) ||
+                  cellFormulaDataTable !== undefined,
+                cellStyleIndex,
+                ctx.styles,
+              )
             // `s` defaults to 0 (§18.3.1.4), so an empty cell with none is
             // the default format and counts under `readStyles` as `s="0"`
             // does, rather than leaving the column's format to fill it. See #647.
@@ -1267,6 +1299,7 @@ function worksheetParser(
                 inFormattedRow,
                 cellHasValue,
                 cellFormulaDataTable,
+                cellImageId,
               )
               // Track max dimensions
               if (effRow >= 0 && effCol >= 0) {
@@ -1619,6 +1652,9 @@ function worksheetParser(
 
     if (columnDefs.some((c) => Object.keys(c).length > 0)) {
       sheet.columns = columnDefs
+    }
+    if (columnRanges.length > 0) {
+      sheet.columnRanges = columnRanges
     }
     if (merges.length > 0) {
       sheet.merges = merges
@@ -2046,6 +2082,7 @@ function processCell(
   inFormattedRow?: boolean,
   hasValue = true,
   formulaDataTable?: DataTableFormula,
+  cellImage?: string,
 ): void {
   // When the `r` attribute is missing, fall back to implicit row/col position
   // (parity with the streaming reader).
@@ -2304,6 +2341,13 @@ function processCell(
     }
   }
 
+  // Excel stores a picture placed in a cell as an error (`#VALUE!`) with the
+  // picture behind `vm`; reading the error would hide that the cell is a picture.
+  if (cellImage !== undefined && formula === undefined) {
+    value = null
+    cellType = "empty"
+  }
+
   // Set the value in the rows array. In sparse mode there is no grid to
   // set it in: the whole point is that the bounding box is not paid for.
   // See #501.
@@ -2325,6 +2369,7 @@ function processCell(
     richText !== undefined ||
     (ctx.readStyles && ctx.styles && styleIndex >= 0) ||
     isCheckbox ||
+    cellImage !== undefined ||
     cellType === "error" ||
     cellType === "formula" ||
     cellType === "richText" ||
@@ -2339,6 +2384,9 @@ function processCell(
     }
     if (isCheckbox) {
       cell.checkbox = true
+    }
+    if (cellImage !== undefined) {
+      cell.cellImage = cellImage
     }
     if (formula !== undefined) {
       cell.formula = formula

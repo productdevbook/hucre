@@ -16,6 +16,7 @@ import type {
   CellValue,
   CellStyle,
   ColumnDef,
+  ColumnRange,
   ConditionalRule,
   FreezePane,
   MergeRange,
@@ -31,15 +32,16 @@ import { writeContentTypes } from "./content-types-writer"
 import { writeRootRels, writeWorkbookRels } from "./workbook-writer"
 import { createStylesCollector, type StylesCollector } from "./styles-writer"
 import {
-  coalesceColumns,
   createSharedStrings,
   DEFAULT_COL_WIDTH,
+  serializeColumns,
   writeSharedStringsXml,
   type ColumnRun,
 } from "./worksheet-writer"
 import {
   cellRef,
   columnCellStyle,
+  columnStyleLookup,
   hasRowAttributes,
   rowAttributes,
   serializeAutoFilter,
@@ -65,6 +67,8 @@ export interface StreamWriterOptions {
   name: string
   /** Column definitions */
   columns?: ColumnDef[]
+  /** Column ranges, each written as one `<col min max>`; see {@link WriteSheet.columnRanges}. */
+  columnRanges?: ColumnRange[]
   /** Freeze pane */
   freezePane?: FreezePane
   /** Outline summary placement, preserved on every rollover sheet. */
@@ -221,6 +225,8 @@ export interface XlsxStreamSheet {
   rows: AsyncIterable<XlsxStreamRow> | Iterable<XlsxStreamRow>
   /** Column definitions for this sheet. */
   columns?: ColumnDef[]
+  /** Column ranges for this sheet; see {@link StreamWriterOptions.columnRanges}. */
+  columnRanges?: ColumnRange[]
   /** Freeze pane for this sheet. */
   freezePane?: FreezePane
   /** Outline summary placement for this sheet, including its rollover sheets. */
@@ -276,6 +282,7 @@ const CHUNK_THRESHOLD = 64 * 1024
 
 interface RowSerializerOptions {
   columns?: ColumnDef[]
+  columnRanges?: ColumnRange[]
   dateSystem?: "1900" | "1904"
   inlineStrings?: boolean
   /**
@@ -297,14 +304,14 @@ interface RowSerializerOptions {
 class RowSerializer {
   readonly styles: StylesCollector
   readonly sharedStrings: SharedStringsCollector
-  private columns: ColumnDef[] | undefined
+  private columnStyle: (col: number) => CellStyle | undefined
   private is1904: boolean
   private inlineStrings: boolean
 
   constructor(options: RowSerializerOptions) {
     this.styles = options.styles ?? createStylesCollector()
     this.sharedStrings = options.sharedStrings ?? createSharedStrings()
-    this.columns = options.columns
+    this.columnStyle = columnStyleLookup(options.columns, options.columnRanges)
     this.is1904 = options.dateSystem === "1904"
     this.inlineStrings = options.inlineStrings ?? false
   }
@@ -321,7 +328,6 @@ class RowSerializer {
     const rowStyle = rowDef?.style
 
     for (let c = 0; c < values.length; c++) {
-      const colDef = this.columns?.[c]
       const raw = values[c]
       const styled = isStreamStyledCell(raw)
       const value = styled ? (raw.value ?? null) : (raw as CellValue)
@@ -330,7 +336,7 @@ class RowSerializer {
       // present is used whole, as in writeXlsx. The column's numFmt used to
       // be merged into an own style without one; the two writers then gave
       // one input two different xfs. See #616 and columnCellStyle.
-      const style: CellStyle | undefined = own || rowStyle || columnCellStyle(colDef)
+      const style: CellStyle | undefined = own || rowStyle || this.columnStyle(c)
 
       const cellXml = this.serializeCell(
         rowIndex,
@@ -398,6 +404,7 @@ class RowSerializer {
 /** Build sheetPr + sheetViews + sheetFormatPr + cols (same on every emitted sheet). */
 function buildSheetPrelude(
   columns: ColumnDef[] | undefined,
+  columnRanges: ColumnRange[] | undefined,
   freezePane: FreezePane | undefined,
   outlineProperties: OutlineProperties | undefined,
   styles: StylesCollector,
@@ -446,10 +453,11 @@ function buildSheetPrelude(
   parts.push(xmlSelfClose("sheetFormatPr", { defaultRowHeight: 15 }))
 
   // Columns
-  if (columns && columns.length > 0) {
+  if ((columns && columns.length > 0) || (columnRanges && columnRanges.length > 0)) {
     const colRuns: ColumnRun[] = []
-    for (let i = 0; i < columns.length; i++) {
-      const col = columns[i]
+    const defs = columns ?? []
+    for (let i = 0; i < defs.length; i++) {
+      const col = defs[i]
       // The column's format goes on `<col style>` as well as on the cells,
       // so it survives a read and applies to cells typed later, as in
       // writeXlsx (#439 §W). The xf is allocated here, before the cols are
@@ -474,7 +482,7 @@ function buildSheetPrelude(
         colRuns.push({ index: i, attrs: colAttrs })
       }
     }
-    const colElements = coalesceColumns(colRuns)
+    const colElements = serializeColumns(colRuns, columnRanges, columns, styles)
     if (colElements.length > 0) {
       parts.push(xmlElement("cols", undefined, colElements))
     }
@@ -581,6 +589,7 @@ function validateMaxRowsPerSheet(value: number): void {
 export class XlsxStreamWriter implements SpreadsheetStreamWriter {
   private sheetName: string
   private columns: ColumnDef[] | undefined
+  private columnRanges: ColumnRange[] | undefined
   private freezePane: FreezePane | undefined
   private outlineProperties: OutlineProperties | undefined
   private dateSystem: "1900" | "1904"
@@ -605,6 +614,7 @@ export class XlsxStreamWriter implements SpreadsheetStreamWriter {
   constructor(options: XlsxStreamWriterOptions) {
     this.sheetName = options.name
     this.columns = options.columns
+    this.columnRanges = options.columnRanges
     this.freezePane = options.freezePane
     this.outlineProperties = options.outlineProperties
     this.dateSystem = options.dateSystem ?? "1900"
@@ -614,6 +624,7 @@ export class XlsxStreamWriter implements SpreadsheetStreamWriter {
     this.merges = options.merges
     this.serializer = new RowSerializer({
       columns: options.columns,
+      columnRanges: options.columnRanges,
       dateSystem: this.dateSystem,
     })
 
@@ -705,6 +716,7 @@ export class XlsxStreamWriter implements SpreadsheetStreamWriter {
     // Build the same view/columns prelude for every emitted sheet.
     const sheetPrelude = buildSheetPrelude(
       this.columns,
+      this.columnRanges,
       this.freezePane,
       this.outlineProperties,
       this.serializer.styles,
@@ -838,6 +850,7 @@ export function writeXlsxStream(
   const {
     name,
     columns,
+    columnRanges,
     freezePane,
     outlineProperties,
     rowDefs,
@@ -853,6 +866,7 @@ export function writeXlsxStream(
         name,
         rows,
         columns,
+        columnRanges,
         freezePane,
         outlineProperties,
         rowDefs,
@@ -973,6 +987,7 @@ async function* xlsxStreamEntries(
 
     const serializer = new RowSerializer({
       columns: sheet.columns,
+      columnRanges: sheet.columnRanges,
       dateSystem,
       inlineStrings,
       styles,
@@ -980,6 +995,7 @@ async function* xlsxStreamEntries(
     })
     const prelude = buildSheetPrelude(
       sheet.columns,
+      sheet.columnRanges,
       sheet.freezePane,
       sheet.outlineProperties,
       styles,

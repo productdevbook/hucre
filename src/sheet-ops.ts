@@ -575,7 +575,8 @@ function shiftDeletedRangeRows(range: string, rowIndex: number, count: number): 
 /**
  * Insert columns at the given position (0-based), shifting existing columns right.
  * Updates merge ranges, data validations, conditional rules, auto filter,
- * images, column defs, and cells Map keys.
+ * images, column defs, and cells Map keys. `Sheet.columnRanges` is not shifted:
+ * column operations work on `columns` only.
  *
  * An insert that would push nonblank cells off the sheet throws before
  * anything is mutated, the way Excel refuses it; formatting pushed off the
@@ -1063,6 +1064,7 @@ export function hideRows(
 
 /**
  * Set column hidden state for `count` columns starting at `startCol`.
+ * Works on `Sheet.columns`; `Sheet.columnRanges` is left alone.
  * @param hidden - Default true. Pass false to unhide.
  */
 export function hideColumns(
@@ -1115,6 +1117,7 @@ function cloneCell(cell: Cell): Cell {
   if (cell.formulaRef !== undefined) result.formulaRef = cell.formulaRef
   if (cell.formulaDataTable !== undefined) result.formulaDataTable = { ...cell.formulaDataTable }
   if (cell.formulaDynamic !== undefined) result.formulaDynamic = cell.formulaDynamic
+  if (cell.cellImage !== undefined) result.cellImage = cell.cellImage
   if (cell.richText)
     result.richText = cell.richText.map((r) => ({
       text: r.text,
@@ -1164,6 +1167,13 @@ export function cloneSheet(sheet: Sheet, newName: string): Sheet {
     cloned.columns = sheet.columns.map((col) => ({
       ...col,
       style: col.style ? cloneCellStyle(col.style) : undefined,
+    }))
+  }
+
+  if (sheet.columnRanges) {
+    cloned.columnRanges = sheet.columnRanges.map((range) => ({
+      ...range,
+      style: range.style ? cloneCellStyle(range.style) : undefined,
     }))
   }
 

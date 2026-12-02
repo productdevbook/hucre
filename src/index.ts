@@ -374,6 +374,7 @@ export type {
   // Sheet
   Sheet,
   ColumnDef,
+  ColumnRange,
   RowDef,
   MergeRange,
   DataValidation,

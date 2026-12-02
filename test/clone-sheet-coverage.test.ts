@@ -39,6 +39,7 @@ const FULL_CELL: Required<Cell> = {
   formulaRef: "A1:A9",
   formulaDataTable: { r1: "B1", r2: "B2", dt2D: true, dtr: false, del1: false, del2: true },
   formulaDynamic: true,
+  cellImage: "xl/media/image1.png",
   richText: [{ text: "hi", font: { italic: true, color: { rgb: "FF0000" } } }],
   hyperlink: { target: "https://example.com", tooltip: "go" },
   comment: { text: "note", author: "Ada" },
@@ -54,6 +55,7 @@ const FULL_SHEET: Required<Sheet> = {
   ],
   cells: new Map<string, Cell>([["0,0", FULL_CELL]]),
   columns: [{ width: 12, style: { font: { name: "Arial" } } }],
+  columnRanges: [{ start: 1, end: 16383, width: 12, style: { font: { name: "Arial" } } }],
   rowDefs: new Map([[0, { height: 30, hidden: true, style: { numFmt: "0.00" } }]]),
   defaultRowHeight: 24,
   defaultColWidth: 18,
@@ -133,6 +135,8 @@ describe("cloneSheet carries every field of Sheet", () => {
     expect(copy.timelines![0]).not.toBe(FULL_SHEET.timelines[0])
     expect(copy.threadedComments![0]).not.toBe(FULL_SHEET.threadedComments[0])
     expect(copy.rowDefs!.get(0)!.style).not.toBe(FULL_SHEET.rowDefs.get(0)!.style)
+    expect(copy.columnRanges![0]).not.toBe(FULL_SHEET.columnRanges[0])
+    expect(copy.columnRanges![0]!.style).not.toBe(FULL_SHEET.columnRanges[0]!.style)
 
     copy.rowBreaks!.push(99)
     copy.sparklines![0]!.dataRange = "Z1:Z9"
@@ -155,6 +159,7 @@ describe("cloneSheet carries every field of Sheet", () => {
     expect(cell.formulaDataTable).toEqual(FULL_CELL.formulaDataTable)
     expect(cell.formulaDataTable).not.toBe(FULL_CELL.formulaDataTable)
     expect(cell.formulaDynamic).toBe(true)
+    expect(cell.cellImage).toBe("xl/media/image1.png")
     expect(cell.checkbox).toBe(true)
     expect(cell).not.toBe(FULL_CELL)
     expect(cell.style).not.toBe(FULL_CELL.style)

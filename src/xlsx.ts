@@ -77,6 +77,7 @@ export type {
   CellStyle,
   CellValue,
   ColumnDef,
+  ColumnRange,
   ConditionalRule,
   DataValidation,
   MergeRange,

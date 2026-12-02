@@ -100,6 +100,14 @@ export interface ContentTypesOptions {
    */
   pivotCacheRecordIndices?: number[]
   /**
+   * Package-absolute paths of preserved pivot cache definitions stored
+   * outside `xl/pivotCache/pivotCacheDefinitionN.xml`. Each entry adds an
+   * `Override` for that exact part.
+   */
+  pivotCacheDefinitionPaths?: string[]
+  /** Same as `pivotCacheDefinitionPaths`, for pivot cache records parts. */
+  pivotCacheRecordPaths?: string[]
+  /**
    * 1-based indices of per-sheet slicer parts. Each entry adds an
    * `Override` for `/xl/slicers/slicerN.xml`.
    */
@@ -351,6 +359,28 @@ export function writeContentTypes(
       children.push(
         xmlSelfClose("Override", {
           PartName: `/xl/pivotCache/pivotCacheRecords${idx}.xml`,
+          ContentType: CT_PIVOT_CACHE_RECORDS,
+        }),
+      )
+    }
+  }
+
+  if (opts.pivotCacheDefinitionPaths) {
+    for (const path of opts.pivotCacheDefinitionPaths) {
+      children.push(
+        xmlSelfClose("Override", {
+          PartName: `/${path}`,
+          ContentType: CT_PIVOT_CACHE_DEFINITION,
+        }),
+      )
+    }
+  }
+
+  if (opts.pivotCacheRecordPaths) {
+    for (const path of opts.pivotCacheRecordPaths) {
+      children.push(
+        xmlSelfClose("Override", {
+          PartName: `/${path}`,
           ContentType: CT_PIVOT_CACHE_RECORDS,
         }),
       )

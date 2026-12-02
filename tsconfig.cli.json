@@ -35,7 +35,8 @@
     "test/builder-coverage.test.ts",
     "test/read-dates-serial.test.ts",
     "test/xlsx-stream-random-access.test.ts",
-    "test/read-ole2-dispatch.test.ts"
+    "test/read-ole2-dispatch.test.ts",
+    "test/infer-zoneless-datetime.test.ts"
   ],
   "exclude": []
 }

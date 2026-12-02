@@ -39,6 +39,7 @@ export interface SerializedCell {
   formulaRef?: Cell["formulaRef"]
   formulaDataTable?: Cell["formulaDataTable"]
   formulaDynamic?: Cell["formulaDynamic"]
+  cellImage?: Cell["cellImage"]
   richText?: Cell["richText"]
   hyperlink?: Cell["hyperlink"]
   comment?: Cell["comment"]
@@ -64,6 +65,7 @@ export interface SerializedSheet {
   rows: SerializedCellValue[][]
   cells?: Record<string, SerializedCell>
   columns?: Sheet["columns"]
+  columnRanges?: Sheet["columnRanges"]
   rowDefs?: Array<[number, RowDef]>
   merges?: Sheet["merges"]
   dataValidations?: Sheet["dataValidations"]
@@ -164,6 +166,7 @@ function serializeCell(cell: Cell): SerializedCell {
   if (cell.formulaRef !== undefined) out.formulaRef = cell.formulaRef
   if (cell.formulaDataTable !== undefined) out.formulaDataTable = cell.formulaDataTable
   if (cell.formulaDynamic !== undefined) out.formulaDynamic = cell.formulaDynamic
+  if (cell.cellImage !== undefined) out.cellImage = cell.cellImage
   if (cell.richText !== undefined) out.richText = cell.richText
   if (cell.hyperlink !== undefined) out.hyperlink = cell.hyperlink
   if (cell.comment !== undefined) out.comment = cell.comment
@@ -205,6 +208,7 @@ function serializeSheet(sheet: Sheet): SerializedSheet {
   }
 
   if (sheet.columns) out.columns = sheet.columns
+  if (sheet.columnRanges) out.columnRanges = sheet.columnRanges
 
   if (sheet.rowDefs) {
     out.rowDefs = Array.from(sheet.rowDefs.entries())
@@ -357,6 +361,7 @@ function deserializeCell(sc: SerializedCell): Cell {
   if (sc.formulaRef !== undefined) cell.formulaRef = sc.formulaRef
   if (sc.formulaDataTable !== undefined) cell.formulaDataTable = sc.formulaDataTable
   if (sc.formulaDynamic !== undefined) cell.formulaDynamic = sc.formulaDynamic
+  if (sc.cellImage !== undefined) cell.cellImage = sc.cellImage
   if (sc.richText !== undefined) cell.richText = sc.richText
   if (sc.hyperlink !== undefined) cell.hyperlink = sc.hyperlink
   if (sc.comment !== undefined) cell.comment = sc.comment
@@ -397,6 +402,7 @@ function deserializeSheet(ss: SerializedSheet): Sheet {
   }
 
   if (ss.columns) sheet.columns = ss.columns
+  if (ss.columnRanges) sheet.columnRanges = ss.columnRanges
 
   if (ss.rowDefs) {
     sheet.rowDefs = new Map(ss.rowDefs)

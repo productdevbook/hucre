@@ -272,6 +272,12 @@ export interface StylesCollectorOptions {
    * Default: false.
    */
   reuseStyleIdentity?: boolean
+  /**
+   * Format code -> built-in id, for codes the opened file referenced by
+   * that id. A style whose `numFmt` is one of these keys is written under
+   * the id instead of a custom `<numFmt>`. Only `saveXlsx` passes it.
+   */
+  builtinNumFmtIds?: ReadonlyMap<string, number>
 }
 
 export function createStylesCollector(
@@ -279,6 +285,7 @@ export function createStylesCollector(
   options?: StylesCollectorOptions,
 ): StylesCollector {
   const reuseStyleIdentity = options?.reuseStyleIdentity ?? false
+  const builtinNumFmtIds = options?.builtinNumFmtIds
 
   // ── Defaults ──
   // Default font (Calibri 11)
@@ -490,7 +497,9 @@ export function createStylesCollector(
     const fontId = style.font ? addFont(inheritBaseFont(style.font)) : 0
     const fillId = style.fill ? addFill(style.fill) : 0
     const borderId = style.border ? addBorder(style.border) : 0
-    const numFmtId = style.numFmt ? addNumFmt(style.numFmt) : 0
+    const numFmtId = style.numFmt
+      ? (builtinNumFmtIds?.get(style.numFmt) ?? addNumFmt(style.numFmt))
+      : 0
 
     const key = [
       `nf:${numFmtId}`,

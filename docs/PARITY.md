@@ -619,6 +619,27 @@ are all identical back into one `<col min max>`. A B:XFD template therefore
 round-trips as one element, not 16,383. Columns that differ are not merged,
 so the merge changes the XML, never what Excel shows. Fixed in #622.
 
+**`readXlsx(input, { columnRanges: true })` returns the ranges as stored.**
+Expanding costs one `ColumnDef` and one style clone per column, so a
+whole-column format (`B:XFD`, a single `<col min="2" max="16384">`) came back
+as 16,383 of each (#651). With `columnRanges` on, `Sheet.columnRanges` holds
+one `{ start, end, width?, hidden?, outlineLevel?, collapsed?, autoWidth?, style? }`
+per `<col>` element (`start` and `end` are 0-based and inclusive), `style` is one
+record shared by the whole range, and `Sheet.columns` carries no `<col>`-derived
+entries. The default is off and the default read is unchanged.
+
+`WriteSheet.columnRanges` writes each range as one `<col min max>` with its style
+registered once, in `writeXlsx`, `saveXlsx` and the stream writers. Where it
+overlaps an entry of `columns`, the `columns` entry wins and the range is split
+around it, so no two `<col>` elements overlap; of two overlapping ranges the
+earlier wins. An entry of `columns` or an earlier range claims its columns even
+when it sets nothing that reaches the file. A range's `style` also reaches the
+cells that carry no style of their own and no row format, as `columns[c].style`
+does. `autoWidth` on a range is written as `bestFit="1"` and is not
+measured. `insertColumns`, `deleteColumns` and `hideColumns` operate on
+`columns` only and leave `columnRanges` alone; `cloneSheet` copies it. XLSX
+only: `readOds`, `readXls` and `readXlsb` ignore the option.
+
 ### A `<dataValidation>` with no `type` reads as `type: "none"`
 
 `type` is optional in the schema and defaults to `none` (§18.3.1.32), which
@@ -647,19 +668,36 @@ column whose only criterion is a colour or icon filter is left out of
 columns' filter criteria. `sortState` inside an `<autoFilter>` is also
 not read or written, so a sort stored with the filter is lost.
 
-### In-cell pictures ("Place in Cell") are not read
+### In-cell pictures ("Place in Cell") are read, not written
 
 A picture placed in a cell through Excel's Insert > Picture > Place in Cell
 is stored as a rich value, not as a drawing anchor: the cell carries
 `<c vm="N">`, and the image sits behind `xl/metadata.xml`,
 `xl/richData/rdrichvalue.xml` and `xl/richData/richValueRel.xml` (with its
-`.rels` pointing at `xl/media/`). hucre reads none of this: such a cell
-comes back with whatever cached value the file holds (Excel writes an
-error), the picture appears in neither `Sheet.images` nor
-`Workbook.cellImages`, and the `vm` attribute is not written back, so the
-picture is gone from a file passed through `openXlsx` → `saveXlsx` even
-though its media part may remain in the package. WPS `DISPIMG` pictures are
-a different mechanism and are supported (see above). See #565.
+`.rels` pointing at `xl/media/`). hucre follows that chain. The picture is
+listed in `Workbook.cellImages` with the path of its media part as `id`
+(two cells showing the same picture share one entry), and the cell's
+`Cell.cellImage` holds that `id`. The cell itself reads as empty (`null`, type
+`"empty"`) instead of the `#VALUE!` error Excel caches in it.
+
+Only PNG, JPEG, GIF, SVG and WebP pictures are read, because those are the
+formats `CellImage.type` can name. A BMP, ICO or TIFF picture keeps the cached
+`#VALUE!` and is not listed in `Workbook.cellImages`.
+
+What is still lost:
+
+- `writeXlsx` has no way to author one, and `Cell.cellImage` is ignored there.
+- `openXlsx` → `saveXlsx` does not keep them: the `vm` attribute is not
+  written back, so the cell is left empty and the picture is gone even though
+  its media part may remain in the package.
+- Only `_localImage` rich values are read. Other rich values (linked data
+  types, stocks, geography) still read as the cached value the file holds, and
+  a picture's alt text is not read.
+- `streamXlsxRows` does not resolve `vm`, so a streamed picture cell is still
+  the cached `#VALUE!`.
+
+WPS `DISPIMG` pictures are a different mechanism and are supported (see
+above). See #565.
 
 ### A cell's own style replaces its row's and its column's
 
@@ -739,6 +777,27 @@ because local midnight is 21:00 the previous day in UTC. hucre reads UTC
 components everywhere, which is what keeps the readers, the writers and
 `formatValue` consistent; it does not infer a calendar day from a
 timezone. Use `Date.UTC(...)` when you mean a day.
+
+**Built-in number formats come back under their id only through
+`saveXlsx`.** A cell styled with a built-in id reads back with the id's
+format code, and `saveXlsx` writes that code under the id the opened file
+used, so a locale-dependent format such as 14 (short date) keeps following
+the reader's locale instead of turning into a literal `m/d/yyyy`.
+`writeXlsx` never does this: a caller writing `numFmt: "m/d/yyyy"` gets a
+custom `<numFmt>` with that literal code, not the locale's id 14.
+
+Ids 5-8 are the exception even in `saveXlsx`: their codes spell a literal
+`$` while the ids mean the locale's currency, so they are written as custom
+formats, and a workbook that showed złoty or euro through id 5 shows dollars
+after a round trip. Ids 37-40 and 47 are custom too: this table follows
+ECMA-376 while Excel defines these ids differently (MS-OI29500 §18.8.30:
+ECMA `#,##0 ;(#,##0)` vs Excel `#,##0_);(#,##0)`, ECMA `mmss.0` vs Excel
+`mm:ss.0`), so mapping the code back to the id would change the rendering.
+
+A code the opened file also declares as a custom `<numFmt>` is written
+custom everywhere, even for the cells that used the built-in id: the
+save cannot tell which of the two each cell meant, so a file holding id 14
+and a custom `m/d/yyyy` loses the locale behaviour on those id-14 cells.
 
 ## ODS
 
@@ -983,6 +1042,7 @@ _wrong_.
 | `password`             |    yes     |     —     |    yes     |     —     |
 | `maxRows`              |    yes     |    yes    |     —      |     —     |
 | `range`                |    yes     |    yes    |     —      |     —     |
+| `columnRanges`         |    yes     |    n/a    |    n/a     |    n/a    |
 
 `n/a` means the option cannot apply: ODS stores ISO date strings, so
 there is no 1900/1904 system to pick and no serial to return, neither

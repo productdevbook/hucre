@@ -16,8 +16,11 @@ import {
   type PivotCacheRef,
   type PivotCacheRel,
 } from "./workbook-writer"
-import { parseRelationships } from "./relationships"
+import { dirname, findRIdAttr, parseRelationships, resolvePath } from "./relationships"
+import { parseSax } from "../xml/parser"
 import { createStylesCollector } from "./styles-writer"
+import { parseStyles } from "./styles"
+import { BUILTIN_NUM_FMTS, BUILTIN_NUM_FMT_IDS } from "./builtin-num-fmts"
 import { createSharedStrings, writeSharedStringsXml, writeWorksheetXml } from "./worksheet-writer"
 import {
   FEATURE_PROPERTY_BAG_PART_PATH,
@@ -219,6 +222,28 @@ export async function openXlsx(
   return rtWorkbook
 }
 
+/**
+ * The built-in ids the opened file's cell formats used, keyed by the code
+ * the reader resolves them to. The reader turns id 14 into "m/d/yyyy"; writing
+ * that back as a custom format would pin a locale-dependent date to
+ * month-first. A code the file also declares as a custom `<numFmt>` is left
+ * out, since it cannot be told from the built-in one.
+ */
+function builtinNumFmtIdsOf(stylesXml: Uint8Array | undefined): Map<string, number> {
+  const ids = new Map<string, number>()
+  if (!stylesXml) return ids
+  const parsed = parseStyles(new TextDecoder().decode(stylesXml))
+  const custom = new Set(parsed.numFmts.values())
+  for (const xf of parsed.cellXfs) {
+    if (parsed.numFmts.has(xf.numFmtId)) continue
+    const code = BUILTIN_NUM_FMTS[xf.numFmtId]
+    if (code !== undefined && !custom.has(code) && BUILTIN_NUM_FMT_IDS.get(code) === xf.numFmtId) {
+      ids.set(code, xf.numFmtId)
+    }
+  }
+  return ids
+}
+
 // ── saveXlsx ─────────────────────────────────────────────────────────
 
 /**
@@ -237,6 +262,8 @@ export async function saveXlsx(
   const writeSheets: WriteSheet[] = sheets.map((sheet) => ({
     name: sheet.name,
     columns: sheet.columns,
+    columnRanges: sheet.columnRanges,
+    defaultColWidth: sheet.defaultColWidth,
     rows: sheet.rows,
     cells: sheet.cells,
     merges: sheet.merges,
@@ -271,7 +298,9 @@ export async function saveXlsx(
   }))
 
   // Create shared collectors
-  const styles = createStylesCollector(defaultFont)
+  const styles = createStylesCollector(defaultFont, {
+    builtinNumFmtIds: builtinNumFmtIdsOf(rawEntries.get("xl/styles.xml")),
+  })
   const sharedStrings = createSharedStrings()
 
   // Pre-compute global table start indices per sheet
@@ -539,18 +568,28 @@ export async function saveXlsx(
   // rIds for pivot cache definition relationships. The same rIds also
   // flow into the workbook.xml `<pivotCaches>` block so cache references
   // stay sound.
-  const pivotCacheRels: PivotCacheRel[] = pivotCacheDefinitionIndices.map((idx) => ({
+  const originalPivotCaches = collectWorkbookPivotCaches(rawEntries)
+  const pivotCacheRels: PivotCacheRel[] = originalPivotCaches.map((cache) => ({
     rId: `rId${nextWorkbookRelId++}`,
-    target: `pivotCache/pivotCacheDefinition${idx}.xml`,
+    target: cache.target,
   }))
-  // Workbook-level pivotCaches block. cacheId is 0-based and must match
-  // the per-pivot-table `cacheId` attribute. We assign them in the
-  // order the cache definitions appear in the package — the original
-  // cacheIds aren't recoverable without parsing workbook.xml here, but
-  // Excel only requires cacheId/rId pairings to be self-consistent, so
-  // a 0..N-1 sequence is safe for roundtrip.
+  // Keep each cache ID paired with its original file. IDs can have gaps,
+  // and declaration order can differ from filename order. Preserved pivot
+  // tables and slicers still reference these IDs.
+  const customPivotCacheDefinitionPaths: string[] = []
+  const customPivotCacheRecordPaths: string[] = []
+  for (const cache of originalPivotCaches) {
+    if (!STANDARD_PIVOT_CACHE_DEFINITION.test(cache.path)) {
+      customPivotCacheDefinitionPaths.push(cache.path)
+    }
+    for (const recordsPath of cache.recordsPaths) {
+      if (!STANDARD_PIVOT_CACHE_RECORDS.test(recordsPath)) {
+        customPivotCacheRecordPaths.push(recordsPath)
+      }
+    }
+  }
   const pivotCacheRefs: PivotCacheRef[] = pivotCacheRels.map((rel, i) => ({
-    cacheId: i,
+    cacheId: originalPivotCaches[i].cacheId,
     rId: rel.rId,
   }))
   const slicerCacheRels = slicerCacheIndices.map((idx) => ({
@@ -880,6 +919,10 @@ export async function saveXlsx(
       pivotCacheDefinitionIndices.length > 0 ? pivotCacheDefinitionIndices : undefined,
     pivotCacheRecordIndices:
       pivotCacheRecordIndices.length > 0 ? pivotCacheRecordIndices : undefined,
+    pivotCacheDefinitionPaths:
+      customPivotCacheDefinitionPaths.length > 0 ? customPivotCacheDefinitionPaths : undefined,
+    pivotCacheRecordPaths:
+      customPivotCacheRecordPaths.length > 0 ? customPivotCacheRecordPaths : undefined,
     slicerIndices: slicerIndices.length > 0 ? slicerIndices : undefined,
     slicerCacheIndices: slicerCacheIndices.length > 0 ? slicerCacheIndices : undefined,
     timelineIndices: timelineIndices.length > 0 ? timelineIndices : undefined,
@@ -1254,6 +1297,65 @@ export async function saveXlsx(
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────
+
+const STANDARD_PIVOT_CACHE_DEFINITION = /^xl\/pivotCache\/pivotCacheDefinition\d+\.xml$/i
+const STANDARD_PIVOT_CACHE_RECORDS = /^xl\/pivotCache\/pivotCacheRecords\d+\.xml$/i
+
+interface PivotCachePart {
+  cacheId: number
+  target: string
+  path: string
+  recordsPaths: string[]
+}
+
+/**
+ * Recover each original pivot cache ID and its existing target from the package.
+ * Targets are rebased for the output workbook at xl/workbook.xml.
+ */
+function collectWorkbookPivotCaches(rawEntries: ReadonlyMap<string, Uint8Array>): PivotCachePart[] {
+  const decoder = new TextDecoder("utf-8")
+  const rootRels = parseRelationships(decoder.decode(rawEntries.get("_rels/.rels")))
+  const workbookRel = rootRels.find((r) => r.type.endsWith("/officeDocument"))
+  if (!workbookRel) return []
+  const workbookPath = resolvePath("", workbookRel.target)
+  const workbookDir = dirname(workbookPath)
+  const workbookBytes = rawEntries.get(workbookPath)
+  const relsBytes = rawEntries.get(workbookPath.replace(/([^/]+)$/, "_rels/$1.rels"))
+  if (!workbookBytes || !relsBytes) return []
+  const rels = parseRelationships(decoder.decode(relsBytes))
+  const caches: PivotCachePart[] = []
+  const scopes: Record<string, string>[] = []
+  let inPivotCaches = false
+  parseSax(decoder.decode(workbookBytes), {
+    onOpenTag(tag, attrs) {
+      scopes.push(attrs)
+      const local = tag.slice(tag.indexOf(":") + 1)
+      if (local === "pivotCaches") inPivotCaches = true
+      if (!inPivotCaches || local !== "pivotCache") return
+      const cacheId = attrs.cacheId === undefined ? NaN : Number(attrs.cacheId)
+      const rId = findRIdAttr(attrs, scopes)
+      const rel = rels.find((r) => r.id === rId)
+      if (Number.isNaN(cacheId) || !rel) return
+      const cachePath = resolvePath(workbookDir, rel.target)
+      if (!rawEntries.has(cachePath)) return
+      // Rebase cache targets to xl/, where saveXlsx writes the workbook.
+      const target = cachePath.startsWith("xl/") ? cachePath.slice(3) : `/${cachePath}`
+      const cacheRelsBytes = rawEntries.get(cachePath.replace(/([^/]+)$/, "_rels/$1.rels"))
+      const recordsPaths = cacheRelsBytes
+        ? parseRelationships(decoder.decode(cacheRelsBytes))
+            .filter((r) => r.type.endsWith("/pivotCacheRecords"))
+            .map((r) => resolvePath(dirname(cachePath), r.target))
+            .filter((p) => rawEntries.has(p))
+        : []
+      caches.push({ cacheId, target, path: cachePath, recordsPaths })
+    },
+    onCloseTag(tag) {
+      scopes.pop()
+      if (tag.slice(tag.indexOf(":") + 1) === "pivotCaches") inPivotCaches = false
+    },
+  })
+  return caches
+}
 
 /**
  * Pull the set of media paths referenced by `xl/_rels/cellimages.xml.rels`

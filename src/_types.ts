@@ -281,6 +281,14 @@ export interface Cell {
    * explicit `"array"` formula does.
    */
   formulaDynamic?: boolean
+  /**
+   * A picture placed in this cell ("Place in Cell"): the {@link CellImage.id}
+   * of its entry in {@link Workbook.cellImages}. The cell reads as empty
+   * (`value: null`, `type: "empty"`) rather than as the `#VALUE!` error Excel
+   * caches in it. Read only — the writer ignores it, so the picture does not
+   * survive `writeXlsx` or `saveXlsx`. See #565.
+   */
+  cellImage?: string
   richText?: RichTextRun[]
   hyperlink?: Hyperlink
   comment?: CellComment
@@ -313,6 +321,33 @@ export interface ColumnDef {
   outlineLevel?: number
   /** Whether this outline group is collapsed */
   collapsed?: boolean
+}
+
+/**
+ * One `<col min max>` element as the file stores it. Returned in
+ * {@link Sheet.columnRanges} when {@link ReadOptions.columnRanges} is set, and
+ * accepted by {@link WriteSheet.columnRanges}.
+ *
+ * `style` is a single record shared by every column in the range, so editing
+ * it applies to the whole range. #651.
+ */
+export interface ColumnRange {
+  /** First column of the range (0-based) */
+  start: number
+  /** Last column of the range (0-based, inclusive) */
+  end: number
+  /** Column width in characters */
+  width?: number
+  /** Hide the columns */
+  hidden?: boolean
+  /** Outline level (grouping) */
+  outlineLevel?: number
+  /** Whether this outline group is collapsed */
+  collapsed?: boolean
+  /** Best-fit width (`bestFit`); written back as `bestFit="1"` and not measured */
+  autoWidth?: boolean
+  /** Default style for every cell in the range */
+  style?: CellStyle
 }
 
 // ── Merge Range ────────────────────────────────────────────────────
@@ -1097,6 +1132,14 @@ export interface Sheet {
   /** Detailed cell data (keyed by "row,col" e.g. "0,2") */
   cells?: Map<string, Cell>
   columns?: ColumnDef[]
+  /**
+   * The `<col min max>` elements as the file stores them, one per element.
+   * Only set when the sheet was read with {@link ReadOptions.columnRanges}; in
+   * that case `columns` carries none of these. `insertColumns`, `hideColumns`
+   * and the other sheet operations work on `columns` only and leave this
+   * field alone.
+   */
+  columnRanges?: ColumnRange[]
   /** Row-level properties (keyed by 0-based row index) */
   rowDefs?: Map<number, RowDef>
   /**
@@ -1253,6 +1296,10 @@ export interface CellImage {
   /**
    * Stable image identifier as it appears inside the DISPIMG formula
    * (`name` attribute on `xdr:cNvPr`). For example `"ID_2A8C..."`.
+   *
+   * For a picture placed in a cell through Excel's "Place in Cell" it is the
+   * path of the media part (`"xl/media/image1.png"`), and
+   * {@link Cell.cellImage} holds it.
    */
   id: string
   /** Image binary, extracted from the package media folder. */
@@ -1634,7 +1681,9 @@ export interface Workbook {
    *
    * Resolved from `xl/cellimages.xml`. Cells reference these images via
    * `=_xlfn.DISPIMG("<id>", 1)` formulas — match `CellImage.id` against
-   * the first argument to look up the binary.
+   * the first argument to look up the binary. Pictures placed in a cell
+   * through Excel's "Place in Cell" are listed here too, and the cell
+   * points at its entry with {@link Cell.cellImage}.
    */
   cellImages?: CellImage[]
   /**
@@ -1844,6 +1893,16 @@ export interface ReadOptions {
    */
   sparse?: boolean
   /**
+   * Return each `<col min max>` element as one entry of
+   * {@link Sheet.columnRanges} instead of expanding it into one
+   * {@link ColumnDef} per column. A whole-column format (`B:XFD`) is then one
+   * entry and one shared style rather than 16,383 of each, and `columns` is
+   * left empty. Default `false`.
+   *
+   * XLSX only: `readOds`, `readXls` and `readXlsb` ignore it. #651.
+   */
+  columnRanges?: boolean
+  /**
    * Maximum number of cells a single sheet may be normalized into —
    * `rows` is a dense rectangle, so this bounds the bounding box rather
    * than the cell count. Default: 20,000,000 ({@link MAX_TOTAL_CELLS}).
@@ -1961,6 +2020,14 @@ export interface WriteOptions {
 export interface WriteSheet {
   name: string
   columns?: ColumnDef[]
+  /**
+   * Column ranges, each written as one `<col min max>` with its style
+   * registered once. Where a range overlaps a column that {@link columns}
+   * defines, the `columns` entry wins and the range is split around it, so
+   * no two `<col>` elements overlap. Where two ranges overlap, the earlier
+   * one wins. #651.
+   */
+  columnRanges?: ColumnRange[]
   /**
    * Raw row data (array of arrays).
    *
