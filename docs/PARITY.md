@@ -861,6 +861,13 @@ is yielded for another cell. Up to v1.3.0 the stream resolved it anyway:
 `<c t="b"/>` came out `false`, an empty `t="str"` came out `""`, and
 `<c t="s"/>` with no `<v>` came out as the first shared string.
 
+A `StreamRow` carries values only, so by default the stream cannot say
+that `"#N/A"` is an error rather than text, or that a number came from a
+formula. `streamXlsxRows(bytes, { cellTypes: true })` adds `types` and
+`formulaResultTypes`, which are `Cell.type` and `Cell.formulaResultType`
+as `readXlsx` reports them, aligned with `values` and `"empty"` where the
+row has no cell. It is opt-in because it costs two more arrays per row.
+
 One exception to the row sets matching: a `<c>` whose `r` names a
 different row from its `<row>`. `readXlsx` places the cell by its own
 `r`, and the stream places it in the enclosing `<row>`, so
