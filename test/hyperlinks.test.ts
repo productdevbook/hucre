@@ -623,10 +623,9 @@ describe("XLSX hyperlink reading", () => {
 
       const workbook = await readXlsx(xlsxData)
 
-      expect([...workbook.sheets[0].cells!.keys()].filter((key) => !/^\d+,\d+$/.test(key))).toEqual(
-        [],
-      )
-      expect(workbook.sheets[0].cells!.size).toBeLessThanOrEqual(1)
+      const keys = [...(workbook.sheets[0].cells?.keys() ?? [])]
+      expect(keys.filter((key) => !/^\d+,\d+$/.test(key))).toEqual([])
+      expect(keys.length).toBeLessThanOrEqual(1)
     }
   })
 
