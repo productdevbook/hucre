@@ -6,7 +6,8 @@ const originalTz = process.env.TZ
 
 describe("typeInference of a timestamp without a zone", () => {
   afterEach(() => {
-    process.env.TZ = originalTz
+    if (originalTz === undefined) delete process.env.TZ
+    else process.env.TZ = originalTz
   })
 
   it("reads it as UTC in CSV and JSON whatever the machine's zone", () => {
