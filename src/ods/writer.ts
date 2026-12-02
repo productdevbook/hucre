@@ -17,7 +17,13 @@ import type {
 import { ZipWriter } from "../zip/writer"
 import { validateSheetNames } from "../_validate"
 import { unwrapCellValue } from "../xlsx/hyperlink"
-import { xmlDocument, xmlElement, xmlSelfClose, xmlEscape as escapeXmlText } from "../xml/writer"
+import {
+  dropIllegalXmlChars,
+  xmlDocument,
+  xmlElement,
+  xmlSelfClose,
+  xmlEscape as escapeXmlText,
+} from "../xml/writer"
 import { replaceA1Ranges, toRanges } from "../cell-utils"
 import { splitInlineCellsInSheets, toCellValues } from "../_inline-cells"
 
@@ -33,7 +39,8 @@ const encoder = /* @__PURE__ */ new TextEncoder()
  * ODF has no `_xHHHH_` convention. Sharing the XLSX escaper meant a
  * string with a CR in it was written as `_x000D_` and read back with the
  * escape still in it — and LibreOffice showed the same seven characters,
- * because to anything that is not Excel that is all they are.
+ * because to anything that is not Excel that is all they are. The same
+ * goes for control characters XML cannot carry: they are dropped.
  */
 export function odsEscape(text: string): string {
   return escapeXmlText(text, "charRef")
@@ -180,7 +187,9 @@ function digitCounts(code: string): {
 } {
   // Only the first section — Excel's `positive;negative;zero` are
   // separate styles, and the caller has already split them.
-  const section = code.split(";")[0] ?? ""
+  // Bracketed sections and quoted text are not digits: the locale id in
+  // `[$€-407] #,##0.00` would otherwise be read as a one-digit number.
+  const section = (code.split(";")[0] ?? "").replace(/\[[^\]]*\]|"[^"]*"/g, "")
   const digits = section.match(/[0#?]+(?:,[0#?]+)*(?:\.[0#?]+)?/)?.[0] ?? ""
   const [integerPart = "", decimalPart = ""] = digits.split(".")
 
@@ -909,7 +918,7 @@ export function excelFormulaToOds(formula: string): string {
     // the first half's — and only a 3-D range spells one out.
     return ref2 ? `[${start}:${odsSheetLocator(sheet2)}.${ref2}]` : `[${start}]`
   })
-  return `of:=${converted}`
+  return dropIllegalXmlChars(`of:=${converted}`)
 }
 
 // ── Cell Serialization ──────────────────────────────────────────────
@@ -960,7 +969,7 @@ function cellTextP(
     const anchor = hyperlink.display !== undefined ? odsEscape(hyperlink.display) : content
     content = xmlElement(
       "text:a",
-      { "xlink:href": hyperlink.target, "xlink:type": "simple" },
+      { "xlink:href": dropIllegalXmlChars(hyperlink.target), "xlink:type": "simple" },
       anchor,
     )
   }

@@ -1736,6 +1736,11 @@ function parseWorkbookXml(
               nr.comment = dnChild.attrs["comment"]
             }
 
+            const hidden = dnChild.attrs["hidden"]
+            if (hidden === "1" || hidden === "true") {
+              nr.hidden = true
+            }
+
             namedRanges.push(nr)
           }
         }

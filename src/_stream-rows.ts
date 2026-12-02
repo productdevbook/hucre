@@ -2,7 +2,7 @@
 // `sheet`, `range` and `maxRows` mean the same in `streamXlsxRows` and
 // `streamXlsRows`, so the two apply one implementation of each.
 
-import type { CellValue, StreamRow } from "./_types"
+import type { CellType, CellValue, StreamRow } from "./_types"
 import { ParseError } from "./errors"
 import { parseCellRef } from "./xlsx/worksheet"
 
@@ -50,7 +50,19 @@ export function applyRangeFilter(row: StreamRow, range: RangeFilter): StreamRow 
   for (let c = range.startCol; c <= upper; c++) {
     out[c] = row.values[c] ?? null
   }
-  return { index: row.index, values: out }
+  const filtered: StreamRow = { index: row.index, values: out }
+  const { types, formulaResultTypes } = row
+  if (types && formulaResultTypes) {
+    const outTypes = Array.from({ length: len }, (): CellType => "empty")
+    const outResults = Array.from({ length: len }, (): "error" | undefined => undefined)
+    for (let c = range.startCol; c <= upper; c++) {
+      outTypes[c] = types[c] ?? "empty"
+      outResults[c] = formulaResultTypes[c]
+    }
+    filtered.types = outTypes
+    filtered.formulaResultTypes = outResults
+  }
+  return filtered
 }
 
 /** The sheet a stream reads: the first, else the one `sheetSpec` names by 0-based index or by name. */

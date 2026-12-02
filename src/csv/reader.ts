@@ -69,30 +69,6 @@ export function parseCsv(input: CsvInput, options?: CsvReadOptions): CellValue[]
     text = stripBom(text)
   }
 
-  // Skip the first N lines before parsing
-  const skipLines = options?.skipLines
-  if (skipLines && skipLines > 0) {
-    let linesSkipped = 0
-    let pos = 0
-    while (linesSkipped < skipLines && pos < text.length) {
-      const ch = text[pos]!
-      if (ch === "\r") {
-        linesSkipped++
-        if (pos + 1 < text.length && text[pos + 1] === "\n") {
-          pos += 2
-        } else {
-          pos++
-        }
-      } else if (ch === "\n") {
-        linesSkipped++
-        pos++
-      } else {
-        pos++
-      }
-    }
-    text = text.slice(pos)
-  }
-
   if (text.length === 0) return []
 
   const delimiter = opts.delimiter ?? detectDelimiter(text)
@@ -109,6 +85,15 @@ export function parseCsv(input: CsvInput, options?: CsvReadOptions): CellValue[]
     const parsed = parseRaw(text, delimiter, quote, escape)
     rows = parsed.rows
     firstFieldQuoted = parsed.firstFieldQuoted
+  }
+
+  // Skipped by record, not by newline: a quoted field in the preamble can
+  // span lines, and streamCsvRows counts records.
+  const skipLines = options?.skipLines
+  if (skipLines && skipLines > 0) {
+    rows = rows.slice(skipLines)
+    firstFieldQuoted = firstFieldQuoted.slice(skipLines)
+    if (rows.length === 0) return []
   }
 
   // Filter comments — only physically-unquoted leading comment chars count,

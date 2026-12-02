@@ -20,6 +20,7 @@ import type {
   FreezePane,
   MergeRange,
   OutlineProperties,
+  RichTextRun,
   RowDef,
   SpreadsheetStreamWriter,
 } from "../_types"
@@ -157,6 +158,8 @@ export interface StreamStyledCell {
   value?: CellValue
   style?: CellStyle
   formula?: string
+  /** Per-run text formatting; non-empty runs take precedence over value. */
+  richText?: RichTextRun[]
 }
 
 /** A streamed row: positional values, or an object read through `columns[].key`. */
@@ -179,12 +182,17 @@ function serializeMergeCells(input: Array<MergeRange | string>): string {
 /**
  * Copy a captured header row. `slice()` alone keeps a reference to each styled
  * cell, so a caller reusing one wrapper for later rows would see the header
- * repeated on rolled-over sheets carrying the mutated value.
+ * repeated on rolled-over sheets carrying the mutated value. Rich-text runs
+ * and their nested fonts must also be independent of the caller (#637).
  */
 function snapshotRow(
   values: Array<CellValue | StreamStyledCell>,
 ): Array<CellValue | StreamStyledCell> {
-  return values.map((value) => (isStreamStyledCell(value) ? { ...value } : value))
+  return values.map((value) =>
+    isStreamStyledCell(value)
+      ? { ...value, ...(value.richText ? { richText: structuredClone(value.richText) } : {}) }
+      : value,
+  )
 }
 
 function isStreamStyledCell(value: CellValue | StreamStyledCell): value is StreamStyledCell {
@@ -192,7 +200,7 @@ function isStreamStyledCell(value: CellValue | StreamStyledCell): value is Strea
     value !== null &&
     typeof value === "object" &&
     !(value instanceof Date) &&
-    ("value" in value || "style" in value || "formula" in value)
+    ("value" in value || "style" in value || "formula" in value || "richText" in value)
   )
 }
 
@@ -330,6 +338,7 @@ class RowSerializer {
         value,
         style,
         styled ? raw.formula : undefined,
+        styled ? raw.richText : undefined,
       )
       if (cellXml) cellElements.push(cellXml)
     }
@@ -360,8 +369,11 @@ class RowSerializer {
     value: CellValue,
     style: CellStyle | undefined,
     formula?: string,
+    richText?: RichTextRun[],
   ): string | null {
-    const resolved: ResolvedCell = { value, style }
+    // Both streaming APIs must carry runs to the shared serializer, which
+    // already handles inline/shared rich strings and literal text (#637).
+    const resolved: ResolvedCell = { value, style, richText }
     if (formula !== undefined) {
       resolved.formula = formula
       // A streamed cell carries one value, and when it also carries a
@@ -619,7 +631,7 @@ export class XlsxStreamWriter implements SpreadsheetStreamWriter {
     }
   }
 
-  /** Add a row of values, each optionally carrying its own style or formula. */
+  /** Add a row of values, each optionally carrying its own style, formula or rich text. */
   addRow(values: Array<CellValue | StreamStyledCell>): void {
     // Capture the very first row as a fallback header for repeatHeaders, in
     // case the caller didn't supply column definitions but does want their
@@ -874,10 +886,16 @@ export function writeXlsxStream(
  * )
  * ```
  *
- * The sheet *list* is eager while the rows stay lazy. Sheets are few and
- * their names have to be validated before this returns, for the reason
- * given in {@link writeXlsxStream}: a generator that throws on first pull
- * throws after the caller already handed the stream to a `Response`.
+ * An array is validated before this returns, for the reason given in
+ * {@link writeXlsxStream}: a generator that throws on first pull throws
+ * after the caller already handed the stream to a `Response`.
+ *
+ * The list can also be an `AsyncIterable` or `Iterable` of sheets, for a
+ * workbook whose sheets are only known while exporting (a table that turns
+ * out empty is skipped, a last sheet lists what failed). Each sheet is
+ * pulled when the previous one is drained and its name is validated as it
+ * arrives, so an invalid or duplicate name — or a source that yields no
+ * sheet at all — surfaces as an error on the stream instead of a throw.
  *
  * Notes:
  * - Sheets are written in the order given, and each one is drained before
@@ -890,18 +908,21 @@ export function writeXlsxStream(
  *   by another sheet.
  */
 export function writeXlsxStreamSheets(
-  sheets: readonly XlsxStreamSheet[],
+  sheets: readonly XlsxStreamSheet[] | AsyncIterable<XlsxStreamSheet> | Iterable<XlsxStreamSheet>,
   options: XlsxWriteStreamWorkbookOptions = {},
 ): ReadableStream<Uint8Array> {
-  if (sheets.length === 0) {
-    throw new InvalidArgumentError("A workbook needs at least one sheet")
-  }
+  if (Array.isArray(sheets)) {
+    const list: readonly XlsxStreamSheet[] = sheets
+    if (list.length === 0) {
+      throw new InvalidArgumentError("A workbook needs at least one sheet")
+    }
 
-  validateSheetNames(sheets)
-  for (const sheet of sheets) {
-    validateMaxRowsPerSheet(
-      sheet.maxRowsPerSheet ?? options.maxRowsPerSheet ?? XLSX_MAX_ROWS_PER_SHEET,
-    )
+    validateSheetNames(list)
+    for (const sheet of list) {
+      validateMaxRowsPerSheet(
+        sheet.maxRowsPerSheet ?? options.maxRowsPerSheet ?? XLSX_MAX_ROWS_PER_SHEET,
+      )
+    }
   }
 
   return zipStream(xlsxStreamEntries(sheets, options), { zip64: options.zip64 })
@@ -909,7 +930,7 @@ export function writeXlsxStreamSheets(
 
 /** Lazily produce the ZIP entries for a streamed workbook. */
 async function* xlsxStreamEntries(
-  sheets: readonly XlsxStreamSheet[],
+  sheets: readonly XlsxStreamSheet[] | AsyncIterable<XlsxStreamSheet> | Iterable<XlsxStreamSheet>,
   options: XlsxWriteStreamWorkbookOptions,
 ): AsyncGenerator<ZipStreamEntry> {
   const dateSystem = options.dateSystem ?? "1900"
@@ -921,9 +942,31 @@ async function* xlsxStreamEntries(
   const sharedStrings = createSharedStrings()
 
   const sheetNames: string[] = []
-  const takenNames = new Set(sheets.map((sheet) => sheet.name.toLowerCase()))
+  // An array was validated up front and reserves every name; a lazy source
+  // claims each name as its sheet arrives.
+  const lazy = !Array.isArray(sheets)
+  const takenNames = new Set<string>(
+    Array.isArray(sheets) ? sheets.map((sheet: XlsxStreamSheet) => sheet.name.toLowerCase()) : [],
+  )
+  let sheetIndex = 0
 
-  for (const sheet of sheets) {
+  for await (const sheet of sheets) {
+    if (lazy) {
+      validateSheetName(sheet.name, sheetIndex)
+      const key = sheet.name.toLowerCase()
+      if (takenNames.has(key)) {
+        throw new InvalidArgumentError(
+          `Duplicate sheet name "${sheet.name}" (sheet ${sheetIndex + 1}); ` +
+            `Excel compares sheet names case-insensitively`,
+        )
+      }
+      takenNames.add(key)
+      validateMaxRowsPerSheet(
+        sheet.maxRowsPerSheet ?? options.maxRowsPerSheet ?? XLSX_MAX_ROWS_PER_SHEET,
+      )
+    }
+    sheetIndex++
+
     const maxRowsPerSheet =
       sheet.maxRowsPerSheet ?? options.maxRowsPerSheet ?? XLSX_MAX_ROWS_PER_SHEET
     const repeatHeaders = sheet.repeatHeaders ?? options.repeatHeaders ?? true
@@ -1038,6 +1081,10 @@ async function* xlsxStreamEntries(
     } finally {
       await cursor.close()
     }
+  }
+
+  if (sheetNames.length === 0) {
+    throw new InvalidArgumentError("A workbook needs at least one sheet")
   }
 
   const sheetCount = sheetNames.length

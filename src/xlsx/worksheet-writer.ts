@@ -7,6 +7,7 @@ import type {
   AutoFilterColumn,
   RowDef,
   WriteSheet,
+  CellType,
   CellValue,
   CellStyle,
   ColumnDef,
@@ -24,6 +25,7 @@ import type {
   Sparkline,
   Hyperlink,
   HyperlinkValue,
+  DataTableFormula,
 } from "../_types"
 import type { StylesCollector } from "./styles-writer"
 import { dateToSerial } from "../_date"
@@ -308,14 +310,20 @@ export function writeSharedStringsXml(sharedStrings: SharedStringsCollector): st
  */
 export interface ResolvedCell {
   value: CellValue
+  /**
+   * `"string"` writes a string equal to an error token as text. Any other
+   * type, or none, leaves that string an error cell.
+   */
+  type?: CellType
   style?: CellStyle
   checkbox?: boolean
   formula?: string
   formulaResult?: CellValue
   formulaResultType?: "error"
-  formulaType?: "shared" | "array"
+  formulaType?: "shared" | "array" | "dataTable"
   formulaSharedIndex?: number
   formulaRef?: string
+  formulaDataTable?: DataTableFormula
   formulaDynamic?: boolean
   richText?: RichTextRun[]
   hyperlink?: Hyperlink
@@ -369,7 +377,7 @@ const DATE_STYLE_CACHE = /* @__PURE__ */ new WeakMap<CellStyle, CellStyle>()
  * `#SPILL!` read out of a real workbook came back as a *shared string*
  * on the way in again, losing its error type entirely (#423).
  */
-const EXCEL_ERRORS = new Set([
+export const EXCEL_ERRORS: ReadonlySet<string> = new Set([
   "#VALUE!",
   "#REF!",
   "#N/A",
@@ -996,6 +1004,7 @@ function resolveRows(sheet: WriteSheet): Array<Array<ResolvedCell | null>> {
       const existing = row[c]
       row[c] = {
         value: cellOverride.value ?? existing?.value ?? null,
+        type: cellOverride.type ?? existing?.type,
         style: cellOverride.style ?? existing?.style ?? rowStyle(r),
         checkbox: cellOverride.checkbox ?? existing?.checkbox,
         formula: cellOverride.formula ?? existing?.formula,
@@ -1004,6 +1013,7 @@ function resolveRows(sheet: WriteSheet): Array<Array<ResolvedCell | null>> {
         formulaType: cellOverride.formulaType ?? existing?.formulaType,
         formulaSharedIndex: cellOverride.formulaSharedIndex ?? existing?.formulaSharedIndex,
         formulaRef: cellOverride.formulaRef ?? existing?.formulaRef,
+        formulaDataTable: cellOverride.formulaDataTable ?? existing?.formulaDataTable,
         formulaDynamic: cellOverride.formulaDynamic ?? existing?.formulaDynamic,
         richText: cellOverride.richText ?? existing?.richText,
         hyperlink: cellOverride.hyperlink ?? existing?.hyperlink,
@@ -1097,8 +1107,10 @@ export function serializeCell(
     formulaType,
     formulaSharedIndex,
     formulaRef,
+    formulaDataTable,
     formulaDynamic,
     richText,
+    type,
   } = resolved
 
   // Determine style index
@@ -1180,6 +1192,16 @@ export function serializeCell(
       const fAttrs: Record<string, string | number> = { t: "array" }
       if (formulaRef) fAttrs["ref"] = formulaRef
       fElement = xmlElement("f", fAttrs, fText)
+    } else if (formulaType === "dataTable") {
+      const fAttrs: Record<string, string | number> = { t: "dataTable" }
+      if (formulaRef) fAttrs["ref"] = formulaRef
+      if (formulaDataTable?.dt2D) fAttrs["dt2D"] = 1
+      if (formulaDataTable?.dtr) fAttrs["dtr"] = 1
+      if (formulaDataTable?.del1) fAttrs["del1"] = 1
+      if (formulaDataTable?.del2) fAttrs["del2"] = 1
+      if (formulaDataTable?.r1 !== undefined) fAttrs["r1"] = formulaDataTable.r1
+      if (formulaDataTable?.r2 !== undefined) fAttrs["r2"] = formulaDataTable.r2
+      fElement = xmlSelfClose("f", fAttrs)
     } else {
       // Normal formula. `formulaDynamic` used to be honoured only inside
       // the `t="array"` branch above, so a spilling function written
@@ -1237,7 +1259,7 @@ export function serializeCell(
   }
 
   // Error value (e.g. #VALUE!, #REF!, #N/A, #NAME?, #NULL!, #DIV/0!, #NUM!)
-  if (typeof value === "string" && EXCEL_ERRORS.has(value)) {
+  if (typeof value === "string" && type !== "string" && EXCEL_ERRORS.has(value)) {
     return simpleCell(ref, styleIdx, "e", value)
   }
 
