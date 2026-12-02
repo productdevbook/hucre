@@ -1082,6 +1082,7 @@ function cloneCell(cell: Cell): Cell {
   if (cell.formulaType !== undefined) result.formulaType = cell.formulaType
   if (cell.formulaSharedIndex !== undefined) result.formulaSharedIndex = cell.formulaSharedIndex
   if (cell.formulaRef !== undefined) result.formulaRef = cell.formulaRef
+  if (cell.formulaDataTable !== undefined) result.formulaDataTable = { ...cell.formulaDataTable }
   if (cell.formulaDynamic !== undefined) result.formulaDynamic = cell.formulaDynamic
   if (cell.richText)
     result.richText = cell.richText.map((r) => ({

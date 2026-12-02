@@ -71,7 +71,7 @@ someone decides.
 
 ### Read + write, at parity
 
-Cell values and types, formulas (shared, array and dynamic), rich text,
+Cell values and types, formulas (shared, array, dynamic and data table), rich text,
 hyperlinks with tooltips, comments, checkboxes, the full cell style model
 (fonts, pattern and gradient fills, borders including diagonal, every
 alignment field, number formats, protection), merges, data validations,

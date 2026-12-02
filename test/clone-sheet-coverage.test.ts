@@ -37,6 +37,7 @@ const FULL_CELL: Required<Cell> = {
   formulaType: "shared",
   formulaSharedIndex: 3,
   formulaRef: "A1:A9",
+  formulaDataTable: { r1: "B1", r2: "B2", dt2D: true, dtr: false, del1: false, del2: true },
   formulaDynamic: true,
   richText: [{ text: "hi", font: { italic: true, color: { rgb: "FF0000" } } }],
   hyperlink: { target: "https://example.com", tooltip: "go" },
@@ -151,6 +152,8 @@ describe("cloneSheet carries every field of Sheet", () => {
     expect(cell.formulaType).toBe("shared")
     expect(cell.formulaSharedIndex).toBe(3)
     expect(cell.formulaRef).toBe("A1:A9")
+    expect(cell.formulaDataTable).toEqual(FULL_CELL.formulaDataTable)
+    expect(cell.formulaDataTable).not.toBe(FULL_CELL.formulaDataTable)
     expect(cell.formulaDynamic).toBe(true)
     expect(cell.checkbox).toBe(true)
     expect(cell).not.toBe(FULL_CELL)

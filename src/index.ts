@@ -352,6 +352,7 @@ export type {
   CellValue,
   CellType,
   Cell,
+  DataTableFormula,
   RichTextRun,
   Hyperlink,
   HyperlinkValue,

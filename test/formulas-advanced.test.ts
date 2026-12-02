@@ -408,6 +408,45 @@ describe("shared formula reading", () => {
   })
 })
 
+// ── Data table formulas ──────────────────────────────────────────────
+
+describe("data table formulas", () => {
+  it("round-trips the definition and the cached value (#648)", async () => {
+    const cells = new Map<string, Partial<Cell>>()
+    cells.set("4,5", {
+      formula: "",
+      formulaType: "dataTable",
+      formulaRef: "F5:G6",
+      formulaDataTable: { r1: "A5", r2: "B5", dt2D: true, dtr: false, del2: true },
+      formulaResult: 7,
+    })
+
+    const xlsx = await writeXlsx({ sheets: [{ name: "Sheet1", rows: [["x"]], cells }] })
+
+    const xml = await extractXml(xlsx, "xl/worksheets/sheet1.xml")
+    const f = findChild(
+      findCellElements(parseXml(xml)).find((c: any) => c.attrs["r"] === "F5"),
+      "f",
+    )
+    expect(f.attrs).toEqual({
+      t: "dataTable",
+      ref: "F5:G6",
+      dt2D: "1",
+      del2: "1",
+      r1: "A5",
+      r2: "B5",
+    })
+
+    const cell = (await readXlsx(xlsx)).sheets[0].cells!.get("4,5")
+    expect(cell).toMatchObject({
+      formulaType: "dataTable",
+      formulaRef: "F5:G6",
+      formulaDataTable: { r1: "A5", r2: "B5", dt2D: true, del2: true },
+      formulaResult: 7,
+    })
+  })
+})
+
 // ── Reading: Array Formulas ──────────────────────────────────────────
 
 describe("array formula reading", () => {

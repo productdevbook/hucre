@@ -843,6 +843,31 @@ describe("formulas", () => {
     })
   })
 
+  it("reads a data table's definition, which has no formula text (#648)", () => {
+    const s = data(
+      `<row r="5"><c r="A5"><v>0.1</v></c>` +
+        `<c r="F5"><f t="dataTable" ref="F5:F5" dt2D="0" dtr="0" r1="A5"/><v>7</v></c></row>` +
+        `<row r="6"><c r="F6"><f t="dataTable" ref="F6:G7" dt2D="1" dtr="1" r1="A1" r2="B1" del2="1"/>` +
+        `<v>8</v></c></row>`,
+      { sparse: true },
+    )
+    expect(s.cells!.get("4,0")).toEqual({ value: 0.1, type: "number" })
+    expect(s.cells!.get("4,5")).toEqual({
+      value: 7,
+      type: "formula",
+      formula: "",
+      formulaResult: 7,
+      formulaType: "dataTable",
+      formulaRef: "F5:F5",
+      formulaDataTable: { dt2D: false, dtr: false, r1: "A5" },
+    })
+    expect(s.cells!.get("5,5")).toMatchObject({
+      formulaType: "dataTable",
+      formulaRef: "F6:G7",
+      formulaDataTable: { r1: "A1", r2: "B1", dt2D: true, dtr: true, del2: true },
+    })
+  })
+
   it("flags a dynamic array formula from cm on the cell", () => {
     const s = data(
       `<row r="1"><c r="A1" cm="1"><f t="array" ref="A1:A3">SEQUENCE(3)</f>` + `<v>1</v></c></row>`,
