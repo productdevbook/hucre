@@ -52,6 +52,18 @@ describe("a shared-formula cell with no cached value and no style", () => {
     expect(cells!.get("2,1")).toMatchObject({ type: "formula", formulaSharedIndex: 0 })
   })
 
+  it("does not invent a cached result for a typed follower", async () => {
+    const bytes = await workbook(
+      `<row r="1"><c r="A1"><v>1</v></c><c r="B1" t="b"><f t="shared" si="0"/></c></row>`,
+    )
+    const { cells } = (await readXlsx(bytes, { sparse: true })).sheets[0]!
+    const streamed: StreamRow[] = []
+    for await (const row of streamXlsxRows(bytes)) streamed.push(row)
+
+    expect(cells!.get("0,1")).toMatchObject({ value: null, type: "formula", formulaResult: null })
+    expect(streamed).toEqual([{ index: 0, values: [1, null] }])
+  })
+
   it("keeps a row that holds nothing else, in the stream too", async () => {
     const bytes = await workbook(
       `<row r="1"><c r="A1"><v>1</v></c></row><row r="2"><c r="B2"><f t="shared" si="0"/></c></row>`,

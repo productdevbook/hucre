@@ -546,7 +546,8 @@ function resolveStreamCellValue(
       return decodeOoxmlEscapes(inlineText)
     }
     case "b": {
-      // Boolean
+      // Boolean. No `<v>` is no cached result, not `false`. See #644.
+      if (valueText === "") return null
       return valueText === "1" || valueText.toLowerCase() === "true"
     }
     case "e": {

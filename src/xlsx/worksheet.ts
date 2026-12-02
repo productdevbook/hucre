@@ -2112,7 +2112,11 @@ function processCell(
     }
     case "b": {
       // Boolean
-      value = valueText === "1" || valueText.toLowerCase() === "true"
+      // A formula with no `<v>` has no cached result, not `false`. See #644.
+      value =
+        formula !== undefined && valueText === ""
+          ? null
+          : valueText === "1" || valueText.toLowerCase() === "true"
       // `!== undefined` for the shared-formula slave, as in the "str" arm.
       cellType = formula !== undefined ? "formula" : "boolean"
       if (formula !== undefined) formulaResult = value
@@ -2187,7 +2191,7 @@ function processCell(
     case "n":
     default: {
       // Number (explicit or implied)
-      if (valueText === "" && !formula) {
+      if (valueText === "" && formula === undefined) {
         // Empty cell
         value = null
         cellType = "empty"
