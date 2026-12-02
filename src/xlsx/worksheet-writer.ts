@@ -375,7 +375,7 @@ const DATE_STYLE_CACHE = /* @__PURE__ */ new WeakMap<CellStyle, CellStyle>()
  * `#SPILL!` read out of a real workbook came back as a *shared string*
  * on the way in again, losing its error type entirely (#423).
  */
-export const EXCEL_ERRORS = new Set([
+export const EXCEL_ERRORS: ReadonlySet<string> = new Set([
   "#VALUE!",
   "#REF!",
   "#N/A",
