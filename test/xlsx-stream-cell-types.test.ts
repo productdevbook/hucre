@@ -1,0 +1,164 @@
+import { describe, expect, it } from "vitest"
+import { ZipWriter } from "../src/zip/writer"
+import { readXlsx } from "../src/xlsx/reader"
+import { streamXlsxRows } from "../src/xlsx/stream-reader"
+import type { StreamRow, StreamXlsxOptions } from "../src/xlsx/stream-reader"
+
+// ═══════════════════════════════════════════════════════════════════════
+// `streamXlsxRows` yielded a value and nothing else, so a cell holding the
+// text "#N/A" and a cell holding the error `#N/A` were the same string, as
+// were a formula and the value it cached. `readXlsx` says which with
+// `Cell.type` and `Cell.formulaResultType`; `cellTypes: true` gives the
+// stream the same two. See #667.
+// ═══════════════════════════════════════════════════════════════════════
+
+const enc = new TextEncoder()
+const NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+const R = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+const REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+const STYLES =
+  `<?xml version="1.0"?><styleSheet ${NS}><numFmts count="0"/>` +
+  `<cellXfs><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>`
+
+const SHARED =
+  `<?xml version="1.0"?><sst ${NS}><si><t>plain</t></si>` +
+  `<si><r><rPr><b/></rPr><t>bold</t></r><r><t> tail</t></r></si></sst>`
+
+async function workbook(sheetData: string): Promise<Uint8Array> {
+  const zip = new ZipWriter()
+  const relationships = (items: string): string =>
+    `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${items}</Relationships>`
+  const parts: Record<string, string> = {
+    "[Content_Types].xml":
+      `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+      `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
+      `<Default Extension="xml" ContentType="application/xml"/></Types>`,
+    "_rels/.rels": relationships(
+      `<Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/>`,
+    ),
+    "xl/workbook.xml": `<?xml version="1.0"?><workbook ${NS} ${R}><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+    "xl/_rels/workbook.xml.rels": relationships(
+      `<Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/>` +
+        `<Relationship Id="rId2" Type="${REL}/styles" Target="styles.xml"/>` +
+        `<Relationship Id="rId3" Type="${REL}/sharedStrings" Target="sharedStrings.xml"/>`,
+    ),
+    "xl/styles.xml": STYLES,
+    "xl/sharedStrings.xml": SHARED,
+    "xl/worksheets/sheet1.xml": `<?xml version="1.0"?><worksheet ${NS} ${R}><sheetData>${sheetData}</sheetData></worksheet>`,
+  }
+  for (const [path, content] of Object.entries(parts)) zip.add(path, enc.encode(content))
+  return zip.build()
+}
+
+async function streamed(bytes: Uint8Array, options?: StreamXlsxOptions): Promise<StreamRow[]> {
+  const out: StreamRow[] = []
+  for await (const row of streamXlsxRows(bytes, options)) out.push(row)
+  return out
+}
+
+const CELLS = [
+  `<c r="A1"><v>1</v></c>`,
+  `<c r="B1" t="s"><v>0</v></c>`,
+  `<c r="C1" t="s"><v>1</v></c>`,
+  `<c r="D1" t="inlineStr"><is><t>inline</t></is></c>`,
+  `<c r="E1" t="inlineStr"><is><r><t>a</t></r><r><t>b</t></r></is></c>`,
+  `<c r="F1" t="b"><v>1</v></c>`,
+  `<c r="G1" t="e"><v>#N/A</v></c>`,
+  `<c r="H1" s="1"><v>45000</v></c>`,
+  `<c r="I1" t="d"><v>2024-03-17T00:00:00Z</v></c>`,
+  `<c r="J1" t="str"><v>#N/A</v></c>`,
+  `<c r="K1" t="str"><f>"#N/A"</f><v>#N/A</v></c>`,
+  `<c r="L1" t="e"><f>1/0</f><v>#DIV/0!</v></c>`,
+  `<c r="M1"><f>1+1</f><v>2</v></c>`,
+  `<c r="N1" t="b"><f>TRUE()</f><v>1</v></c>`,
+  `<c r="O1"><f t="shared" si="0"/></c>`,
+  `<c r="Q1" t="s"><v>9</v></c>`,
+  `<c r="R1" t="inlineStr"><is><t></t></is></c>`,
+].join("")
+
+describe("streamXlsxRows with cellTypes", () => {
+  it("reports the type and formula result type readXlsx reports, cell for cell", async () => {
+    const bytes = await workbook(`<row r="1">${CELLS}</row>`)
+
+    const [row] = await streamed(bytes, { cellTypes: true })
+    const sheet = (await readXlsx(bytes, { sparse: true })).sheets[0]!
+
+    expect(row.types).toHaveLength(row.values.length)
+    expect(row.formulaResultTypes).toHaveLength(row.values.length)
+    for (let col = 0; col < row.values.length; col++) {
+      const cell = sheet.cells?.get(`0,${col}`)
+      expect(row.types![col], `column ${col}`).toBe(cell?.type ?? "empty")
+      expect(row.formulaResultTypes![col], `column ${col}`).toBe(cell?.formulaResultType)
+    }
+  })
+
+  it("tells an error from the text of one, and a formula from its cached result", async () => {
+    const bytes = await workbook(`<row r="1">${CELLS}</row>`)
+
+    const [row] = await streamed(bytes, { cellTypes: true })
+
+    expect(row.values[6]).toBe("#N/A")
+    expect(row.types![6]).toBe("error")
+    expect(row.values[9]).toBe("#N/A")
+    expect(row.types![9]).toBe("string")
+    expect(row.types![10]).toBe("formula")
+    expect(row.formulaResultTypes![10]).toBeUndefined()
+    expect(row.types![11]).toBe("formula")
+    expect(row.formulaResultTypes![11]).toBe("error")
+    expect(row.types![14]).toBe("formula")
+  })
+
+  it("leaves types out unless asked", async () => {
+    const bytes = await workbook(`<row r="1">${CELLS}</row>`)
+
+    const [row] = await streamed(bytes)
+
+    expect(row.types).toBeUndefined()
+    expect(row.formulaResultTypes).toBeUndefined()
+  })
+
+  it("marks a gap between cells empty", async () => {
+    const bytes = await workbook(
+      `<row r="1"><c r="A1"><v>1</v></c><c r="C1" t="e"><v>#REF!</v></c></row>`,
+    )
+
+    const [row] = await streamed(bytes, { cellTypes: true })
+
+    expect(row.types).toEqual(["number", "empty", "error"])
+  })
+
+  it("masks the types outside range the way it masks the values", async () => {
+    const bytes = await workbook(`<row r="1">${CELLS}</row>`)
+
+    const [row] = await streamed(bytes, { cellTypes: true, range: "F1:G1" })
+
+    expect(row.values.slice(0, 5)).toEqual([null, null, null, null, null])
+    expect(row.types!.slice(0, 7)).toEqual([
+      "empty",
+      "empty",
+      "empty",
+      "empty",
+      "empty",
+      "boolean",
+      "error",
+    ])
+    expect(row.types!.slice(7).every((type) => type === "empty")).toBe(true)
+    expect(row.formulaResultTypes).toHaveLength(row.values.length)
+  })
+
+  it("works from a ReadableStream too", async () => {
+    const bytes = await workbook(`<row r="1">${CELLS}</row>`)
+    const input = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes)
+        controller.close()
+      },
+    })
+
+    const rows: StreamRow[] = []
+    for await (const row of streamXlsxRows(input, { cellTypes: true })) rows.push(row)
+
+    expect(rows[0].types![6]).toBe("error")
+  })
+})

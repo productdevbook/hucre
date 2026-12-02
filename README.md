@@ -364,6 +364,12 @@ for await (const row of streamXlsxRows(res.body!)) {
   console.log(row.index, row.values)
 }
 
+// Ask for each cell's type too — the same `Cell.type` readXlsx reports, so an
+// error cell and the text "#N/A" can be told apart.
+for await (const row of streamXlsxRows(buffer, { cellTypes: true })) {
+  console.log(row.values[0], row.types![0], row.formulaResultTypes![0])
+}
+
 // Cap the number of rows yielded (preview / sampling). The underlying
 // ZIP/SAX stream is cancelled once the cap is reached, so very large
 // sheets stay cheap.
