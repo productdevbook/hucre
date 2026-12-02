@@ -39,6 +39,7 @@ const FULL_CELL: Required<Cell> = {
   formulaRef: "A1:A9",
   formulaDataTable: { r1: "B1", r2: "B2", dt2D: true, dtr: false, del1: false, del2: true },
   formulaDynamic: true,
+  cellImage: "xl/media/image1.png",
   richText: [{ text: "hi", font: { italic: true, color: { rgb: "FF0000" } } }],
   hyperlink: { target: "https://example.com", tooltip: "go" },
   comment: { text: "note", author: "Ada" },
@@ -158,6 +159,7 @@ describe("cloneSheet carries every field of Sheet", () => {
     expect(cell.formulaDataTable).toEqual(FULL_CELL.formulaDataTable)
     expect(cell.formulaDataTable).not.toBe(FULL_CELL.formulaDataTable)
     expect(cell.formulaDynamic).toBe(true)
+    expect(cell.cellImage).toBe("xl/media/image1.png")
     expect(cell.checkbox).toBe(true)
     expect(cell).not.toBe(FULL_CELL)
     expect(cell.style).not.toBe(FULL_CELL.style)

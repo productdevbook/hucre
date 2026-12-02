@@ -281,6 +281,14 @@ export interface Cell {
    * explicit `"array"` formula does.
    */
   formulaDynamic?: boolean
+  /**
+   * A picture placed in this cell ("Place in Cell"): the {@link CellImage.id}
+   * of its entry in {@link Workbook.cellImages}. The cell reads as empty
+   * (`value: null`, `type: "empty"`) rather than as the `#VALUE!` error Excel
+   * caches in it. Read only — the writer ignores it, so the picture does not
+   * survive `writeXlsx` or `saveXlsx`. See #565.
+   */
+  cellImage?: string
   richText?: RichTextRun[]
   hyperlink?: Hyperlink
   comment?: CellComment
@@ -1288,6 +1296,10 @@ export interface CellImage {
   /**
    * Stable image identifier as it appears inside the DISPIMG formula
    * (`name` attribute on `xdr:cNvPr`). For example `"ID_2A8C..."`.
+   *
+   * For a picture placed in a cell through Excel's "Place in Cell" it is the
+   * path of the media part (`"xl/media/image1.png"`), and
+   * {@link Cell.cellImage} holds it.
    */
   id: string
   /** Image binary, extracted from the package media folder. */
@@ -1669,7 +1681,9 @@ export interface Workbook {
    *
    * Resolved from `xl/cellimages.xml`. Cells reference these images via
    * `=_xlfn.DISPIMG("<id>", 1)` formulas — match `CellImage.id` against
-   * the first argument to look up the binary.
+   * the first argument to look up the binary. Pictures placed in a cell
+   * through Excel's "Place in Cell" are listed here too, and the cell
+   * points at its entry with {@link Cell.cellImage}.
    */
   cellImages?: CellImage[]
   /**

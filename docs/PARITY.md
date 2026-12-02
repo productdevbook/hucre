@@ -668,19 +668,32 @@ column whose only criterion is a colour or icon filter is left out of
 columns' filter criteria. `sortState` inside an `<autoFilter>` is also
 not read or written, so a sort stored with the filter is lost.
 
-### In-cell pictures ("Place in Cell") are not read
+### In-cell pictures ("Place in Cell") are read, not written
 
 A picture placed in a cell through Excel's Insert > Picture > Place in Cell
 is stored as a rich value, not as a drawing anchor: the cell carries
 `<c vm="N">`, and the image sits behind `xl/metadata.xml`,
 `xl/richData/rdrichvalue.xml` and `xl/richData/richValueRel.xml` (with its
-`.rels` pointing at `xl/media/`). hucre reads none of this: such a cell
-comes back with whatever cached value the file holds (Excel writes an
-error), the picture appears in neither `Sheet.images` nor
-`Workbook.cellImages`, and the `vm` attribute is not written back, so the
-picture is gone from a file passed through `openXlsx` → `saveXlsx` even
-though its media part may remain in the package. WPS `DISPIMG` pictures are
-a different mechanism and are supported (see above). See #565.
+`.rels` pointing at `xl/media/`). hucre follows that chain. The picture is
+listed in `Workbook.cellImages` with the path of its media part as `id`
+(two cells showing the same picture share one entry), and the cell's
+`Cell.cellImage` holds that `id`. The cell itself reads as empty (`null`, type
+`"empty"`) instead of the `#VALUE!` error Excel caches in it.
+
+What is still lost:
+
+- `writeXlsx` has no way to author one, and `Cell.cellImage` is ignored there.
+- `openXlsx` → `saveXlsx` does not keep them: the `vm` attribute is not
+  written back, so the cell is left empty and the picture is gone even though
+  its media part may remain in the package.
+- Only `_localImage` rich values are read. Other rich values (linked data
+  types, stocks, geography) still read as the cached value the file holds, and
+  a picture's alt text is not read.
+- `streamXlsxRows` does not resolve `vm`, so a streamed picture cell is still
+  the cached `#VALUE!`.
+
+WPS `DISPIMG` pictures are a different mechanism and are supported (see
+above). See #565.
 
 ### A cell's own style replaces its row's and its column's
 

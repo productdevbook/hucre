@@ -1117,6 +1117,7 @@ function cloneCell(cell: Cell): Cell {
   if (cell.formulaRef !== undefined) result.formulaRef = cell.formulaRef
   if (cell.formulaDataTable !== undefined) result.formulaDataTable = { ...cell.formulaDataTable }
   if (cell.formulaDynamic !== undefined) result.formulaDynamic = cell.formulaDynamic
+  if (cell.cellImage !== undefined) result.cellImage = cell.cellImage
   if (cell.richText)
     result.richText = cell.richText.map((r) => ({
       text: r.text,
