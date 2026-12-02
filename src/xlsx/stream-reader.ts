@@ -140,6 +140,8 @@ interface RowSaxState {
   cellType: string
   cellStyleIndex: number
   cellValueText: string
+  /** Whether the current cell has a `<v>`: a `t="str"` formula without one has no cached result. See #649. */
+  cellHasValue: boolean
   inlineText: string
   inlineRichTextParts: string[]
   currentRunText: string
@@ -168,6 +170,7 @@ function createRowSaxState(): RowSaxState {
     cellType: "",
     cellStyleIndex: -1,
     cellValueText: "",
+    cellHasValue: false,
     inlineText: "",
     inlineRichTextParts: [],
     currentRunText: "",
@@ -219,13 +222,17 @@ function handleOpenTag(tag: string, attrs: Record<string, string>, s: RowSaxStat
         s.cellType = attrs["t"] ?? ""
         s.cellStyleIndex = attrs["s"] ? Number(attrs["s"]) : -1
         s.cellValueText = ""
+        s.cellHasValue = false
         s.inlineText = ""
         s.inlineRichTextParts = []
         s.cellHasFormulaText = false
       }
       break
     case "v":
-      if (s.inCell) s.inValue = true
+      if (s.inCell) {
+        s.inValue = true
+        s.cellHasValue = true
+      }
       break
     case "f":
       if (s.inCell) s.inFormula = true
@@ -302,7 +309,9 @@ function handleCloseTag(
         // `false`, an empty `t="str"` `""`, and `<c t="s"/>` the first
         // shared string — `Number("")` is 0 — in a row that had other
         // data, where `readXlsx` had nothing at that position.
-        const value = carries
+        // A `t="str"` formula with no `<v>` has no cached result either. See #649.
+        const resolves = carries && (s.cellType !== "str" || s.cellHasValue)
+        const value = resolves
           ? resolveStreamCellValue(
               s.cellType,
               s.cellStyleIndex,
