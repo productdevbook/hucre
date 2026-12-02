@@ -354,6 +354,26 @@ describe("isDateFormat", () => {
     }
   })
 
+  describe("should return true for time formats with literal text between tokens", () => {
+    const timeFmts = ['h"h"mm', 'hh" h "mm', "h\\hmm", 'h"时"mm"分"ss"秒"', 'h" ч "mm" мин"']
+
+    for (const fmt of timeFmts) {
+      it(`"${fmt}" → true`, () => {
+        expect(isDateFormat(fmt)).toBe(true)
+      })
+    }
+  })
+
+  describe("should return false for number formats carrying only literal text", () => {
+    const numFmts = ['0.00"h"', '#,##0" s"', '0" hours"']
+
+    for (const fmt of numFmts) {
+      it(`"${fmt}" → false`, () => {
+        expect(isDateFormat(fmt)).toBe(false)
+      })
+    }
+  })
+
   describe("should return false for empty/invalid inputs", () => {
     it('"" → false', () => {
       expect(isDateFormat("")).toBe(false)
@@ -376,6 +396,10 @@ describe("isDateFormat", () => {
 
     it('"mmmm" (month full name) → true', () => {
       expect(isDateFormat("mmmm")).toBe(true)
+    })
+
+    it('month tokens split by a literal → true: m"x"mm', () => {
+      expect(isDateFormat('m"x"mm')).toBe(true)
     })
   })
 })
@@ -412,6 +436,14 @@ describe("formatDate", () => {
 
   it('"hh:mm:ss" → "14:30:00"', () => {
     expect(formatDate(date, "hh:mm:ss")).toBe("14:30:00")
+  })
+
+  it('quoted literal that spells a token is not a token: h"h"mm → "14h30"', () => {
+    expect(formatDate(date, 'h"h"mm')).toBe("14h30")
+  })
+
+  it('escaped literal that spells a token is not a token: h\\hmm → "14h30"', () => {
+    expect(formatDate(date, "h\\hmm")).toBe("14h30")
   })
 
   it("AM/PM with morning hour", () => {

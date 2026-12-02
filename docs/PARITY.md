@@ -261,6 +261,10 @@ keeps it at `s="0"` instead of giving it the row's format, as it does
 for a cell the caller left without a style. Without the `{}`, read →
 write moved the row's format onto it. Found in review of #612.
 
+A row formatted with the default format (`s="0" customFormat="1"`, or any
+xf that sets nothing) reads back with `RowDef.style` of `{}`, so it is
+told apart from a row with no format, whose `style` is absent. See #642.
+
 ### `Sheet.rows` is a dense rectangle
 
 Every row is an array, every row is the same length, and no element is
@@ -342,6 +346,14 @@ The flag is honoured only when the cached string is a known error token
 `#BLOCKED!`, `#CONNECT!`, `#UNKNOWN!`, `#BUSY!`, `#PYTHON!`). A `t="e"` cell
 whose token is outside both sets is therefore rewritten as `t="str"`: the
 text survives, its error type does not.
+
+A plain text cell is told apart from an error cell the same way. A string
+equal to an error token written bare is still an error cell, but
+`type: "string"` on the cell now writes it as text. The reader reports
+text that reads like an error token (`#N/A` stored as a string) as a
+`cells` entry with `type: "string"`, so `readXlsx` → `writeXlsx` keeps
+it as text instead of turning it into an error. `writeXlsxStream` has no
+per-cell type and still writes such a string as an error. See #640.
 
 ### ISO-8601 date cells
 
@@ -697,6 +709,12 @@ ODS now writes `&#13;`, which is what XML gives you for this: a character
 reference is not subject to the end-of-line normalisation of §2.11, so it
 survives any conforming parse.
 
+The characters XML 1.0 cannot hold at all — the C0 controls other than
+tab, LF and CR, and U+FFFE and U+FFFF — have no ODS spelling. A character
+reference cannot carry them either, so the ODS writers drop them: a string
+with a `\u0001` in it comes back from ODS without it. XLSX keeps them as
+`_xHHHH_`.
+
 **Serial 60 collapses onto 59.** Serial 60 in the 1900 system is the
 Lotus 1-2-3 phantom 29 February 1900, a date that does not exist. It has
 no instant to map to, so `serialToDate(60)` gives 28 February 1900 —
@@ -818,6 +836,47 @@ do; it is written down here because nothing said so.
 The streaming readers _do_ agree: `streamXlsxRows`, `streamXlsRows` and
 `streamOdsRows` all skip an entirely empty row and keep the true index on
 `StreamRow`, so a gap in the indexes is the signal.
+
+For `streamXlsxRows`, "empty" means what it means to `readXlsx` without
+`readStyles`, and that is not "every value is null". Excel writes a
+`<row>` for every row that ever had a format, a height or a hidden flag,
+often holding a self-closing `<c r="B7" s="3"/>` per styled position;
+none of those cells counts toward `readXlsx`'s bounding box, so the row
+is not yielded. A cell that does count yields its row even when its value
+is null — a formula with no cached result, or a shared-string index the
+table does not have. The row set `streamXlsxRows` yields for a sheet is
+the set of rows `readXlsx(…, { sparse: true })` has a cell in, not
+counting a cell that exists only to carry a hyperlink or comment. Under
+`readStyles: true`, `readXlsx` does count a style-only cell — it carries
+a style then — so it has rows the stream, which reads no styles, skips.
+Up to v1.3.0 the stream yielded every `<row>` element, so an Excel-saved
+sheet could stream hundreds of all-null rows `read()` did not have.
+
+The same test decides a cell's value. A cell that does not count is
+`null` in the stream, as it is a hole in `readXlsx`, even in a row that
+is yielded for another cell. Up to v1.3.0 the stream resolved it anyway:
+`<c t="b"/>` came out `false`, an empty `t="str"` came out `""`, and
+`<c t="s"/>` with no `<v>` came out as the first shared string.
+
+One exception to the row sets matching: a `<c>` whose `r` names a
+different row from its `<row>`. `readXlsx` places the cell by its own
+`r`, and the stream places it in the enclosing `<row>`, so
+`<row r="2"><c r="A5">` is row index 4 to one and row index 1 to the
+other. No producer hucre has a fixture from writes one; the readers are
+left as they are rather than guessing which `r` a malformed file means.
+
+`maxRows` also counts differently in the two XLSX readers.
+`streamXlsxRows` counts the rows it yields. `readXlsx` counts `<row>`
+elements from the top of `sheetData`, so two kinds of row use up its cap
+that do not use up the stream's:
+
+- a row with no counted cell, such as a styled empty row, and
+- a row before the start of `range`.
+
+So on a sheet that interleaves styled empty rows with data, `readXlsx`
+can return fewer data rows than the stream under the same `maxRows`. With
+`range: "A2:A9", maxRows: 1`, `readXlsx` returns nothing, because row 1
+used up the cap, while the stream returns row 2.
 
 They do **not** agree on how many sheets they walk. `streamXlsxRows` and
 `streamXlsRows` yield one sheet — the first, unless `sheet` names another —
@@ -951,11 +1010,12 @@ read:
 | Dates, honouring the file's 1900/1904 flag      | yes                 | yes  |
 | Formula **values** (never the formula text)     | yes                 | yes  |
 | Merges                                          | yes                 | yes  |
+| Hidden and very hidden sheets                   | yes                 | yes  |
 | Everything else on `Sheet` / `Workbook`         | no                  | no   |
 
 So **XLS/XLSB → XLSX is a values-and-names conversion**. Every formula
-becomes a hard-coded value, styles and dimensions are dropped, hidden
-sheets become visible, and workbook properties and named ranges are lost.
+becomes a hard-coded value, styles and dimensions are dropped, and
+workbook properties and named ranges are lost.
 
 BIFF5 and BIFF7 (Excel 5.0/95) read the same set. Their text is bytes in
 one Windows code page: the file's CODEPAGE record names it, `codepage`

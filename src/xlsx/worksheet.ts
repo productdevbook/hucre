@@ -34,7 +34,7 @@ import type { ParsedStyles } from "./styles"
 import type { Relationship } from "./relationships"
 import { resolveStyle, isDateStyle } from "./styles"
 import { cloneCellStyle } from "../_style"
-import { PAPER_SIZE_REVERSE } from "./worksheet-writer"
+import { EXCEL_ERRORS, PAPER_SIZE_REVERSE } from "./worksheet-writer"
 import { dateToSerial, serialToDate } from "../_date"
 import { parseSax, parseSaxStream, decodeOoxmlEscapes, type SaxHandlers } from "../xml/parser"
 import { MAX_CELL_MAP_ENTRIES, MAX_COL_INDEX, MAX_ROW_INDEX, MAX_TOTAL_CELLS } from "../limits"
@@ -184,6 +184,59 @@ export function parseCellRef(ref: string): { row: number; col: number } {
   const row = Number(ref.slice(i)) - 1 // Convert to 0-based
 
   return { row, col }
+}
+
+/**
+ * Whether a `<c>` element carries something of its own, independent of
+ * `readStyles` — the test both XLSX readers use to decide whether a
+ * cell counts: `readXlsx` toward the bounding box, `streamXlsxRows`
+ * toward whether its row is yielded and whether it has a value at all.
+ *
+ * One function on purpose. Each reader used to carry its own copy, and
+ * nothing held them in step: deleting the checkbox arm from either, or
+ * the inline-run arm, left the whole suite green. A cell one reader
+ * counts and the other does not is a row one of them has and the other
+ * lacks. The `readStyles`-only arms stay with `readXlsx`'s caller, since
+ * the stream takes no styles to read.
+ *
+ * Decided from the XML, not the resolved value, because the two disagree
+ * both ways: an out-of-range shared-string index resolves to null and
+ * still counts, and `<c t="b"/>` resolves to `false` and does not.
+ *
+ * `inlineRunCount` is not implied by `cellType === "inlineStr"`: an
+ * `<is>` is read whatever `t` says, so `<c><is><r><t/></r></is></c>`
+ * has a run, no text and no inline type, and counts only through it.
+ */
+export function cellCarriesData(
+  cellType: string,
+  valueText: string,
+  inlineText: string,
+  inlineRunCount: number,
+  hasFormulaText: boolean,
+  styleIndex: number,
+  styles: ParsedStyles | null,
+): boolean {
+  return (
+    valueText !== "" ||
+    inlineText !== "" ||
+    inlineRunCount > 0 ||
+    hasFormulaText ||
+    cellType === "e" ||
+    // An empty *inline* string is still a string. The producer
+    // wrote `t="inlineStr"` and an `<is>` to say so, which is
+    // not the contentless `<c r="WVF45" s="3"/>` this guard is
+    // for. Deciding from the collected text alone made the two
+    // spellings of one value disagree: a shared string carries
+    // its index here, non-empty even when the string is empty,
+    // so `""` survived that way and vanished the other.
+    //
+    // It reached hucre's own writers, because
+    // `writeXlsxStream` defaults to inline strings.
+    cellType === "inlineStr" ||
+    // An Excel 2024 checkbox is a style-only cell whose xf says it is a
+    // checkbox: unchecked, it may have no `<v>` at all.
+    (styleIndex >= 0 && (styles?.cellXfs[styleIndex]?.hasCheckboxFeature ?? false))
+  )
 }
 
 /**
@@ -422,6 +475,7 @@ function worksheetParser(
   let cellType = ""
   let cellStyleIndex = -1
   let cellValueText = ""
+  let cellHasValue = false
   let cellFormulaText = ""
   let cellFormulaType = "" // "shared", "array", or ""
   let cellFormulaSi = -1 // shared formula index
@@ -582,14 +636,14 @@ function worksheetParser(
               const rowNum = currentRowNum - 1
               const styleIndex = Number(attrs["s"])
               if (!Number.isNaN(rowNum) && styleIndex >= 0) {
-                const rowStyle = resolveStyle(ctx.styles, styleIndex)
-                if (Object.keys(rowStyle).length > 0) {
-                  const existing = rowDefs.get(rowNum) ?? {}
-                  // Each row gets its own copy, as each column does:
-                  // `resolveStyle` hands out shared records.
-                  existing.style = cloneCellStyle(rowStyle)
-                  rowDefs.set(rowNum, existing)
-                }
+                const existing = rowDefs.get(rowNum) ?? {}
+                // A format that resolves to nothing is kept as `{}`: the file
+                // chose the default format for the row, which is not the
+                // same as having none. See #642.
+                // Each row gets its own copy, as each column does:
+                // `resolveStyle` hands out shared records.
+                existing.style = cloneCellStyle(resolveStyle(ctx.styles, styleIndex))
+                rowDefs.set(rowNum, existing)
               }
             }
           }
@@ -601,6 +655,7 @@ function worksheetParser(
             cellType = attrs["t"] ?? ""
             cellStyleIndex = attrs["s"] ? Number(attrs["s"]) : -1
             cellValueText = ""
+            cellHasValue = false
             cellFormulaText = ""
             cellFormulaType = ""
             cellFormulaSi = -1
@@ -616,7 +671,10 @@ function worksheetParser(
           }
           break
         case "v":
-          if (inCell) inValue = true
+          if (inCell) {
+            inValue = true
+            cellHasValue = true
+          }
           break
         case "f":
           if (inSparkline) {
@@ -1144,28 +1202,21 @@ function worksheetParser(
             // instead of filling the cell from the row. See #601.
             const inFormattedRow =
               ctx.readStyles === true && rowDefs.get(effRow)?.style !== undefined
+
+            // `streamXlsxRows` calls the same `cellCarriesData`, so a
+            // change to what counts belongs there, not beside it here.
             const carriesData =
-              cellValueText !== "" ||
-              inlineText !== "" ||
-              inlineRichText.length > 0 ||
-              cellFormulaText !== "" ||
-              cellType === "e" ||
-              // An empty *inline* string is still a string. The producer
-              // wrote `t="inlineStr"` and an `<is>` to say so, which is
-              // not the contentless `<c r="WVF45" s="3"/>` this guard is
-              // for. Deciding from the collected text alone made the two
-              // spellings of one value disagree: a shared string carries
-              // its index here, non-empty even when the string is empty,
-              // so `""` survived that way and vanished the other.
-              //
-              // It reached hucre's own writers, because
-              // `writeXlsxStream` defaults to inline strings.
-              cellType === "inlineStr" ||
+              cellCarriesData(
+                cellType,
+                cellValueText,
+                inlineText,
+                inlineRichText.length,
+                cellFormulaText !== "",
+                cellStyleIndex,
+                ctx.styles,
+              ) ||
               (ctx.readStyles && cellStyleIndex >= 0) ||
-              inFormattedRow ||
-              (ctx.styles && cellStyleIndex >= 0
-                ? (ctx.styles.cellXfs[cellStyleIndex]?.hasCheckboxFeature ?? false)
-                : false)
+              inFormattedRow
 
             if (!skipCell && carriesData) {
               processCell(
@@ -1187,6 +1238,7 @@ function worksheetParser(
                 effRow,
                 effCol,
                 inFormattedRow,
+                cellHasValue,
               )
               // Track max dimensions
               if (effRow >= 0 && effCol >= 0) {
@@ -1441,53 +1493,88 @@ function worksheetParser(
     }
 
     for (const hl of rawHyperlinks) {
-      const pos = parseCellRef(hl.ref)
-      const key = `${pos.row},${pos.col}`
-
-      // Get or create cell in the cells map
-      let cell = cells.get(key)
-      if (!cell) {
-        cell = {
-          value: (rows[pos.row] && rows[pos.row][pos.col]) ?? null,
-          type: "string",
-        }
-        // Far fewer hyperlinks than cells in any real file, but this is
-        // the other place `cells` grows and the check is one comparison.
-        assertCellMapCapacity(cells, key, name)
-        cells.set(key, cell)
+      // `ref` is a cell or a block of cells; the link applies to each of them (#645).
+      const span = parseRangeRef(hl.ref)
+      if (
+        !Number.isInteger(span.startRow) ||
+        !Number.isInteger(span.endRow) ||
+        !Number.isInteger(span.startCol) ||
+        !Number.isInteger(span.endCol) ||
+        span.startRow < 0 ||
+        span.startCol < 0 ||
+        span.endRow > MAX_ROW_INDEX ||
+        span.endCol > MAX_COL_INDEX
+      ) {
+        continue
       }
 
-      const hyperlink: Hyperlink = { target: "" }
+      // A range can span the whole grid; only the part inside `ctx.range` is read.
+      const firstRow = rangeFilter ? Math.max(span.startRow, rangeFilter.startRow) : span.startRow
+      const lastRow = rangeFilter ? Math.min(span.endRow, rangeFilter.endRow) : span.endRow
+      const firstCol = rangeFilter ? Math.max(span.startCol, rangeFilter.startCol) : span.startCol
+      const lastCol = rangeFilter ? Math.min(span.endCol, rangeFilter.endCol) : span.endCol
 
-      if (hl.location) {
-        // Internal hyperlink
-        hyperlink.location = hl.location
-        hyperlink.target = hl.location
-      } else if (hl.rId) {
-        // External hyperlink — resolve from relationships
-        const target = relMap.get(hl.rId)
-        if (target) {
-          hyperlink.target = target
-        } else {
-          // The cell keeps a hyperlink with an empty target, which reads as
-          // a link that goes nowhere rather than as a missing relationship.
-          // See #474.
-          ctx.onWarning?.({
-            code: "unresolved-hyperlink",
-            message:
-              `Cell ${hl.ref} links through ${hl.rId}, which the sheet's ` +
-              "relationships do not define. Read with an empty target.",
-            sheet: ctx.sheetName,
-            row: pos.row,
-            col: pos.col,
-          })
+      let warned = false
+      for (let row = firstRow; row <= lastRow; row++) {
+        for (let col = firstCol; col <= lastCol; col++) {
+          const key = `${row},${col}`
+
+          // Get or create cell in the cells map
+          let cell = cells.get(key)
+          if (!cell) {
+            const value = (rows[row] && rows[row][col]) ?? null
+            cell = {
+              value,
+              type:
+                typeof value === "number"
+                  ? "number"
+                  : typeof value === "boolean"
+                    ? "boolean"
+                    : value instanceof Date
+                      ? "date"
+                      : "string",
+            }
+            // Far fewer hyperlinks than cells in any real file, but this is
+            // the other place `cells` grows and the check is one comparison.
+            assertCellMapCapacity(cells, key, name)
+            cells.set(key, cell)
+          }
+
+          const hyperlink: Hyperlink = { target: "" }
+
+          if (hl.location) {
+            // Internal hyperlink, or an anchor inside the external document its
+            // r:id points at, where the relationship is still the target. See #646.
+            hyperlink.location = hl.location
+            hyperlink.target = (hl.rId && relMap.get(hl.rId)) || hl.location
+          } else if (hl.rId) {
+            // External hyperlink — resolve from relationships
+            const target = relMap.get(hl.rId)
+            if (target) {
+              hyperlink.target = target
+            } else if (!warned) {
+              warned = true
+              // The cell keeps a hyperlink with an empty target, which reads as
+              // a link that goes nowhere rather than as a missing relationship.
+              // See #474.
+              ctx.onWarning?.({
+                code: "unresolved-hyperlink",
+                message:
+                  `Cell ${hl.ref} links through ${hl.rId}, which the sheet's ` +
+                  "relationships do not define. Read with an empty target.",
+                sheet: ctx.sheetName,
+                row: firstRow,
+                col: firstCol,
+              })
+            }
+          }
+
+          if (hl.tooltip) hyperlink.tooltip = hl.tooltip
+          if (hl.display) hyperlink.display = hl.display
+
+          cell.hyperlink = hyperlink
         }
       }
-
-      if (hl.tooltip) hyperlink.tooltip = hl.tooltip
-      if (hl.display) hyperlink.display = hl.display
-
-      cell.hyperlink = hyperlink
     }
 
     const sheet: Sheet = {
@@ -1929,6 +2016,7 @@ function processCell(
   fallbackRow?: number,
   fallbackCol?: number,
   inFormattedRow?: boolean,
+  hasValue = true,
 ): void {
   // When the `r` attribute is missing, fall back to implicit row/col position
   // (parity with the streaming reader).
@@ -2039,7 +2127,9 @@ function processCell(
       // happened to be a number — and `readXlsx` → `writeXlsx` dropped
       // the rest, emitting `<f>` with no `<v>`. The writer has always
       // been able to write them back. See #497.
-      value = decodeOoxmlEscapes(valueText)
+      // No `<v>` is no cached result, not a result of "": a formula that
+      // calculated to "" writes `<v/>`. See #649.
+      value = formula !== undefined && !hasValue ? null : decodeOoxmlEscapes(valueText)
       // `!== undefined`, not truthiness: a cell a shared formula covers
       // has `formula: ""`, and its cached result is no less a result. The
       // truthiness test read it as a plain string and dropped it.
@@ -2198,7 +2288,10 @@ function processCell(
     isCheckbox ||
     cellType === "error" ||
     cellType === "formula" ||
-    cellType === "richText"
+    cellType === "richText" ||
+    // Text that reads like an error token: the cell's type is all that
+    // tells the writer not to turn it into an error cell. See #640.
+    (cellType === "string" && typeof value === "string" && EXCEL_ERRORS.has(value))
 
   if (hasDetails) {
     const cell: Cell = {
