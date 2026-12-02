@@ -28,6 +28,7 @@ import type {
   FreezePane,
   SplitPane,
   Sparkline,
+  DataTableFormula,
 } from "../_types"
 import type { SharedString } from "./shared-strings"
 import type { ParsedStyles } from "./styles"
@@ -241,6 +242,17 @@ export function cellCarriesData(
     // checkbox: unchecked, it may have no `<v>` at all.
     (styleIndex >= 0 && (styles?.cellXfs[styleIndex]?.hasCheckboxFeature ?? false))
   )
+}
+
+function readDataTableAttrs(attrs: Record<string, string>): DataTableFormula {
+  const table: DataTableFormula = {}
+  if (attrs["r1"] !== undefined) table.r1 = attrs["r1"]
+  if (attrs["r2"] !== undefined) table.r2 = attrs["r2"]
+  for (const key of ["dt2D", "dtr", "del1", "del2"] as const) {
+    const raw = attrs[key]
+    if (raw !== undefined) table[key] = raw === "1" || raw === "true"
+  }
+  return table
 }
 
 /**
@@ -485,6 +497,7 @@ function worksheetParser(
   let cellFormulaSi = -1 // shared formula index
   let cellFormulaRef = "" // formula ref range
   let cellFormulaCm = false // dynamic array flag
+  let cellFormulaDataTable: DataTableFormula | undefined
   let inlineText = ""
 
   // Inline rich text state
@@ -664,6 +677,7 @@ function worksheetParser(
             cellFormulaType = ""
             cellFormulaSi = -1
             cellFormulaRef = ""
+            cellFormulaDataTable = undefined
             // `cm` lives on `<c>` (§18.3.1.4) and is a one-based index
             // into xl/metadata.xml's cellMetadata collection, not a
             // boolean. hucre used to both write and read it on `<f>`,
@@ -692,6 +706,9 @@ function worksheetParser(
             }
             if (attrs["ref"]) {
               cellFormulaRef = attrs["ref"]
+            }
+            if (cellFormulaType === "dataTable") {
+              cellFormulaDataTable = readDataTableAttrs(attrs)
             }
             // Every hucre release up to 0.6 wrote the marker here, so
             // keep honouring it — those files are in the wild and the
@@ -1214,7 +1231,9 @@ function worksheetParser(
               cellValueText,
               inlineText,
               inlineRichText.length,
-              cellFormulaText !== "" || (cellFormulaType === "shared" && cellFormulaSi >= 0),
+              cellFormulaText !== "" ||
+                (cellFormulaType === "shared" && cellFormulaSi >= 0) ||
+                cellFormulaDataTable !== undefined,
               cellStyleIndex,
               ctx.styles,
             )
@@ -1247,6 +1266,7 @@ function worksheetParser(
                 effCol,
                 inFormattedRow,
                 cellHasValue,
+                cellFormulaDataTable,
               )
               // Track max dimensions
               if (effRow >= 0 && effCol >= 0) {
@@ -2025,6 +2045,7 @@ function processCell(
   fallbackCol?: number,
   inFormattedRow?: boolean,
   hasValue = true,
+  formulaDataTable?: DataTableFormula,
 ): void {
   // When the `r` attribute is missing, fall back to implicit row/col position
   // (parity with the streaming reader).
@@ -2094,6 +2115,8 @@ function processCell(
     formula = formulaText
   } else if (formulaType === "shared" && formulaSi !== undefined && formulaSi >= 0) {
     // Shared formula slave cell: no formula text, but has si attribute
+    formula = ""
+  } else if (formulaType === "dataTable") {
     formula = ""
   }
 
@@ -2338,6 +2361,16 @@ function processCell(
         cell.formulaType = "array"
         if (formulaRef) {
           cell.formulaRef = formulaRef
+        }
+      } else if (formulaType === "dataTable") {
+        // The cell has no formula text, only this definition; without it a
+        // data table result reads as a number somebody typed. See #648.
+        cell.formulaType = "dataTable"
+        if (formulaRef) {
+          cell.formulaRef = formulaRef
+        }
+        if (formulaDataTable) {
+          cell.formulaDataTable = formulaDataTable
         }
       }
       // The dynamic-array flag is independent of the formula type — the

@@ -1,7 +1,15 @@
 // ── Sheet Operations ────────────────────────────────────────────────
 // In-memory row/column manipulation utilities for Sheet objects.
 
-import type { Sheet, MergeRange, RowDef, Workbook, Cell, CellValue } from "./_types"
+import type {
+  Sheet,
+  MergeRange,
+  RowDef,
+  Workbook,
+  Cell,
+  CellValue,
+  DataTableFormula,
+} from "./_types"
 import { parseCellRef } from "./xlsx/worksheet"
 import { parseRange, toRange, type RangeLike } from "./cell-utils"
 import { rangeRef } from "./xlsx/worksheet-writer"
@@ -67,6 +75,28 @@ function throwWouldFallOffSheet(kind: "column" | "row", index: number, count: nu
 // ── Reference maintenance ────────────────────────────────────────────
 
 /**
+ * A data table's input cells move like any reference. One that was deleted
+ * is dropped and flagged with `del1` / `del2`, which is what the file
+ * format says for it, rather than kept as a `#REF!` no reader can parse.
+ */
+function shiftDataTableInputs(table: DataTableFormula, shift: RefShift): void {
+  for (const [input, deleted] of [
+    ["r1", "del1"],
+    ["r2", "del2"],
+  ] as const) {
+    const ref = table[input]
+    if (ref === undefined) continue
+    const moved = shiftRangeRef(ref, shift)
+    if (moved === undefined) {
+      delete table[input]
+      table[deleted] = true
+    } else {
+      table[input] = moved
+    }
+  }
+}
+
+/**
  * Move everything on a sheet that *names* a position rather than
  * occupying one: formula text, the formulas inside data validations and
  * conditional rules, sparkline ranges, page breaks and text-box anchors.
@@ -85,6 +115,7 @@ function shiftReferences(sheet: Sheet, shift: RefShift): void {
     for (const cell of sheet.cells.values()) {
       if (cell.formula) cell.formula = shiftFormula(cell.formula, shift)
       if (cell.formulaRef) cell.formulaRef = shiftFormula(cell.formulaRef, shift)
+      if (cell.formulaDataTable) shiftDataTableInputs(cell.formulaDataTable, shift)
     }
   }
 
@@ -1082,6 +1113,7 @@ function cloneCell(cell: Cell): Cell {
   if (cell.formulaType !== undefined) result.formulaType = cell.formulaType
   if (cell.formulaSharedIndex !== undefined) result.formulaSharedIndex = cell.formulaSharedIndex
   if (cell.formulaRef !== undefined) result.formulaRef = cell.formulaRef
+  if (cell.formulaDataTable !== undefined) result.formulaDataTable = { ...cell.formulaDataTable }
   if (cell.formulaDynamic !== undefined) result.formulaDynamic = cell.formulaDynamic
   if (cell.richText)
     result.richText = cell.richText.map((r) => ({
