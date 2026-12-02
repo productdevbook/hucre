@@ -3,7 +3,7 @@
 // Parses shared strings and styles upfront (small), then streams
 // worksheet rows without buffering the entire sheet in memory.
 
-import type { CellValue, RandomAccessInput, ReadOptions, StreamRow } from "../_types"
+import type { CellType, CellValue, RandomAccessInput, ReadOptions, StreamRow } from "../_types"
 import type { SharedString } from "./shared-strings"
 import type { ParsedStyles } from "./styles"
 import type { Relationship } from "./relationships"
@@ -36,6 +36,19 @@ import {
 // the two had near-identical shapes under two names. Re-exported here so
 // `import type { StreamRow } from "hucre/xlsx"` keeps working.
 export type { StreamRow } from "../_types"
+
+/** {@link ReadOptions} plus what only the XLSX stream takes. */
+export interface StreamXlsxOptions extends ReadOptions {
+  /** Target sheet (number index or name). Default: first sheet. */
+  sheet?: number | string
+  /**
+   * Also yield each cell's `Cell.type` as `readXlsx` reports it, in
+   * {@link StreamRow.types}, and `Cell.formulaResultType` in
+   * {@link StreamRow.formulaResultTypes}. Off by default: it costs two more
+   * arrays per row.
+   */
+  cellTypes?: boolean
+}
 
 // ── OOXML Relationship Types ─────────────────────────────────────────
 // Use lenient matching (matchesRelType) so both Transitional and Strict
@@ -126,6 +139,13 @@ function parseWorkbookXml(
 
 // ── Worksheet SAX handlers (shared between sync and streaming paths) ─
 
+interface StreamCell {
+  col: number
+  value: CellValue
+  type: CellType
+  resultType: "error" | undefined
+}
+
 interface RowSaxState {
   inSheetData: boolean
   inRow: boolean
@@ -137,7 +157,7 @@ interface RowSaxState {
   inInlineR: boolean
   inInlineRT: boolean
   currentRowIndex: number
-  currentRowCells: Array<{ col: number; value: CellValue }>
+  currentRowCells: StreamCell[]
   cellRef: string
   cellType: string
   cellStyleIndex: number
@@ -149,13 +169,15 @@ interface RowSaxState {
   currentRunText: string
   /** Implicit column counter for cells without r attribute */
   implicitCol: number
-  /** Whether the current cell's `<f>` had any text — an empty shared-formula `<f/>` does not count. */
-  cellHasFormulaText: boolean
+  /** Whether the current cell has a formula: `<f>` text, or a shared-formula `<f/>` with an `si`. */
+  cellHasFormula: boolean
+  /** Whether rows carry `types` and `formulaResultTypes`. */
+  withTypes: boolean
   /** Columns of the current row's cells that `readXlsx` would count; see `cellCarriesData` in `worksheet.ts`. */
   rowContentCols: number[]
 }
 
-function createRowSaxState(): RowSaxState {
+function createRowSaxState(withTypes: boolean): RowSaxState {
   return {
     inSheetData: false,
     inRow: false,
@@ -177,12 +199,13 @@ function createRowSaxState(): RowSaxState {
     inlineRichTextParts: [],
     currentRunText: "",
     implicitCol: 0,
-    cellHasFormulaText: false,
+    cellHasFormula: false,
+    withTypes,
     rowContentCols: [],
   }
 }
 
-function buildRowFromCells(cells: Array<{ col: number; value: CellValue }>): CellValue[] {
+function buildRowFromCells(index: number, cells: StreamCell[], withTypes: boolean): StreamRow {
   // Use reduce instead of Math.max(...spread) to avoid RangeError on wide rows (>65K cols)
   const maxCol = cells.reduce((m, c) => (c.col > m ? c.col : m), -1)
   // The batch reader bound-checks cell coordinates; this one did not, so
@@ -195,10 +218,21 @@ function buildRowFromCells(cells: Array<{ col: number; value: CellValue }>): Cel
     )
   }
   const values: CellValue[] = maxCol >= 0 ? Array.from({ length: maxCol + 1 }, () => null) : []
+  const row: StreamRow = { index, values }
+  if (withTypes) {
+    const types = Array.from({ length: values.length }, (): CellType => "empty")
+    const resultTypes = Array.from({ length: values.length }, (): "error" | undefined => undefined)
+    for (const cell of cells) {
+      types[cell.col] = cell.type
+      resultTypes[cell.col] = cell.resultType
+    }
+    row.types = types
+    row.formulaResultTypes = resultTypes
+  }
   for (const cell of cells) {
     values[cell.col] = cell.value
   }
-  return values
+  return row
 }
 
 function handleOpenTag(tag: string, attrs: Record<string, string>, s: RowSaxState): void {
@@ -227,7 +261,7 @@ function handleOpenTag(tag: string, attrs: Record<string, string>, s: RowSaxStat
         s.cellHasValue = false
         s.inlineText = ""
         s.inlineRichTextParts = []
-        s.cellHasFormulaText = false
+        s.cellHasFormula = false
       }
       break
     case "v":
@@ -237,7 +271,10 @@ function handleOpenTag(tag: string, attrs: Record<string, string>, s: RowSaxStat
       }
       break
     case "f":
-      if (s.inCell) s.inFormula = true
+      if (s.inCell) {
+        s.inFormula = true
+        if (attrs["t"] === "shared" && Number(attrs["si"]) >= 0) s.cellHasFormula = true
+      }
       break
     case "is":
       if (s.inCell) s.inInlineStr = true
@@ -262,7 +299,7 @@ function handleText(text: string, s: RowSaxState): void {
   if (s.inValue) {
     s.cellValueText += text
   } else if (s.inFormula) {
-    if (text !== "") s.cellHasFormulaText = true
+    if (text !== "") s.cellHasFormula = true
   } else if (s.inInlineT) {
     s.inlineText += text
   } else if (s.inInlineRT) {
@@ -289,8 +326,7 @@ function handleCloseTag(
       break
     case "row":
       if (s.inRow) {
-        const values = buildRowFromCells(s.currentRowCells)
-        const row: StreamRow = { index: s.currentRowIndex, values }
+        const row = buildRowFromCells(s.currentRowIndex, s.currentRowCells, s.withTypes)
         s.inRow = false
         return row
       }
@@ -302,7 +338,7 @@ function handleCloseTag(
           s.cellValueText,
           s.inlineText,
           s.inlineRichTextParts.length,
-          s.cellHasFormulaText,
+          s.cellHasFormula,
           s.cellStyleIndex,
           styles,
         )
@@ -311,8 +347,11 @@ function handleCloseTag(
         // `false`, an empty `t="str"` `""`, and `<c t="s"/>` the first
         // shared string — `Number("")` is 0 — in a row that had other
         // data, where `readXlsx` had nothing at that position.
+        // A boolean formula with no `<v>` has no cached result, not `false`; a
+        // boolean cell with no formula, a checkbox, is `false`. See #644.
+        const uncached = s.cellType === "b" && s.cellValueText === "" && s.cellHasFormula
         // A `t="str"` formula with no `<v>` has no cached result either. See #649.
-        const resolves = carries && (s.cellType !== "str" || s.cellHasValue)
+        const resolves = carries && !uncached && (s.cellType !== "str" || s.cellHasValue)
         const value = resolves
           ? resolveStreamCellValue(
               s.cellType,
@@ -327,8 +366,20 @@ function handleCloseTag(
             )
           : null
         const col = s.cellRef ? parseCellRef(s.cellRef).col : s.implicitCol
+        const type: CellType =
+          s.withTypes && carries
+            ? resolveStreamCellType(
+                s.cellType,
+                s.cellValueText,
+                s.inlineRichTextParts.length > 0,
+                s.cellHasFormula,
+                sharedStrings,
+                value,
+              )
+            : "empty"
+        const resultType = carries && s.cellHasFormula && s.cellType === "e" ? "error" : undefined
         // Cells without an r attribute use implicit column ordering.
-        s.currentRowCells.push({ col, value })
+        s.currentRowCells.push({ col, value, type, resultType })
         s.implicitCol = col + 1
         if (carries) s.rowContentCols.push(col)
         s.inCell = false
@@ -388,9 +439,9 @@ async function* parseWorksheetRowsStreaming(
   styles: ParsedStyles | null,
   dateSystem: "1900" | "1904",
   dates: ReadOptions["dates"],
-  filters: { range?: RangeFilter; maxRows?: number } = {},
+  filters: { range?: RangeFilter; maxRows?: number; cellTypes?: boolean } = {},
 ): AsyncGenerator<StreamRow, void, undefined> {
-  const s = createRowSaxState()
+  const s = createRowSaxState(filters.cellTypes === true)
   const pendingRows: StreamRow[] = []
   let resolve: (() => void) | null = null
   let done = false
@@ -639,6 +690,42 @@ function resolveStreamCellValue(
   }
 }
 
+/**
+ * The `Cell.type` `readXlsx` gives the same cell; keep the two in step
+ * with the `switch (type)` in `processCell` (`worksheet.ts`). Only called
+ * for a cell that carries data.
+ */
+function resolveStreamCellType(
+  type: string,
+  valueText: string,
+  hasInlineRuns: boolean,
+  hasFormula: boolean,
+  sharedStrings: SharedString[],
+  value: CellValue,
+): CellType {
+  switch (type) {
+    case "s": {
+      if (value === null) return "empty"
+      const richText = sharedStrings[Number(valueText)]?.richText
+      return richText && richText.length > 0 ? "richText" : "string"
+    }
+    case "inlineStr":
+      return hasInlineRuns ? "richText" : "string"
+    case "str":
+      return hasFormula ? "formula" : "string"
+    case "b":
+      return hasFormula ? "formula" : "boolean"
+    case "e":
+      return hasFormula ? "formula" : "error"
+    default: {
+      if (hasFormula) return "formula"
+      if (value === null) return "empty"
+      if (value instanceof Date) return "date"
+      return typeof value === "number" ? "number" : "string"
+    }
+  }
+}
+
 // ── Main streaming reader ───────────────────────────────────────────
 
 // ── True streaming path (ReadableStream input) ───────────────────────
@@ -673,7 +760,7 @@ function shouldCollectEntry(name: string): boolean {
  */
 function resolveFromParts(
   parts: Map<string, Uint8Array>,
-  options?: ReadOptions & { sheet?: number | string },
+  options?: StreamXlsxOptions,
 ): ResolvedMeta | null {
   // [Content_Types].xml is validation, not something the sheet needs to
   // resolve, and it is still required before the sheet here on purpose.
@@ -762,7 +849,7 @@ type PrepareResult =
  */
 async function prepareStreaming(
   input: ReadableStream<Uint8Array>,
-  options?: ReadOptions & { sheet?: number | string },
+  options?: StreamXlsxOptions,
 ): Promise<PrepareResult> {
   const zr = new ZipStreamReader(
     input,
@@ -839,7 +926,7 @@ class WholeFileNeeded extends Error {}
 
 async function planRandomAccess(
   source: RandomAccessInput,
-  options?: ReadOptions & { sheet?: number | string },
+  options?: StreamXlsxOptions,
 ): Promise<RandomAccessPlan> {
   const size = sourceSize(source)
   // An encrypted workbook is an OLE2 container, not a ZIP, and has to be
@@ -924,6 +1011,9 @@ async function readWhole(
  *   Parsing stops once a row past the end-row is observed.
  * - `maxRows` — caps the number of rows yielded. Once the cap is hit the
  *   underlying ZIP/SAX stream is cancelled so no further work is done.
+ * - `cellTypes` — adds `types` and `formulaResultTypes` to each row,
+ *   holding what `readXlsx` reports as `Cell.type` and
+ *   `Cell.formulaResultType` for the same cell.
  * - `maxInputBytes`, `maxDecompressedBytes` — as for the buffered readers.
  *   `maxTotalCells` does not apply: nothing here builds a grid.
  *
@@ -933,7 +1023,7 @@ async function readWhole(
  */
 export async function* streamXlsxRows(
   input: Uint8Array | ArrayBuffer | ReadableStream<Uint8Array> | RandomAccessInput,
-  options?: ReadOptions & { sheet?: number | string },
+  options?: StreamXlsxOptions,
 ): AsyncGenerator<StreamRow, void, undefined> {
   // Normalize input to Uint8Array for ZIP central directory parsing.
   let data: Uint8Array
@@ -1009,7 +1099,7 @@ interface PackageReader {
  */
 async function resolveFromPackage(
   zip: PackageReader,
-  options?: ReadOptions & { sheet?: number | string },
+  options?: StreamXlsxOptions,
 ): Promise<ResolvedMeta | null> {
   // 2. Validate content types
   if (!zip.has("[Content_Types].xml")) {
@@ -1114,7 +1204,7 @@ async function resolveFromPackage(
 function streamResolved(
   wsStream: ReadableStream<Uint8Array>,
   meta: ResolvedMeta,
-  options?: ReadOptions,
+  options?: StreamXlsxOptions,
 ): AsyncGenerator<StreamRow, void, undefined> {
   const rangeFilter = options?.range ? parseRangeFilter(options.range) : undefined
   const maxRowsLimit =
@@ -1128,6 +1218,7 @@ function streamResolved(
     {
       range: rangeFilter,
       maxRows: maxRowsLimit > 0 ? maxRowsLimit : undefined,
+      cellTypes: options?.cellTypes,
     },
   )
 }

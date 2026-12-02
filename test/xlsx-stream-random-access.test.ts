@@ -617,6 +617,13 @@ describe("random access keeps the readers' limits", () => {
     ).rejects.toThrow(/possible zip bomb/)
   })
 
+  it("reports cellTypes from a random-access source as from bytes", async () => {
+    const bytes = await zipParts(workbookParts(200), SHEETS_FIRST)
+    const expected = await collect(streamXlsxRows(bytes, { cellTypes: true }))
+    expect(expected[0]!.types).toBeDefined()
+    expect(await collect(streamXlsxRows(counting(bytes), { cellTypes: true }))).toEqual(expected)
+  })
+
   it("reads maxDecompressedBytes: 0 as the default, as it reads maxInputBytes: 0", async () => {
     const bytes = await zipParts(workbookParts(200), METADATA_FIRST)
     const expected = await collect(streamXlsxRows(bytes))

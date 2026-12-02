@@ -28,6 +28,7 @@ import type {
   FreezePane,
   SplitPane,
   Sparkline,
+  DataTableFormula,
 } from "../_types"
 import type { SharedString } from "./shared-strings"
 import type { ParsedStyles } from "./styles"
@@ -203,6 +204,10 @@ export function parseCellRef(ref: string): { row: number; col: number } {
  * both ways: an out-of-range shared-string index resolves to null and
  * still counts, and `<c t="b"/>` resolves to `false` and does not.
  *
+ * A shared-formula follower is `<f t="shared" si="0"/>` with no text: it
+ * carries the formula even with no `<v>` and no `s`, or the shared range
+ * reads back with a hole in it. See #644.
+ *
  * `inlineRunCount` is not implied by `cellType === "inlineStr"`: an
  * `<is>` is read whatever `t` says, so `<c><is><r><t/></r></is></c>`
  * has a run, no text and no inline type, and counts only through it.
@@ -212,7 +217,7 @@ export function cellCarriesData(
   valueText: string,
   inlineText: string,
   inlineRunCount: number,
-  hasFormulaText: boolean,
+  hasFormula: boolean,
   styleIndex: number,
   styles: ParsedStyles | null,
 ): boolean {
@@ -220,7 +225,7 @@ export function cellCarriesData(
     valueText !== "" ||
     inlineText !== "" ||
     inlineRunCount > 0 ||
-    hasFormulaText ||
+    hasFormula ||
     cellType === "e" ||
     // An empty *inline* string is still a string. The producer
     // wrote `t="inlineStr"` and an `<is>` to say so, which is
@@ -237,6 +242,17 @@ export function cellCarriesData(
     // checkbox: unchecked, it may have no `<v>` at all.
     (styleIndex >= 0 && (styles?.cellXfs[styleIndex]?.hasCheckboxFeature ?? false))
   )
+}
+
+function readDataTableAttrs(attrs: Record<string, string>): DataTableFormula {
+  const table: DataTableFormula = {}
+  if (attrs["r1"] !== undefined) table.r1 = attrs["r1"]
+  if (attrs["r2"] !== undefined) table.r2 = attrs["r2"]
+  for (const key of ["dt2D", "dtr", "del1", "del2"] as const) {
+    const raw = attrs[key]
+    if (raw !== undefined) table[key] = raw === "1" || raw === "true"
+  }
+  return table
 }
 
 /**
@@ -481,6 +497,7 @@ function worksheetParser(
   let cellFormulaSi = -1 // shared formula index
   let cellFormulaRef = "" // formula ref range
   let cellFormulaCm = false // dynamic array flag
+  let cellFormulaDataTable: DataTableFormula | undefined
   let inlineText = ""
 
   // Inline rich text state
@@ -660,6 +677,7 @@ function worksheetParser(
             cellFormulaType = ""
             cellFormulaSi = -1
             cellFormulaRef = ""
+            cellFormulaDataTable = undefined
             // `cm` lives on `<c>` (§18.3.1.4) and is a one-based index
             // into xl/metadata.xml's cellMetadata collection, not a
             // boolean. hucre used to both write and read it on `<f>`,
@@ -688,6 +706,9 @@ function worksheetParser(
             }
             if (attrs["ref"]) {
               cellFormulaRef = attrs["ref"]
+            }
+            if (cellFormulaType === "dataTable") {
+              cellFormulaDataTable = readDataTableAttrs(attrs)
             }
             // Every hucre release up to 0.6 wrote the marker here, so
             // keep honouring it — those files are in the wild and the
@@ -1205,24 +1226,30 @@ function worksheetParser(
 
             // `streamXlsxRows` calls the same `cellCarriesData`, so a
             // change to what counts belongs there, not beside it here.
+            const carriesValue = cellCarriesData(
+              cellType,
+              cellValueText,
+              inlineText,
+              inlineRichText.length,
+              cellFormulaText !== "" ||
+                (cellFormulaType === "shared" && cellFormulaSi >= 0) ||
+                cellFormulaDataTable !== undefined,
+              cellStyleIndex,
+              ctx.styles,
+            )
+            // `s` defaults to 0 (§18.3.1.4), so an empty cell with none is
+            // the default format and counts under `readStyles` as `s="0"`
+            // does, rather than leaving the column's format to fill it. See #647.
+            const effStyleIndex =
+              ctx.readStyles && !carriesValue && cellStyleIndex < 0 ? 0 : cellStyleIndex
             const carriesData =
-              cellCarriesData(
-                cellType,
-                cellValueText,
-                inlineText,
-                inlineRichText.length,
-                cellFormulaText !== "",
-                cellStyleIndex,
-                ctx.styles,
-              ) ||
-              (ctx.readStyles && cellStyleIndex >= 0) ||
-              inFormattedRow
+              carriesValue || (ctx.readStyles && effStyleIndex >= 0) || inFormattedRow
 
             if (!skipCell && carriesData) {
               processCell(
                 cellRef,
                 cellType,
-                cellStyleIndex,
+                effStyleIndex,
                 cellValueText,
                 cellFormulaText,
                 inlineText,
@@ -1239,6 +1266,7 @@ function worksheetParser(
                 effCol,
                 inFormattedRow,
                 cellHasValue,
+                cellFormulaDataTable,
               )
               // Track max dimensions
               if (effRow >= 0 && effCol >= 0) {
@@ -2017,6 +2045,7 @@ function processCell(
   fallbackCol?: number,
   inFormattedRow?: boolean,
   hasValue = true,
+  formulaDataTable?: DataTableFormula,
 ): void {
   // When the `r` attribute is missing, fall back to implicit row/col position
   // (parity with the streaming reader).
@@ -2087,6 +2116,8 @@ function processCell(
   } else if (formulaType === "shared" && formulaSi !== undefined && formulaSi >= 0) {
     // Shared formula slave cell: no formula text, but has si attribute
     formula = ""
+  } else if (formulaType === "dataTable") {
+    formula = ""
   }
 
   // Determine cell value based on type
@@ -2094,7 +2125,11 @@ function processCell(
     case "s": {
       // Shared string
       const idx = Number(valueText)
-      if (!Number.isNaN(idx) && idx >= 0 && idx < ctx.sharedStrings.length) {
+      if (valueText === "") {
+        // `Number("")` is 0, which is not the index of anything. See #647.
+        value = null
+        cellType = "empty"
+      } else if (!Number.isNaN(idx) && idx >= 0 && idx < ctx.sharedStrings.length) {
         const ss = ctx.sharedStrings[idx]
         value = ss.text
         if (ss.richText && ss.richText.length > 0) {
@@ -2151,7 +2186,11 @@ function processCell(
     }
     case "b": {
       // Boolean
-      value = valueText === "1" || valueText.toLowerCase() === "true"
+      // A formula with no `<v>` has no cached result, not `false`. See #644.
+      value =
+        formula !== undefined && valueText === ""
+          ? null
+          : valueText === "1" || valueText.toLowerCase() === "true"
       // `!== undefined` for the shared-formula slave, as in the "str" arm.
       cellType = formula !== undefined ? "formula" : "boolean"
       if (formula !== undefined) formulaResult = value
@@ -2226,7 +2265,7 @@ function processCell(
     case "n":
     default: {
       // Number (explicit or implied)
-      if (valueText === "" && !formula) {
+      if (valueText === "" && formula === undefined) {
         // Empty cell
         value = null
         cellType = "empty"
@@ -2322,6 +2361,16 @@ function processCell(
         cell.formulaType = "array"
         if (formulaRef) {
           cell.formulaRef = formulaRef
+        }
+      } else if (formulaType === "dataTable") {
+        // The cell has no formula text, only this definition; without it a
+        // data table result reads as a number somebody typed. See #648.
+        cell.formulaType = "dataTable"
+        if (formulaRef) {
+          cell.formulaRef = formulaRef
+        }
+        if (formulaDataTable) {
+          cell.formulaDataTable = formulaDataTable
         }
       }
       // The dynamic-array flag is independent of the formula type — the

@@ -369,6 +369,12 @@ for await (const row of streamXlsxRows(res.body!)) {
   console.log(row.index, row.values)
 }
 
+// Ask for each cell's type too — the same `Cell.type` readXlsx reports, so an
+// error cell and the text "#N/A" can be told apart.
+for await (const row of streamXlsxRows(buffer, { cellTypes: true })) {
+  console.log(row.values[0], row.types![0], row.formulaResultTypes![0])
+}
+
 // Cap the number of rows yielded (preview / sampling). The underlying
 // ZIP/SAX stream is cancelled once the cap is reached, so very large
 // sheets stay cheap.
@@ -436,7 +442,10 @@ writeXlsxStream(
 // Stream write, several sheets — same guarantee across a workbook that
 // holds more than one sheet. Each sheet brings its own name, columns and
 // rows (and its own styles, heights and merges); the row sources are
-// pulled one sheet at a time, in order.
+// pulled one sheet at a time, in order. The list can also be an
+// AsyncIterable or Iterable of sheets, for a workbook whose sheets are only
+// known while exporting; names are then validated as each sheet arrives, so
+// a bad or duplicate name errors the stream instead of throwing up front.
 return new Response(
   writeXlsxStreamSheets([
     { name: "Accepted", rows: accepted(), columns },
@@ -1513,6 +1522,17 @@ Cell text is escaped so it renders as itself: a cell reading
 `escapeInline: false` when the cells hold Markdown you want rendered — a
 column of `**bold**` labels, say. Pipes and newlines are escaped either
 way, because losing those loses the table.
+
+For compact output — fewer tokens when the table feeds an LLM — pass
+`padding: false` to drop the spaces around cells and `alignDelimiters: false`
+to stop padding cells and the separator row to the column width:
+
+```ts
+toMarkdown(sheet, { padding: false, alignDelimiters: false })
+// |name|supplier|
+// |-|-|
+// |Apples|Orchard, Ltd.|
+```
 
 ### Reading HTML tables
 

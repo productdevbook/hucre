@@ -26,7 +26,7 @@ export { calculateColumnWidth, measureValueWidth, calculateRowHeight } from "./x
 export { parseThemeColors, resolveThemeColor } from "./xlsx/theme"
 export { streamXlsxRows } from "./xlsx/stream-reader"
 export { randomAccessFromBlob } from "./zip/random-access"
-export type { StreamRow } from "./xlsx/stream-reader"
+export type { StreamRow, StreamXlsxOptions } from "./xlsx/stream-reader"
 export {
   XlsxStreamWriter,
   writeXlsxStream,
@@ -353,6 +353,7 @@ export type {
   CellValue,
   CellType,
   Cell,
+  DataTableFormula,
   RichTextRun,
   Hyperlink,
   HyperlinkValue,

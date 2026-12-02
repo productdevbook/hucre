@@ -71,7 +71,7 @@ someone decides.
 
 ### Read + write, at parity
 
-Cell values and types, formulas (shared, array and dynamic), rich text,
+Cell values and types, formulas (shared, array, dynamic and data table), rich text,
 hyperlinks with tooltips, comments, checkboxes, the full cell style model
 (fonts, pattern and gradient fills, borders including diagonal, every
 alignment field, number formats, protection), merges, data validations,
@@ -693,14 +693,17 @@ theme and inventing one would be answering a question the file did not
 ask. The same is true of any index past the end of the palette — Excel
 writes 81 for tooltip text.
 
-**A cell whose text is literally `_x0041_` reads back as `A` — in XLSX.**
-OOXML uses `_xHHHH_` to encode characters XML cannot hold, and hucre
-decodes it on read. Excel disambiguates by escaping a leading underscore
-as `_x005F_`; hucre deliberately does not, because doing so would mangle
-the far more common case of ordinary text that happens to contain an
-underscore. The ambiguity is accepted, and now written down.
+**A cell whose text is literally `_x0041_` is written as `_x005F_x0041_`
+— in XLSX.** OOXML uses `_xHHHH_` to encode characters XML cannot hold,
+and hucre decodes it on read. Excel disambiguates by escaping the
+underscore that opens a literal one as `_x005F_`, and so does hucre, for
+shared strings, inline strings and rich-text runs. Only an underscore
+that starts a `_xHHHH_` sequence is touched, so `snake_case_name`, `_x`
+and `x_0041_` are written exactly as given, and the text reads back
+unchanged (#666). It was once left unescaped for fear of mangling
+ordinary underscored text; escaping just that underscore does not.
 
-It is an OOXML convention and the loss is OOXML's alone. ODF has no
+The convention is OOXML's alone. ODF has no
 `_xHHHH_`, so the same string round-trips through ODS unchanged. The ODS
 writer used to borrow the spelling for carriage returns, which meant
 `"a\r\nb"` came back as `"a_x000D_\nb"` — and LibreOffice showed those
@@ -857,6 +860,13 @@ The same test decides a cell's value. A cell that does not count is
 is yielded for another cell. Up to v1.3.0 the stream resolved it anyway:
 `<c t="b"/>` came out `false`, an empty `t="str"` came out `""`, and
 `<c t="s"/>` with no `<v>` came out as the first shared string.
+
+A `StreamRow` carries values only, so by default the stream cannot say
+that `"#N/A"` is an error rather than text, or that a number came from a
+formula. `streamXlsxRows(bytes, { cellTypes: true })` adds `types` and
+`formulaResultTypes`, which are `Cell.type` and `Cell.formulaResultType`
+as `readXlsx` reports them, aligned with `values` and `"empty"` where the
+row has no cell. It is opt-in because it costs two more arrays per row.
 
 One exception to the row sets matching: a `<c>` whose `r` names a
 different row from its `<row>`. `readXlsx` places the cell by its own

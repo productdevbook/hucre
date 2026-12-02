@@ -175,6 +175,63 @@ describe("deleteRows leaves #REF! where a reference pointed", () => {
   })
 })
 
+describe("a data table's input cells (#648)", () => {
+  const withTable = (): Sheet => ({
+    name: "S",
+    rows: [[]],
+    cells: new Map<string, Cell>([
+      [
+        "4,5",
+        {
+          value: 7,
+          type: "formula",
+          formula: "",
+          formulaType: "dataTable",
+          formulaRef: "F5:G6",
+          formulaDataTable: { r1: "A5", r2: "B5", dt2D: true },
+        },
+      ],
+    ]),
+  })
+
+  it("move with the rows that hold them", () => {
+    const s = withTable()
+
+    insertRows(s, 0, 1)
+
+    expect(s.cells!.get("5,5")).toMatchObject({
+      formulaRef: "F6:G7",
+      formulaDataTable: { r1: "A6", r2: "B6", dt2D: true },
+    })
+  })
+
+  it("move with the columns that hold them", () => {
+    const s = withTable()
+
+    insertColumns(s, 0, 1)
+
+    expect(s.cells!.get("4,6")!.formulaDataTable).toEqual({ r1: "B5", r2: "C5", dt2D: true })
+  })
+
+  it("are dropped and flagged deleted when their cell is deleted", () => {
+    const s = withTable()
+    s.cells!.get("4,5")!.formulaDataTable = { r1: "A2", r2: "B5", dt2D: true }
+
+    deleteRows(s, 1, 1)
+
+    expect(s.cells!.get("3,5")!.formulaDataTable).toEqual({ r2: "B4", dt2D: true, del1: true })
+  })
+
+  it("leave an absent r2 absent", () => {
+    const s = withTable()
+    s.cells!.get("4,5")!.formulaDataTable = { r1: "A5" }
+
+    insertRows(s, 0, 1)
+
+    expect(s.cells!.get("5,5")!.formulaDataTable).toEqual({ r1: "A6" })
+  })
+})
+
 describe("the column operations do the same on the other axis", () => {
   const withFormula = (): Sheet => ({
     name: "S",

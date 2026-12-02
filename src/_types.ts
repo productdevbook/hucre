@@ -191,6 +191,27 @@ export interface CellComment {
   richText?: RichTextRun[]
 }
 
+// ── Data table ─────────────────────────────────────────────────────
+
+/**
+ * The attributes of `<f t="dataTable">` (ECMA-376 Part 1, §18.3.1.40), named
+ * as the file names them. An attribute the file does not carry is absent.
+ */
+export interface DataTableFormula {
+  /** First input cell. */
+  r1?: string
+  /** Second input cell, for a two-variable table. */
+  r2?: string
+  /** A two-variable table. */
+  dt2D?: boolean
+  /** A one-variable table whose input is a row rather than a column. */
+  dtr?: boolean
+  /** The first input cell was deleted. */
+  del1?: boolean
+  /** The second input cell was deleted. */
+  del2?: boolean
+}
+
 // ── Cell ───────────────────────────────────────────────────────────
 
 export interface Cell {
@@ -240,12 +261,20 @@ export interface Cell {
    * writes any other `formulaResult` as it would without it.
    */
   formulaResultType?: "error"
-  /** Formula type: "shared" | "array". Undefined means normal formula. */
-  formulaType?: "shared" | "array"
+  /**
+   * Formula type. Undefined means a normal formula. `"dataTable"` is the
+   * top-left cell of a What-If Analysis data table (`<f t="dataTable">`),
+   * which has no formula text (`formula` is `""`, as on a shared-formula
+   * slave); {@link formulaDataTable} holds its definition and
+   * {@link formulaRef} the range it fills. See #648.
+   */
+  formulaType?: "shared" | "array" | "dataTable"
   /** Shared formula index (si attribute) */
   formulaSharedIndex?: number
   /** Range this formula applies to (ref attribute on master cell) */
   formulaRef?: string
+  /** The inputs and layout of a data table, when {@link formulaType} is `"dataTable"`. */
+  formulaDataTable?: DataTableFormula
   /**
    * Dynamic array flag (`cm="1"`). Independent of {@link formulaType} —
    * a spilling function set as a plain formula carries it just as an
@@ -2255,6 +2284,18 @@ export interface StreamRow {
   sheetIndex?: number
   /** Cell values for this row */
   values: CellValue[]
+  /**
+   * `Cell.type` of each entry in {@link values}, as `readXlsx` reports
+   * it for the same cell; `"empty"` where the row has no cell. Present
+   * only when `streamXlsxRows` is given `cellTypes: true`.
+   */
+  types?: CellType[]
+  /**
+   * `Cell.formulaResultType` of each entry in {@link values}: `"error"`
+   * where a formula's cached result is an error token rather than text.
+   * Present only when `types` is.
+   */
+  formulaResultTypes?: Array<"error" | undefined>
 }
 
 // ── Input/Output Types ─────────────────────────────────────────────
