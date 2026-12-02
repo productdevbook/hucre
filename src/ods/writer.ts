@@ -17,7 +17,13 @@ import type {
 import { ZipWriter } from "../zip/writer"
 import { validateSheetNames } from "../_validate"
 import { unwrapCellValue } from "../xlsx/hyperlink"
-import { xmlDocument, xmlElement, xmlSelfClose, xmlEscape as escapeXmlText } from "../xml/writer"
+import {
+  dropIllegalXmlChars,
+  xmlDocument,
+  xmlElement,
+  xmlSelfClose,
+  xmlEscape as escapeXmlText,
+} from "../xml/writer"
 import { replaceA1Ranges, toRanges } from "../cell-utils"
 import { splitInlineCellsInSheets, toCellValues } from "../_inline-cells"
 
@@ -912,7 +918,7 @@ export function excelFormulaToOds(formula: string): string {
     // the first half's — and only a 3-D range spells one out.
     return ref2 ? `[${start}:${odsSheetLocator(sheet2)}.${ref2}]` : `[${start}]`
   })
-  return `of:=${converted}`
+  return dropIllegalXmlChars(`of:=${converted}`)
 }
 
 // ── Cell Serialization ──────────────────────────────────────────────
@@ -963,7 +969,7 @@ function cellTextP(
     const anchor = hyperlink.display !== undefined ? odsEscape(hyperlink.display) : content
     content = xmlElement(
       "text:a",
-      { "xlink:href": hyperlink.target, "xlink:type": "simple" },
+      { "xlink:href": dropIllegalXmlChars(hyperlink.target), "xlink:type": "simple" },
       anchor,
     )
   }

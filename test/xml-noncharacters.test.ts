@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import { xmlEscape, xmlEscapeAttr } from "../src/xml/writer"
 import { writeXlsx } from "../src/xlsx/writer"
 import { readXlsx } from "../src/xlsx/reader"
-import { writeOds } from "../src/ods/writer"
+import { writeOds, excelFormulaToOds } from "../src/ods/writer"
 import { readOds } from "../src/ods/reader"
 import { ZipReader } from "../src/zip/reader"
 import { parseCsv } from "../src/csv/reader"
@@ -58,6 +58,12 @@ describe("ODS has no _xHHHH_ convention", () => {
 
     expect(await part(bytes, "xl/sharedStrings.xml")).toContain("_x0001_")
     expect((await readXlsx(bytes)).sheets[0]!.rows[0]![0]).toBe("a\u0001b")
+  })
+})
+
+describe("ODS attribute values", () => {
+  it("drop illegal characters from a formula string constant", () => {
+    expect(excelFormulaToOds('"a\ufffeb\u0001c"')).toBe('of:="abc"')
   })
 })
 

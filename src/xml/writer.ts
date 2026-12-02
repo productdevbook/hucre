@@ -33,6 +33,19 @@ function isIllegalXmlChar(code: number): boolean {
   )
 }
 
+/** Remove the characters XML 1.0 cannot hold, for formats with no `_xHHHH_` convention */
+export function dropIllegalXmlChars(text: string): string {
+  let result = ""
+  let last = 0
+  for (let i = 0; i < text.length; i++) {
+    if (isIllegalXmlChar(text.charCodeAt(i))) {
+      result += text.slice(last, i)
+      last = i + 1
+    }
+  }
+  return last === 0 ? text : result + text.slice(last)
+}
+
 /**
  * How a carriage return is spelled in text content.
  *
