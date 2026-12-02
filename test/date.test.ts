@@ -354,6 +354,26 @@ describe("isDateFormat", () => {
     }
   })
 
+  describe("should return true for time formats with literal text between tokens", () => {
+    const timeFmts = ['h"h"mm', 'hh" h "mm', "h\\hmm", 'h"时"mm"分"ss"秒"', 'h" ч "mm" мин"']
+
+    for (const fmt of timeFmts) {
+      it(`"${fmt}" → true`, () => {
+        expect(isDateFormat(fmt)).toBe(true)
+      })
+    }
+  })
+
+  describe("should return false for number formats carrying only literal text", () => {
+    const numFmts = ['0.00"h"', '#,##0" s"', '0" hours"']
+
+    for (const fmt of numFmts) {
+      it(`"${fmt}" → false`, () => {
+        expect(isDateFormat(fmt)).toBe(false)
+      })
+    }
+  })
+
   describe("should return false for empty/invalid inputs", () => {
     it('"" → false', () => {
       expect(isDateFormat("")).toBe(false)

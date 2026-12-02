@@ -197,9 +197,9 @@ export function isDateFormat(numFmt: string): boolean {
   // Normalize: strip locale prefix [$-xxx], color directives [Red], etc.
   let cleaned = numFmt.replace(/\[[$\-\w]*\]/g, "")
 
-  // Strip escaped characters (backslash + char) and quoted strings
-  cleaned = cleaned.replace(/\\./g, "")
-  cleaned = cleaned.replace(/"[^"]*"/g, "")
+  // Literals become a space, not nothing: h"h"mm must not collapse into hmm
+  cleaned = cleaned.replace(/\\./g, " ")
+  cleaned = cleaned.replace(/"[^"]*"/g, " ")
 
   // Strip fill/repeat characters (*x, _x)
   cleaned = cleaned.replace(/[*_]./g, "")
