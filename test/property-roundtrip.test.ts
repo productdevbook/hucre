@@ -319,22 +319,18 @@ describe("write then read is the identity, for the binary formats", () => {
 })
 
 describe("the one value the generator above deliberately leaves out", () => {
-  // `docs/PARITY.md` records that a cell whose text is literally
-  // `_x0041_` reads back as `A`: OOXML uses `_xHHHH_` for characters XML
-  // cannot hold, hucre decodes it on read, and it does not re-escape a
-  // leading underscore on write because that would mangle the far more
-  // common ordinary text containing one. The ambiguity is accepted.
-  //
-  // It is accepted **for XLSX**. ODS never had the convention, and since
-  // the CR fix does not write it either, the same string survives there.
-  // Feeding it to the property test above would have looked like a bug
-  // in one format and a pass in the other, so it is stated here instead.
+  // OOXML uses `_xHHHH_` for characters XML cannot hold and hucre decodes
+  // it on read, so on write the underscore that opens a literal one is
+  // escaped as `_x005F_`. ODS never had the convention and does not write
+  // it, so the same string survives there untouched. Feeding it to the
+  // property test above would have exercised two different paths, so it
+  // is stated here instead.
   const LITERAL = "_x000D_ already"
 
-  it("xlsx decodes it, as documented", async () => {
+  it("xlsx round-trips it", async () => {
     const bytes = await writeXlsx({ sheets: [{ name: "S", rows: [[LITERAL]] }] })
 
-    expect((await readXlsx(bytes)).sheets[0]!.rows[0]![0]).toBe("\r already")
+    expect((await readXlsx(bytes)).sheets[0]!.rows[0]![0]).toBe(LITERAL)
   })
 
   it("ods carries it through unchanged", async () => {
