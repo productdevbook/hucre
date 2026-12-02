@@ -680,6 +680,10 @@ listed in `Workbook.cellImages` with the path of its media part as `id`
 `Cell.cellImage` holds that `id`. The cell itself reads as empty (`null`, type
 `"empty"`) instead of the `#VALUE!` error Excel caches in it.
 
+Only PNG, JPEG, GIF, SVG and WebP pictures are read, because those are the
+formats `CellImage.type` can name. A BMP, ICO or TIFF picture keeps the cached
+`#VALUE!` and is not listed in `Workbook.cellImages`.
+
 What is still lost:
 
 - `writeXlsx` has no way to author one, and `Cell.cellImage` is ignored there.

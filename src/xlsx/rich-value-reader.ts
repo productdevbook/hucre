@@ -19,6 +19,7 @@
 import { parseXml } from "../xml/parser"
 import type { XmlNode } from "../xml/parser"
 import { childElements, findChild, findDescendant, parseIntSafe } from "../xml/tree"
+import { findRIdAttr } from "./relationships"
 
 /** Metadata type name Excel reserves for rich values. */
 const XLRICHVALUE = "XLRICHVALUE"
@@ -126,8 +127,10 @@ export function parseRichValues(xml: string): RichValue[] {
 /** Parse `xl/richData/richValueRel.xml` into its relationship ids, in index order. */
 export function parseRichValueRels(xml: string): string[] {
   const out: string[] = []
-  for (const rel of childElements(parseXml(xml))) {
-    if (rel.local === "rel") out.push(rel.attrs["r:id"] ?? rel.attrs["id"] ?? "")
+  const root = parseXml(xml)
+  for (const rel of childElements(root)) {
+    if (rel.local !== "rel") continue
+    out.push(findRIdAttr(rel.attrs, [root.attrs, rel.attrs]) ?? rel.attrs["id"] ?? "")
   }
   return out
 }

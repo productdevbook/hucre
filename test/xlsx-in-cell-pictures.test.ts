@@ -54,10 +54,13 @@ const RV_REL =
   `<?xml version="1.0"?><richValueRels xmlns="http://schemas.microsoft.com/office/spreadsheetml/2022/richvaluerel" ` +
   `xmlns:r="${REL}"><rel r:id="rId1"/><rel r:id="rId2"/></richValueRels>`
 
+const RV_REL_RENAMED_PREFIX = RV_REL.replace("xmlns:r=", "xmlns:p=").replaceAll("r:id", "p:id")
+
 async function build(
   sheetData: string,
   rvRels: number[],
   structureType = "_localImage",
+  richValueRel = RV_REL,
 ): Promise<Uint8Array> {
   const parts: Record<string, string | Uint8Array> = {
     "[Content_Types].xml":
@@ -81,7 +84,7 @@ async function build(
     "xl/metadata.xml": METADATA,
     "xl/richData/rdrichvalue.xml": rvData(rvRels),
     "xl/richData/rdrichvaluestructure.xml": structures(structureType),
-    "xl/richData/richValueRel.xml": RV_REL,
+    "xl/richData/richValueRel.xml": richValueRel,
     "xl/richData/_rels/richValueRel.xml.rels": rels([
       ["rId1", `${REL}/image`, "../media/image1.png"],
       ["rId2", `${REL}/image`, "../media/image2.jpeg"],
@@ -111,6 +114,14 @@ describe("pictures placed in a cell", () => {
       cellImage: "xl/media/image1.png",
     })
     expect(sheet.rows[0]).toEqual([null, null])
+  })
+
+  it("reads a relationship id whose prefix is not r", async () => {
+    const wb = await readXlsx(
+      await build(PICTURE_CELLS, [0, 1], "_localImage", RV_REL_RENAMED_PREFIX),
+    )
+
+    expect(wb.sheets[0]!.cells!.get("0,1")!.cellImage).toBe("xl/media/image2.jpeg")
   })
 
   it("lists a picture two cells share once", async () => {
