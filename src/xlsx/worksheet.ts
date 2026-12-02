@@ -2204,7 +2204,7 @@ function processCell(
     case "n":
     default: {
       // Number (explicit or implied)
-      if (valueText === "" && !formula) {
+      if (valueText === "" && !formula && formulaType !== "dataTable") {
         // Empty cell
         value = null
         cellType = "empty"

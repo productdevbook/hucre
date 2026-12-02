@@ -868,6 +868,19 @@ describe("formulas", () => {
     })
   })
 
+  it("keeps a data table cell with no cached value a formula cell (#648)", () => {
+    const s = data(
+      `<row r="5"><c r="F5"><f t="dataTable" ref="F5:G6" r1="A5"/></c></row>`,
+      { sparse: true },
+    )
+    expect(s.cells!.get("4,5")).toMatchObject({
+      type: "formula",
+      formula: "",
+      formulaType: "dataTable",
+      formulaDataTable: { r1: "A5" },
+    })
+  })
+
   it("flags a dynamic array formula from cm on the cell", () => {
     const s = data(
       `<row r="1"><c r="A1" cm="1"><f t="array" ref="A1:A3">SEQUENCE(3)</f>` + `<v>1</v></c></row>`,
