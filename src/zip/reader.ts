@@ -4,6 +4,7 @@
 
 import { ZipError } from "../errors"
 import { MAX_DECOMPRESSED_BYTES } from "../limits"
+import { positiveOr } from "./bounds"
 import { byteLimitStream, chunkedStream } from "./byte-limit"
 import { crc32, inflate } from "./deflate"
 import { canInflateRaw } from "./capability"
@@ -109,7 +110,7 @@ export class ZipReader {
     private data: Uint8Array,
     maxDecompressedBytes: number = MAX_DECOMPRESSED_BYTES,
   ) {
-    this.maxDecompressedBytes = maxDecompressedBytes
+    this.maxDecompressedBytes = positiveOr(maxDecompressedBytes, MAX_DECOMPRESSED_BYTES)
     if (data.length < 22) {
       throw new ZipError("Data too small to be a valid ZIP archive")
     }

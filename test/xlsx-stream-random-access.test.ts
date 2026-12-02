@@ -617,6 +617,16 @@ describe("random access keeps the readers' limits", () => {
     ).rejects.toThrow(/possible zip bomb/)
   })
 
+  it("reads maxDecompressedBytes: 0 as the default, as it reads maxInputBytes: 0", async () => {
+    const bytes = await zipParts(workbookParts(200), METADATA_FIRST)
+    const expected = await collect(streamXlsxRows(bytes))
+    const opts = { maxDecompressedBytes: 0 }
+    expect(await collect(streamXlsxRows(bytes, opts))).toEqual(expected)
+    expect(await collect(streamXlsxRows(counting(bytes), opts))).toEqual(expected)
+    expect(await collect(streamXlsxRows(pulledStream(bytes).stream, opts))).toEqual(expected)
+    expect((await readXlsx(bytes, opts)).sheets[0]!.rows).toHaveLength(200)
+  })
+
   it("counts what it holds against maxInputBytes, not the size of the file", async () => {
     const bytes = await zipParts(parts, SHEETS_FIRST)
     // Far below the file, well above the directory and metadata.

@@ -134,7 +134,7 @@ export class ZipStreamReader {
     maxInputBytes: number = MAX_INPUT_BYTES,
   ) {
     this.reader = stream.getReader()
-    this.maxDecompressedBytes = maxDecompressedBytes
+    this.maxDecompressedBytes = positiveOr(maxDecompressedBytes, MAX_DECOMPRESSED_BYTES)
     this.maxInputBytes = positiveOr(maxInputBytes, MAX_INPUT_BYTES)
   }
 

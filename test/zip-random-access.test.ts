@@ -341,6 +341,14 @@ describe("RandomAccessZip — a stored entry is held to the decompression ceilin
     expect(src.reads.length - before).toBeLessThanOrEqual(3)
   })
 
+  it("holds extract to the ceiling as extractStream is, without reading the body", async () => {
+    const src = storedEntrySource(5000, 5000)
+    const zip = await RandomAccessZip.open(src, { maxDecompressedBytes: 1000 })
+    const before = src.reads.length
+    await expect(zip.extract("s.xml")).rejects.toThrow(/limit of 1000 bytes/)
+    expect(src.reads.length).toBe(before)
+  })
+
   it("honours a lower maxDecompressedBytes", async () => {
     const src = storedEntrySource(2 ** 30, 2 ** 30)
     const zip = await RandomAccessZip.open(src, { maxDecompressedBytes: 1000 })
@@ -538,6 +546,34 @@ describe("RandomAccessZip — the read contract", () => {
       read: async (o, n) => bytes.slice(o, o + n - 1),
     }
     await expect(RandomAccessZip.open(src)).rejects.toThrow(/returned \d+ bytes/)
+  })
+
+  it("keeps what it returns when the source reuses its read buffer", async () => {
+    // Nothing in the contract forbids a source from handing back the same
+    // buffer on every read, as a pooled file handle would.
+    const z = new ZipWriter()
+    for (const [p, d] of Object.entries(sampleParts())) z.add(p, d, { compress: false })
+    const bytes = await z.build()
+    const scratch = new Uint8Array(RANDOM_ACCESS_WINDOW_BYTES)
+    const source: RandomAccessInput = {
+      size: bytes.length,
+      async read(offset, length) {
+        scratch.set(bytes.subarray(offset, offset + length))
+        return scratch.subarray(0, length)
+      },
+    }
+    const zip = await RandomAccessZip.open(source)
+    const a = await zip.extract("a.txt")
+    await zip.extract("dir/b.xml")
+    expect(dec.decode(a)).toBe("hello")
+  })
+
+  it("refuses a tail larger than maxBufferedBytes before reading it", async () => {
+    const src = sparse(100_000, [])
+    await expect(RandomAccessZip.open(src, { maxBufferedBytes: 1000 })).rejects.toThrow(
+      /over the maximum of 1000/,
+    )
+    expect(src.reads).toEqual([])
   })
 
   it("rejects a size that is not a byte count", async () => {

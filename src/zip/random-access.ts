@@ -121,7 +121,7 @@ export class RandomAccessZip {
     source: RandomAccessInput,
     options: RandomAccessZipOptions = {},
   ): Promise<RandomAccessZip> {
-    const maxDecompressedBytes = options.maxDecompressedBytes ?? MAX_DECOMPRESSED_BYTES
+    const maxDecompressedBytes = positiveOr(options.maxDecompressedBytes, MAX_DECOMPRESSED_BYTES)
     const maxBufferedBytes = positiveOr(options.maxBufferedBytes, MAX_INPUT_BYTES)
     const size = sourceSize(source)
     if (size < EOCD_MIN_BYTES) {
@@ -132,6 +132,7 @@ export class RandomAccessZip {
     // there is one, is the 20 bytes before it. One read covers both.
     const tailLength = Math.min(size, EOCD_SEARCH_BYTES + ZIP64_LOCATOR_BYTES)
     const tailStart = size - tailLength
+    checkBudget(tailLength, maxBufferedBytes)
     const tail = await readRange(source, tailStart, tailLength)
     const eocd = readEocd(tail, tailStart)
 
@@ -212,6 +213,9 @@ export class RandomAccessZip {
    */
   async extract(path: string): Promise<Uint8Array> {
     const entry = this.require(path)
+    if (entry.compressionMethod === 0 && entry.compressedSize > this.maxDecompressedBytes) {
+      throw storedOverCeiling(this.maxDecompressedBytes)
+    }
     const dataStart = await this.dataStart(entry)
     this.buffered += entry.compressedSize
     checkBudget(this.buffered, this.maxBufferedBytes)
@@ -272,11 +276,7 @@ export class RandomAccessZip {
       // stored sheet in a sparse source would be read window by window to
       // the end of whatever the source pretends to hold.
       if (entry.compressedSize > this.maxDecompressedBytes) {
-        return erroredStream(
-          new ZipError(
-            `Decompressed size exceeds limit of ${this.maxDecompressedBytes} bytes (possible zip bomb)`,
-          ),
-        )
+        return erroredStream(storedOverCeiling(this.maxDecompressedBytes))
       }
       return raw.pipeThrough(byteLimitStream(this.capFor(entry)))
     }
@@ -348,13 +348,18 @@ export class RandomAccessZip {
 /**
  * Read `length` bytes at `offset`, never more than one window per call to
  * the source. The caller has bounded `length` before calling.
+ *
+ * The result is always the reader's own copy. A source may hand back the
+ * same buffer on every read, and what is read here is kept: a part
+ * returned from `extract`, a window queued in the inflater. Held as the
+ * source's view, the next read would overwrite it.
  */
 export async function readRange(
   source: RandomAccessInput,
   offset: number,
   length: number,
 ): Promise<Uint8Array> {
-  if (length <= RANDOM_ACCESS_WINDOW_BYTES) return readExact(source, offset, length)
+  if (length <= RANDOM_ACCESS_WINDOW_BYTES) return (await readExact(source, offset, length)).slice()
   const out = new Uint8Array(length)
   for (let at = 0; at < length; at += RANDOM_ACCESS_WINDOW_BYTES) {
     const take = Math.min(RANDOM_ACCESS_WINDOW_BYTES, length - at)
@@ -386,6 +391,10 @@ async function readExact(
     )
   }
   return got instanceof Uint8Array ? got : new Uint8Array(got.buffer, got.byteOffset, length)
+}
+
+function storedOverCeiling(max: number): ZipError {
+  return new ZipError(`Decompressed size exceeds limit of ${max} bytes (possible zip bomb)`)
 }
 
 function erroredStream(err: Error): ReadableStream<Uint8Array> {
