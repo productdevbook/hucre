@@ -44,7 +44,6 @@ import {
 } from "./central-directory"
 import { crc32 } from "./deflate"
 import { decompressionCap, positiveOr, storedOverCeiling } from "./bounds"
-import { byteLimitStream } from "./byte-limit"
 import { canInflateRaw } from "./capability"
 import { inflateRawStream } from "./inflate-stream"
 import { decompressDeflateRaw } from "./reader"
@@ -249,20 +248,62 @@ export class RandomAccessZip {
    */
   extractStream(path: string): ReadableStream<Uint8Array> {
     const entry = this.require(path)
+    if (entry.compressionMethod === 0 && entry.compressedSize > this.maxDecompressedBytes) {
+      // A stored body is its own output, so the decompression ceiling is a
+      // ceiling on what is read. Without it a directory claiming a huge
+      // stored sheet in a sparse source would be read window by window to
+      // the end of whatever the source pretends to hold.
+      return erroredStream(storedOverCeiling(this.maxDecompressedBytes))
+    }
+    if (
+      entry.compressionMethod !== 0 &&
+      entry.compressedSize === 0 &&
+      entry.uncompressedSize === 0
+    ) {
+      return new ReadableStream<Uint8Array>({ start: (c) => c.close() })
+    }
+    if (entry.compressionMethod !== 0 && !canInflateRaw()) {
+      // Without the native inflater `inflateRawStream` buffers the whole
+      // compressed body, whose length is the directory's claim — so it is
+      // held to the same budget as a part read whole. Refused here, from
+      // the claim, rather than as the body accumulates: the length is
+      // known exactly and already checked against the source, so counting
+      // it up front costs nothing and spares reading what would be thrown
+      // away.
+      this.buffered += entry.compressedSize
+      if (this.buffered > this.maxBufferedBytes) {
+        return erroredStream(budgetExceeded(this.buffered, this.maxBufferedBytes))
+      }
+    }
+    const storedCap = entry.compressionMethod === 0 ? this.capFor(entry) : undefined
     let position = -1
     let remaining = entry.compressedSize
+    let emitted = 0
+    let cancelled = false
     const raw = new ReadableStream<Uint8Array>(
       {
+        cancel() {
+          cancelled = true
+        },
         pull: async (controller) => {
           if (position < 0) position = await this.dataStart(entry)
+          if (cancelled) return
           if (remaining <= 0) {
             controller.close()
             return
           }
           const take = Math.min(remaining, RANDOM_ACCESS_WINDOW_BYTES)
           const chunk = await readRange(this.source, position, take)
+          if (cancelled) return
           position += take
           remaining -= take
+          if (storedCap !== undefined) {
+            emitted += chunk.length
+            if (emitted > storedCap) {
+              controller.error(storedOverCeiling(storedCap))
+              return
+            }
+          }
           controller.enqueue(chunk)
           if (remaining <= 0) controller.close()
         },
@@ -270,33 +311,7 @@ export class RandomAccessZip {
       // One window in flight, not the default's read-ahead of several.
       { highWaterMark: 0 },
     )
-    if (entry.compressionMethod === 0) {
-      // A stored body is its own output, so the decompression ceiling is a
-      // ceiling on what is read. Without it a directory claiming a huge
-      // stored sheet in a sparse source would be read window by window to
-      // the end of whatever the source pretends to hold.
-      if (entry.compressedSize > this.maxDecompressedBytes) {
-        return erroredStream(storedOverCeiling(this.maxDecompressedBytes))
-      }
-      return raw.pipeThrough(byteLimitStream(this.capFor(entry)))
-    }
-    if (entry.compressedSize === 0 && entry.uncompressedSize === 0) {
-      return new ReadableStream<Uint8Array>({ start: (c) => c.close() })
-    }
-    if (!canInflateRaw()) {
-      // Without the native inflater `inflateRawStream` buffers the whole
-      // compressed body, whose length is the directory's claim — so it is
-      // held to the same budget as a part read whole. Refused here, from
-      // the claim, rather than as the body accumulates: the length is
-      // known exactly and already checked against the source, so counting
-      // it up front costs nothing and spares reading what would be thrown
-      // away. inflateRawStream itself stays budget-free; the stream path
-      // that also uses it buffered there on main too, under its own log.
-      this.buffered += entry.compressedSize
-      if (this.buffered > this.maxBufferedBytes) {
-        return erroredStream(budgetExceeded(this.buffered, this.maxBufferedBytes))
-      }
-    }
+    if (entry.compressionMethod === 0) return raw
     return inflateRawStream(raw, this.capFor(entry), entry.fileName)
   }
 
@@ -406,13 +421,16 @@ export function sourceSize(source: RandomAccessInput): number {
   return size
 }
 
+/** Raised when cumulative tail/directory/metadata reads exceed `maxBufferedBytes`. */
+export class BudgetExceededError extends ParseError {}
+
 function checkBudget(buffered: number, max: number): void {
   if (buffered > max) throw budgetExceeded(buffered, max)
 }
 
-function budgetExceeded(buffered: number, max: number): ParseError {
-  return new ParseError(
-    `Reading this archive would hold ${buffered} bytes from the source, over the ` +
+function budgetExceeded(buffered: number, max: number): BudgetExceededError {
+  return new BudgetExceededError(
+    `Reading this archive would buffer ${buffered} bytes from the source, over the ` +
       `maximum of ${max}. Raise \`maxInputBytes\` if the file really needs it.`,
   )
 }

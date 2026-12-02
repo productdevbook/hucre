@@ -14,7 +14,13 @@ import { decryptAgile } from "./crypto/agile"
 import { inputTooLarge, positiveOr } from "../zip/bounds"
 import { ZipReader } from "../zip/reader"
 import { DataDescriptorUnresolved, ZipStreamReader } from "../zip/stream-reader"
-import { isRandomAccessInput, RandomAccessZip, readRange, sourceSize } from "../zip/random-access"
+import {
+  BudgetExceededError,
+  isRandomAccessInput,
+  RandomAccessZip,
+  readRange,
+  sourceSize,
+} from "../zip/random-access"
 import { matchesRelType } from "./reader"
 import { parseXml, parseSaxStream, decodeOoxmlEscapes } from "../xml/parser"
 import { parseContentTypes } from "./content-types"
@@ -954,6 +960,7 @@ async function planRandomAccess(
   // decrypted whole before anything in it can be read.
   if (size >= 8 && isOle2Container(await readRange(source, 0, 8))) return { mode: "whole" }
 
+  const cap = positiveOr(options?.maxInputBytes, MAX_INPUT_BYTES)
   let zip: RandomAccessZip
   try {
     zip = await RandomAccessZip.open(source, {
@@ -963,9 +970,11 @@ async function planRandomAccess(
   } catch (err) {
     // A directory this reader cannot make sense of goes to the buffered
     // reader when the file can be held, so the outcome — and the error
-    // message, if it is one — is the one a Uint8Array would get. When it
-    // cannot be held, the directory's own complaint is the useful one.
-    if (err instanceof ZipError && size <= positiveOr(options?.maxInputBytes, MAX_INPUT_BYTES)) {
+    // message, if it is one — is the one a Uint8Array would get. The same
+    // applies when cumulative tail+directory charges exceed `cap` on a small
+    // file whose full byte size still fits `cap` (`readWhole` accepts it).
+    // Other ParseErrors (e.g. a broken RandomAccessInput contract) still propagate.
+    if ((err instanceof ZipError || err instanceof BudgetExceededError) && size <= cap) {
       return { mode: "whole" }
     }
     throw err
@@ -982,7 +991,9 @@ async function planRandomAccess(
   try {
     meta = await resolveFromPackage(pkg, options)
   } catch (err) {
-    if (err instanceof WholeFileNeeded) return { mode: "whole" }
+    if (err instanceof WholeFileNeeded || (err instanceof BudgetExceededError && size <= cap)) {
+      return { mode: "whole" }
+    }
     throw err
   }
   if (!meta) return { mode: "empty" }

@@ -580,14 +580,124 @@ describe('RandomAccessZip on a runtime without DecompressionStream("deflate-raw"
       const src = counting(bytes)
       const zip = await fresh.RandomAccessZip.open(src)
       const before = src.reads.length
-      await zip.extractStream("big.bin").cancel()
-      await new Promise((resolve) => setTimeout(resolve, 50))
-      // The local header, and the window already asked for when cancelled.
-      expect(src.reads.length - before).toBeLessThanOrEqual(2)
+      // Nothing fetched before the first consumer pull, even after a turn.
+      const idle = zip.extractStream("big.bin")
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(src.reads.length).toBe(before)
+      await idle.cancel()
+      expect(src.reads.length).toBe(before)
+
+      // Hold the local-header read open while cancelling; no body read may follow.
+      let releaseHeader!: () => void
+      const headerPending = new Promise<void>((r) => {
+        releaseHeader = r
+      })
+      let headerStarted!: () => void
+      const sawHeader = new Promise<void>((r) => {
+        headerStarted = r
+      })
+      const readsAfterOpen: Array<[number, number]> = []
+      const gated: RandomAccessInput = {
+        size: bytes.length,
+        async read(offset, length) {
+          readsAfterOpen.push([offset, length])
+          if (offset === 0 && length === 30) {
+            headerStarted()
+            await headerPending
+          }
+          return bytes.slice(offset, offset + length)
+        },
+      }
+      const gatedZip = await fresh.RandomAccessZip.open(gated)
+      readsAfterOpen.length = 0
+      const reader = gatedZip.extractStream("big.bin").getReader()
+      const firstRead = reader.read()
+      await sawHeader
+      const cancelDone = reader.cancel()
+      releaseHeader()
+      await Promise.allSettled([firstRead, cancelDone])
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(readsAfterOpen).toEqual([[0, 30]])
     } finally {
       vi.unstubAllGlobals()
       vi.resetModules()
     }
+  })
+})
+
+describe("RandomAccessZip — stream demand, cancellation, and error propagation", () => {
+  it("does not read from the source before the first consumer pull (DEFLATE and STORE)", async () => {
+    const z = new ZipWriter()
+    z.add("deflate.txt", enc.encode("hello ".repeat(500)))
+    z.add("store.txt", enc.encode("stored ".repeat(500)), { compress: false })
+    const bytes = await z.build()
+    const src = counting(bytes)
+    const zip = await RandomAccessZip.open(src)
+    for (const name of ["deflate.txt", "store.txt"]) {
+      const before = src.reads.length
+      const stream = zip.extractStream(name)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(src.reads.length).toBe(before)
+      const reader = stream.getReader()
+      const first = await reader.read()
+      expect(first.done).toBe(false)
+      expect(src.reads.length).toBeGreaterThan(before)
+      await reader.cancel()
+    }
+  })
+
+  it("cancelling during the local-header read prevents any body read on the native path", async () => {
+    const z = new ZipWriter()
+    z.add("big.bin", enc.encode("alpha beta ".repeat(5000)))
+    const bytes = await z.build()
+    let releaseHeader!: () => void
+    const headerPending = new Promise<void>((r) => {
+      releaseHeader = r
+    })
+    let headerStarted!: () => void
+    const sawHeader = new Promise<void>((r) => {
+      headerStarted = r
+    })
+    const readsAfterOpen: Array<[number, number]> = []
+    const gated: RandomAccessInput = {
+      size: bytes.length,
+      async read(offset, length) {
+        readsAfterOpen.push([offset, length])
+        if (offset === 0 && length === 30) {
+          headerStarted()
+          await headerPending
+        }
+        return bytes.slice(offset, offset + length)
+      },
+    }
+    const zip = await RandomAccessZip.open(gated)
+    readsAfterOpen.length = 0
+    const reader = zip.extractStream("big.bin").getReader()
+    const firstRead = reader.read()
+    await sawHeader
+    const cancelDone = reader.cancel()
+    releaseHeader()
+    await Promise.allSettled([firstRead, cancelDone])
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(readsAfterOpen).toEqual([[0, 30]])
+  })
+
+  it("propagates source I/O errors unchanged instead of wrapping them as invalid DEFLATE", async () => {
+    const z = new ZipWriter()
+    z.add("a.txt", enc.encode("hello ".repeat(500)))
+    const bytes = await z.build()
+    let opened = false
+    const ioErr = new Error("EIO: simulated disk read failure")
+    const flaky: RandomAccessInput = {
+      size: bytes.length,
+      async read(offset, length) {
+        if (opened && offset > 0) throw ioErr
+        return bytes.slice(offset, offset + length)
+      },
+    }
+    const zip = await RandomAccessZip.open(flaky)
+    opened = true
+    await expect(drain(zip.extractStream("a.txt"))).rejects.toBe(ioErr)
   })
 })
 

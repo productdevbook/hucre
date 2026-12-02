@@ -813,6 +813,24 @@ describe("random access keeps the readers' limits", () => {
     )
   })
 
+  it("falls back to reading whole when a seekable workbook fits maxInputBytes exactly", async () => {
+    // For a workbook smaller than the 64 KiB tail window, tailLength + centralDirSize
+    // exceeds bytes.length. Because the whole file fits maxInputBytes, streamXlsxRows
+    // must fall back to reading it whole (matching Uint8Array and ReadableStream)
+    // rather than failing on the directory budget.
+    const small = await zipParts(workbookParts(50), SHEETS_FIRST)
+    expect(small.length).toBeLessThan(65_577)
+    const expected = await collect(streamXlsxRows(small))
+    expect(
+      await collect(streamXlsxRows(counting(small), { maxInputBytes: small.length })),
+    ).toEqual(expected)
+    // A workbook strictly larger than maxInputBytes whose directory still trips the
+    // budget must continue to fail rather than reading whole.
+    await expect(
+      collect(streamXlsxRows(counting(small), { maxInputBytes: small.length - 1 })),
+    ).rejects.toThrow(ParseError)
+  })
+
   it("reads an encrypted workbook whole, and reports it as encrypted", async () => {
     const ole = new Uint8Array(4096)
     ole.set([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])
