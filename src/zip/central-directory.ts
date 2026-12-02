@@ -223,10 +223,7 @@ export function readCentralDirectory(
   return entries
 }
 
-/**
- * Which fields a ZIP64 extra field carries: those whose 32-bit
- * counterpart held the sentinel.
- */
+/** Which fields to read from a ZIP64 extra field. */
 export interface Zip64Fields {
   uncompressedSize?: boolean
   compressedSize?: boolean
@@ -235,12 +232,14 @@ export interface Zip64Fields {
 
 /**
  * Pull the overflowed fields out of a ZIP64 extended-information extra
- * field — central directory or local header, the layout is the same.
+ * field.
  *
- * The record is positional: only the fields whose 32-bit counterpart held
- * the sentinel are present, always in the order size → compressed size →
- * local header offset → disk number. `want` names which of the first
- * three are there; a field left out of it is neither read nor returned.
+ * The record is positional, always in the order size → compressed size →
+ * local header offset → disk number, and holds only some of them. In a
+ * directory record those are the fields whose 32-bit counterpart held the
+ * sentinel. A local header holds both sizes whenever either did. `want`
+ * names which of the first three are there; a field left out of it is
+ * neither read nor returned.
  */
 export function readZip64Extra(
   bytes: Uint8Array,

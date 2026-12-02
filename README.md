@@ -589,7 +589,8 @@ or an HTTP resource with `Range` requests, where `read` fetches
 `bytes=${offset}-${offset + length - 1}`.
 
 For this input `maxInputBytes` bounds the compressed bytes held from the
-source: the directory and the metadata parts, not the file's size. It is
+source: the end of the file (up to 64 KiB, where the directory's location
+is), the directory and the metadata parts, not the file's size. It is
 not a memory limit, because what those parts decompress and parse to is
 not counted. The file is still read whole, under that limit, in three
 cases: an encrypted workbook, which has to be decrypted whole; a ZIP

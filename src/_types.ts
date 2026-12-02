@@ -1838,6 +1838,9 @@ export interface ReadOptions {
    * allowed to allocate. Raising it is the one on this list where a
    * caller should be sure the input is trusted.
    *
+   * A stored (uncompressed) entry is held to it at its own size. Zero, a
+   * negative number or `NaN` means the default, as for `maxInputBytes`.
+   *
    * Honoured wherever the container is a ZIP: `readXlsx`, `readOds`.
    */
   maxDecompressedBytes?: number
