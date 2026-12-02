@@ -261,6 +261,10 @@ keeps it at `s="0"` instead of giving it the row's format, as it does
 for a cell the caller left without a style. Without the `{}`, read →
 write moved the row's format onto it. Found in review of #612.
 
+A row formatted with the default format (`s="0" customFormat="1"`, or any
+xf that sets nothing) reads back with `RowDef.style` of `{}`, so it is
+told apart from a row with no format, whose `style` is absent. See #642.
+
 ### `Sheet.rows` is a dense rectangle
 
 Every row is an array, every row is the same length, and no element is

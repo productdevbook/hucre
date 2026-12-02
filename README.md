@@ -431,7 +431,10 @@ writeXlsxStream(
 // Stream write, several sheets — same guarantee across a workbook that
 // holds more than one sheet. Each sheet brings its own name, columns and
 // rows (and its own styles, heights and merges); the row sources are
-// pulled one sheet at a time, in order.
+// pulled one sheet at a time, in order. The list can also be an
+// AsyncIterable or Iterable of sheets, for a workbook whose sheets are only
+// known while exporting; names are then validated as each sheet arrives, so
+// a bad or duplicate name errors the stream instead of throwing up front.
 return new Response(
   writeXlsxStreamSheets([
     { name: "Accepted", rows: accepted(), columns },
