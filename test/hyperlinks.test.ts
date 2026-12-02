@@ -613,6 +613,49 @@ describe("XLSX hyperlink reading", () => {
     expect([...cells.keys()].filter((key) => key.includes("NaN"))).toEqual([])
   })
 
+  it("ignores a range ref that is not on the grid instead of looping (#645)", async () => {
+    for (const ref of ["A1e999:A1e999", "A1048577:A1048578", "XFE1:XFE2"]) {
+      const xlsxData = await createXlsxWithHyperlinks({
+        hyperlinks: [{ ref, rId: "rId1" }],
+        rels: [{ id: "rId1", target: "https://example.com" }],
+        cellData: [{ ref: "A1", value: "1" }],
+      })
+
+      const workbook = await readXlsx(xlsxData)
+
+      expect([...workbook.sheets[0].cells!.keys()].filter((key) => !/^\d+,\d+$/.test(key))).toEqual(
+        [],
+      )
+      expect(workbook.sheets[0].cells!.size).toBeLessThanOrEqual(1)
+    }
+  })
+
+  it("expands a range ref only inside the range option (#645)", async () => {
+    const xlsxData = await createXlsxWithHyperlinks({
+      hyperlinks: [{ ref: "A1:A1048576", rId: "rId1" }],
+      rels: [{ id: "rId1", target: "https://example.com" }],
+      cellData: [{ ref: "A1", value: "42" }],
+    })
+
+    const workbook = await readXlsx(xlsxData, { range: "A1:A2" })
+    const cells = workbook.sheets[0].cells!
+
+    expect([...cells.keys()].sort()).toEqual(["0,0", "1,0"])
+    expect(cells.get("0,0")!.hyperlink!.target).toBe("https://example.com")
+  })
+
+  it("types a cell created for a link range from its value (#645)", async () => {
+    const xlsxData = await createXlsxWithHyperlinks({
+      hyperlinks: [{ ref: "A1:B1", rId: "rId1" }],
+      rels: [{ id: "rId1", target: "https://example.com" }],
+      cellData: [{ ref: "A1", value: "42" }],
+    })
+
+    const workbook = await readXlsx(xlsxData)
+
+    expect(workbook.sheets[0].cells!.get("0,0")!.type).toBe("number")
+  })
+
   it("falls back to the location when the r:id of such a link does not resolve", async () => {
     const xlsxData = await createXlsxWithHyperlinks({
       hyperlinks: [{ ref: "A1", rId: "rId9", location: "section-2" }],

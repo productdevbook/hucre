@@ -1489,18 +1489,44 @@ function worksheetParser(
     for (const hl of rawHyperlinks) {
       // `ref` is a cell or a block of cells; the link applies to each of them (#645).
       const span = parseRangeRef(hl.ref)
+      if (
+        !Number.isInteger(span.startRow) ||
+        !Number.isInteger(span.endRow) ||
+        !Number.isInteger(span.startCol) ||
+        !Number.isInteger(span.endCol) ||
+        span.startRow < 0 ||
+        span.startCol < 0 ||
+        span.endRow > MAX_ROW_INDEX ||
+        span.endCol > MAX_COL_INDEX
+      ) {
+        continue
+      }
+
+      // A range can span the whole grid; only the part inside `ctx.range` is read.
+      const firstRow = rangeFilter ? Math.max(span.startRow, rangeFilter.startRow) : span.startRow
+      const lastRow = rangeFilter ? Math.min(span.endRow, rangeFilter.endRow) : span.endRow
+      const firstCol = rangeFilter ? Math.max(span.startCol, rangeFilter.startCol) : span.startCol
+      const lastCol = rangeFilter ? Math.min(span.endCol, rangeFilter.endCol) : span.endCol
 
       let warned = false
-      for (let row = span.startRow; row <= span.endRow; row++) {
-        for (let col = span.startCol; col <= span.endCol; col++) {
+      for (let row = firstRow; row <= lastRow; row++) {
+        for (let col = firstCol; col <= lastCol; col++) {
           const key = `${row},${col}`
 
           // Get or create cell in the cells map
           let cell = cells.get(key)
           if (!cell) {
+            const value = (rows[row] && rows[row][col]) ?? null
             cell = {
-              value: (rows[row] && rows[row][col]) ?? null,
-              type: "string",
+              value,
+              type:
+                typeof value === "number"
+                  ? "number"
+                  : typeof value === "boolean"
+                    ? "boolean"
+                    : value instanceof Date
+                      ? "date"
+                      : "string",
             }
             // Far fewer hyperlinks than cells in any real file, but this is
             // the other place `cells` grows and the check is one comparison.
@@ -1531,8 +1557,8 @@ function worksheetParser(
                   `Cell ${hl.ref} links through ${hl.rId}, which the sheet's ` +
                   "relationships do not define. Read with an empty target.",
                 sheet: ctx.sheetName,
-                row: span.startRow,
-                col: span.startCol,
+                row: firstRow,
+                col: firstCol,
               })
             }
           }
