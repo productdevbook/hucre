@@ -1209,24 +1209,28 @@ function worksheetParser(
 
             // `streamXlsxRows` calls the same `cellCarriesData`, so a
             // change to what counts belongs there, not beside it here.
+            const carriesValue = cellCarriesData(
+              cellType,
+              cellValueText,
+              inlineText,
+              inlineRichText.length,
+              cellFormulaText !== "" || (cellFormulaType === "shared" && cellFormulaSi >= 0),
+              cellStyleIndex,
+              ctx.styles,
+            )
+            // `s` defaults to 0 (§18.3.1.4), so an empty cell with none is
+            // the default format and counts under `readStyles` as `s="0"`
+            // does, rather than leaving the column's format to fill it. See #647.
+            const effStyleIndex =
+              ctx.readStyles && !carriesValue && cellStyleIndex < 0 ? 0 : cellStyleIndex
             const carriesData =
-              cellCarriesData(
-                cellType,
-                cellValueText,
-                inlineText,
-                inlineRichText.length,
-                cellFormulaText !== "" || (cellFormulaType === "shared" && cellFormulaSi >= 0),
-                cellStyleIndex,
-                ctx.styles,
-              ) ||
-              (ctx.readStyles && cellStyleIndex >= 0) ||
-              inFormattedRow
+              carriesValue || (ctx.readStyles && effStyleIndex >= 0) || inFormattedRow
 
             if (!skipCell && carriesData) {
               processCell(
                 cellRef,
                 cellType,
-                cellStyleIndex,
+                effStyleIndex,
                 cellValueText,
                 cellFormulaText,
                 inlineText,
@@ -2098,7 +2102,11 @@ function processCell(
     case "s": {
       // Shared string
       const idx = Number(valueText)
-      if (!Number.isNaN(idx) && idx >= 0 && idx < ctx.sharedStrings.length) {
+      if (valueText === "") {
+        // `Number("")` is 0, which is not the index of anything. See #647.
+        value = null
+        cellType = "empty"
+      } else if (!Number.isNaN(idx) && idx >= 0 && idx < ctx.sharedStrings.length) {
         const ss = ctx.sharedStrings[idx]
         value = ss.text
         if (ss.richText && ss.richText.length > 0) {
