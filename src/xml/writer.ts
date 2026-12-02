@@ -78,7 +78,7 @@ export type CrSpelling = "ooxml" | "charRef"
  * touched, so ordinary underscored text is written as it is.
  */
 function escapeOoxmlUnderscore(text: string): string {
-  return text.indexOf("_x") === -1 ? text : text.replace(/_(x[0-9A-Fa-f]{4}_)/g, "_x005F_$1")
+  return text.indexOf("_x") === -1 ? text : text.replace(/_(?=x[0-9A-Fa-f]{4}_)/g, "_x005F_")
 }
 
 /** Escape text content for safe embedding in XML */
