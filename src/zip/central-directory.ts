@@ -80,13 +80,21 @@ export function readEocd(bytes: Uint8Array, base: number): EocdRecord {
   const view = viewOf(bytes)
   const minOffset = Math.max(0, bytes.length - EOCD_SEARCH_BYTES)
 
+  // The comment may itself contain the signature, so the first match from
+  // the end is not necessarily the record: prefer one whose comment ends
+  // exactly at EOF. Failing that, the last signature is taken as before,
+  // so an archive with bytes appended after its record still opens.
   let at = -1
+  let lastSignature = -1
   for (let i = bytes.length - EOCD_MIN_BYTES; i >= minOffset; i--) {
-    if (view.getUint32(i, true) === SIG_END_OF_CENTRAL_DIR) {
+    if (view.getUint32(i, true) !== SIG_END_OF_CENTRAL_DIR) continue
+    if (i + EOCD_MIN_BYTES + view.getUint16(i + 20, true) === bytes.length) {
       at = i
       break
     }
+    if (lastSignature === -1) lastSignature = i
   }
+  if (at === -1) at = lastSignature
   if (at === -1) {
     throw new ZipError("End of Central Directory not found — not a valid ZIP file")
   }
@@ -172,6 +180,13 @@ export function readCentralDirectory(
     const commentLength = view.getUint16(pos + 32, true)
     let localHeaderOffset = view.getUint32(pos + 42, true)
 
+    if (
+      pos + CENTRAL_DIR_ENTRY_MIN_BYTES + fileNameLength + extraFieldLength + commentLength >
+      bytes.length
+    ) {
+      throw new ZipError("Central Directory entry extends beyond file")
+    }
+
     const fileNameBytes = bytes.subarray(pos + 46, pos + 46 + fileNameLength)
     const fileName = decoder.decode(fileNameBytes)
 
@@ -249,6 +264,11 @@ export function readZip64Extra(
     }
 
     const dataEnd = dataStart + dataSize
+    // Checked against the field, not the buffer: in a directory record the
+    // file comment follows, and its bytes would read as a size.
+    if (dataEnd > end) {
+      throw new ZipError(`Truncated ZIP64 extra field for entry: ${fileName}`)
+    }
     let cursor = dataStart
     const result: {
       uncompressedSize?: number

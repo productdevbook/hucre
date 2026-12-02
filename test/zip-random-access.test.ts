@@ -438,6 +438,90 @@ describe("RandomAccessZip — the remaining shapes", () => {
   })
 })
 
+describe("the central directory is read within its bounds, by both readers", () => {
+  /** Open with both readers; each must agree on the outcome. */
+  async function both(bytes: Uint8Array): Promise<Array<{ has(path: string): boolean }>> {
+    return [new ZipReader(bytes), await RandomAccessZip.open(counting(bytes))]
+  }
+
+  async function bothReject(bytes: Uint8Array, message: RegExp): Promise<void> {
+    expect(() => new ZipReader(bytes)).toThrow(message)
+    await expect(RandomAccessZip.open(counting(bytes))).rejects.toThrow(message)
+  }
+
+  async function sample(): Promise<Uint8Array> {
+    const z = new ZipWriter()
+    for (const [p, d] of Object.entries(sampleParts())) z.add(p, d)
+    return z.build()
+  }
+
+  it("skips an EOCD signature inside the archive comment", async () => {
+    // The comment is the signature, 18 zero bytes and one more: an EOCD
+    // with an empty directory whose own comment does not reach the end.
+    const zip = await sample()
+    const comment = new Uint8Array(23)
+    new DataView(comment.buffer).setUint32(0, 0x06054b50, true)
+    const bytes = new Uint8Array(zip.length + comment.length)
+    bytes.set(zip, 0)
+    bytes.set(comment, zip.length)
+    new DataView(bytes.buffer).setUint16(zip.length - 2, comment.length, true)
+    for (const reader of await both(bytes)) expect(reader.has("a.txt")).toBe(true)
+  })
+
+  it("still reads an archive with bytes after its EOCD", async () => {
+    const zip = await sample()
+    const bytes = new Uint8Array(zip.length + 9)
+    bytes.set(zip, 0)
+    for (const reader of await both(bytes)) expect(reader.has("a.txt")).toBe(true)
+  })
+
+  it("refuses a record whose name, extra and comment run past the directory", async () => {
+    // The last record claims one more byte of name than the directory
+    // holds. The random-access reader's directory ends there; ZipReader's
+    // bytes run on into the EOCD, so it would have read the name as
+    // "a.txtP". Refused, both fall to the same answer.
+    const z = new ZipWriter()
+    z.add("a.txt", enc.encode("hello"))
+    const bytes = await z.build()
+    const view = new DataView(bytes.buffer)
+    const cdOffset = view.getUint32(bytes.length - 6, true)
+    view.setUint16(cdOffset + 28, view.getUint16(cdOffset + 28, true) + 1, true)
+    await expect(RandomAccessZip.open(counting(bytes))).rejects.toThrow(
+      /Central Directory entry extends beyond file/,
+    )
+  })
+
+  it("refuses a ZIP64 extra field whose payload runs past its declared length", async () => {
+    // One STORE entry whose directory record leaves the compressed size at
+    // the sentinel. Its extra field is only the 0x0001 header, claiming 8
+    // bytes the field does not have; the 8-byte comment after it holds
+    // the true size, which a read past the field would take.
+    const payload = enc.encode("hello")
+    const name = enc.encode("a.txt")
+    const local = new Uint8Array(30 + name.length + payload.length)
+    const lv = new DataView(local.buffer)
+    lv.setUint32(0, 0x04034b50, true)
+    lv.setUint16(26, name.length, true)
+    local.set(name, 30)
+    local.set(payload, 30 + name.length)
+    const cd = new Uint8Array(46 + name.length + 4 + 8)
+    const cv = new DataView(cd.buffer)
+    cv.setUint32(0, 0x02014b50, true)
+    cv.setUint32(20, 0xffffffff, true)
+    cv.setUint32(24, payload.length, true)
+    cv.setUint16(28, name.length, true)
+    cv.setUint16(30, 4, true)
+    cv.setUint16(32, 8, true)
+    cd.set(name, 46)
+    cv.setUint16(46 + name.length, 0x0001, true)
+    cv.setUint16(46 + name.length + 2, 8, true)
+    cv.setBigUint64(46 + name.length + 4, BigInt(payload.length), true)
+    const end = eocd({ count: 1, cdSize: cd.length, cdOffset: local.length })
+    const bytes = new Uint8Array([...local, ...cd, ...end])
+    await bothReject(bytes, /Truncated ZIP64 extra field for entry: a\.txt/)
+  })
+})
+
 describe("RandomAccessZip — the read contract", () => {
   it("rejects a read that returns more than asked for", async () => {
     // What an HTTP server that ignores Range sends: the whole file.
