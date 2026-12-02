@@ -1487,54 +1487,62 @@ function worksheetParser(
     }
 
     for (const hl of rawHyperlinks) {
-      const pos = parseCellRef(hl.ref)
-      const key = `${pos.row},${pos.col}`
+      // `ref` is a cell or a block of cells; the link applies to each of them (#645).
+      const span = parseRangeRef(hl.ref)
 
-      // Get or create cell in the cells map
-      let cell = cells.get(key)
-      if (!cell) {
-        cell = {
-          value: (rows[pos.row] && rows[pos.row][pos.col]) ?? null,
-          type: "string",
+      let warned = false
+      for (let row = span.startRow; row <= span.endRow; row++) {
+        for (let col = span.startCol; col <= span.endCol; col++) {
+          const key = `${row},${col}`
+
+          // Get or create cell in the cells map
+          let cell = cells.get(key)
+          if (!cell) {
+            cell = {
+              value: (rows[row] && rows[row][col]) ?? null,
+              type: "string",
+            }
+            // Far fewer hyperlinks than cells in any real file, but this is
+            // the other place `cells` grows and the check is one comparison.
+            assertCellMapCapacity(cells, key, name)
+            cells.set(key, cell)
+          }
+
+          const hyperlink: Hyperlink = { target: "" }
+
+          if (hl.location) {
+            // Internal hyperlink, or an anchor inside the external document its
+            // r:id points at, where the relationship is still the target. See #646.
+            hyperlink.location = hl.location
+            hyperlink.target = (hl.rId && relMap.get(hl.rId)) || hl.location
+          } else if (hl.rId) {
+            // External hyperlink — resolve from relationships
+            const target = relMap.get(hl.rId)
+            if (target) {
+              hyperlink.target = target
+            } else if (!warned) {
+              warned = true
+              // The cell keeps a hyperlink with an empty target, which reads as
+              // a link that goes nowhere rather than as a missing relationship.
+              // See #474.
+              ctx.onWarning?.({
+                code: "unresolved-hyperlink",
+                message:
+                  `Cell ${hl.ref} links through ${hl.rId}, which the sheet's ` +
+                  "relationships do not define. Read with an empty target.",
+                sheet: ctx.sheetName,
+                row: span.startRow,
+                col: span.startCol,
+              })
+            }
+          }
+
+          if (hl.tooltip) hyperlink.tooltip = hl.tooltip
+          if (hl.display) hyperlink.display = hl.display
+
+          cell.hyperlink = hyperlink
         }
-        // Far fewer hyperlinks than cells in any real file, but this is
-        // the other place `cells` grows and the check is one comparison.
-        assertCellMapCapacity(cells, key, name)
-        cells.set(key, cell)
       }
-
-      const hyperlink: Hyperlink = { target: "" }
-
-      if (hl.location) {
-        // Internal hyperlink, or an anchor inside the external document its
-        // r:id points at, where the relationship is still the target. See #646.
-        hyperlink.location = hl.location
-        hyperlink.target = (hl.rId && relMap.get(hl.rId)) || hl.location
-      } else if (hl.rId) {
-        // External hyperlink — resolve from relationships
-        const target = relMap.get(hl.rId)
-        if (target) {
-          hyperlink.target = target
-        } else {
-          // The cell keeps a hyperlink with an empty target, which reads as
-          // a link that goes nowhere rather than as a missing relationship.
-          // See #474.
-          ctx.onWarning?.({
-            code: "unresolved-hyperlink",
-            message:
-              `Cell ${hl.ref} links through ${hl.rId}, which the sheet's ` +
-              "relationships do not define. Read with an empty target.",
-            sheet: ctx.sheetName,
-            row: pos.row,
-            col: pos.col,
-          })
-        }
-      }
-
-      if (hl.tooltip) hyperlink.tooltip = hl.tooltip
-      if (hl.display) hyperlink.display = hl.display
-
-      cell.hyperlink = hyperlink
     }
 
     const sheet: Sheet = {

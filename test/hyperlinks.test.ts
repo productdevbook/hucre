@@ -592,6 +592,27 @@ describe("XLSX hyperlink reading", () => {
     })
   })
 
+  it("attaches a link whose ref is a range to every cell in it (#645)", async () => {
+    const xlsxData = await createXlsxWithHyperlinks({
+      hyperlinks: [{ ref: "A3:A4", rId: "rId1", tooltip: "Open" }],
+      rels: [{ id: "rId1", target: "https://example.com/report.htm" }],
+      sharedStrings: ["Range"],
+      cellData: [
+        { ref: "A3", value: "Range", type: "s", ssIndex: 0 },
+        { ref: "A4", value: "Range", type: "s", ssIndex: 0 },
+      ],
+    })
+
+    const workbook = await readXlsx(xlsxData)
+    const cells = workbook.sheets[0].cells!
+
+    const expected = { target: "https://example.com/report.htm", tooltip: "Open" }
+    expect(cells.get("2,0")!.hyperlink).toEqual(expected)
+    expect(cells.get("3,0")!.hyperlink).toEqual(expected)
+    expect(cells.get("2,0")!.hyperlink).not.toBe(cells.get("3,0")!.hyperlink)
+    expect([...cells.keys()].filter((key) => key.includes("NaN"))).toEqual([])
+  })
+
   it("falls back to the location when the r:id of such a link does not resolve", async () => {
     const xlsxData = await createXlsxWithHyperlinks({
       hyperlinks: [{ ref: "A1", rId: "rId9", location: "section-2" }],
