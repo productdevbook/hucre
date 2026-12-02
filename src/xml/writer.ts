@@ -72,6 +72,15 @@ export function dropIllegalXmlChars(text: string): string {
  */
 export type CrSpelling = "ooxml" | "charRef"
 
+/**
+ * Escape the underscore that opens a literal `_xHHHH_` as `_x005F_`, which is
+ * how Excel keeps the reader from decoding it. Only that underscore is
+ * touched, so ordinary underscored text is written as it is.
+ */
+function escapeOoxmlUnderscore(text: string): string {
+  return text.indexOf("_x") === -1 ? text : text.replace(/_(x[0-9A-Fa-f]{4}_)/g, "_x005F_$1")
+}
+
 /** Escape text content for safe embedding in XML */
 export function xmlEscape(text: string, cr: CrSpelling = "ooxml"): string {
   let result = ""
@@ -95,10 +104,8 @@ export function xmlEscape(text: string, cr: CrSpelling = "ooxml"): string {
         break
       default:
         // Strip/encode XML-1.0-illegal control chars so output is always
-        // well-formed. NOTE: a literal `_xHHHH_` already present in user data
-        // is NOT itself re-escaped here. Excel disambiguates by escaping a
-        // leading underscore as `_x005F_`; we deliberately skip that to avoid
-        // mangling existing data, accepting the rare ambiguity edge.
+        // well-formed. A literal `_xHHHH_` is escaped by xmlTextElement, the
+        // one caller whose reader decodes it.
         if (isIllegalXmlChar(code)) {
           replacement = cr === "charRef" ? "" : xEscape(code)
         }
@@ -210,7 +217,7 @@ export function xmlSelfClose(tag: string, attrs?: Record<string, AttrValue>): st
  * the padding. One function, so there is nothing left to forget.
  */
 export function xmlTextElement(value: string): string {
-  const escaped = xmlEscape(value)
+  const escaped = xmlEscape(escapeOoxmlUnderscore(value))
   const needsPreserve =
     value.length > 0 &&
     (value[0] === " " ||
