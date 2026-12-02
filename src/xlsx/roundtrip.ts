@@ -550,6 +550,18 @@ export async function saveXlsx(
   // Keep each cache ID paired with its original file. IDs can have gaps,
   // and declaration order can differ from filename order. Preserved pivot
   // tables and slicers still reference these IDs.
+  const customPivotCacheDefinitionPaths: string[] = []
+  const customPivotCacheRecordPaths: string[] = []
+  for (const cache of originalPivotCaches) {
+    if (!STANDARD_PIVOT_CACHE_DEFINITION.test(cache.path)) {
+      customPivotCacheDefinitionPaths.push(cache.path)
+    }
+    for (const recordsPath of cache.recordsPaths) {
+      if (!STANDARD_PIVOT_CACHE_RECORDS.test(recordsPath)) {
+        customPivotCacheRecordPaths.push(recordsPath)
+      }
+    }
+  }
   const pivotCacheRefs: PivotCacheRef[] = pivotCacheRels.map((rel, i) => ({
     cacheId: originalPivotCaches[i].cacheId,
     rId: rel.rId,
@@ -881,6 +893,10 @@ export async function saveXlsx(
       pivotCacheDefinitionIndices.length > 0 ? pivotCacheDefinitionIndices : undefined,
     pivotCacheRecordIndices:
       pivotCacheRecordIndices.length > 0 ? pivotCacheRecordIndices : undefined,
+    pivotCacheDefinitionPaths:
+      customPivotCacheDefinitionPaths.length > 0 ? customPivotCacheDefinitionPaths : undefined,
+    pivotCacheRecordPaths:
+      customPivotCacheRecordPaths.length > 0 ? customPivotCacheRecordPaths : undefined,
     slicerIndices: slicerIndices.length > 0 ? slicerIndices : undefined,
     slicerCacheIndices: slicerCacheIndices.length > 0 ? slicerCacheIndices : undefined,
     timelineIndices: timelineIndices.length > 0 ? timelineIndices : undefined,
@@ -1256,13 +1272,21 @@ export async function saveXlsx(
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
+const STANDARD_PIVOT_CACHE_DEFINITION = /^xl\/pivotCache\/pivotCacheDefinition\d+\.xml$/i
+const STANDARD_PIVOT_CACHE_RECORDS = /^xl\/pivotCache\/pivotCacheRecords\d+\.xml$/i
+
+interface PivotCachePart {
+  cacheId: number
+  target: string
+  path: string
+  recordsPaths: string[]
+}
+
 /**
  * Recover each original pivot cache ID and its existing target from the package.
  * Targets are rebased for the output workbook at xl/workbook.xml.
  */
-function collectWorkbookPivotCaches(
-  rawEntries: ReadonlyMap<string, Uint8Array>,
-): Array<{ cacheId: number; target: string }> {
+function collectWorkbookPivotCaches(rawEntries: ReadonlyMap<string, Uint8Array>): PivotCachePart[] {
   const decoder = new TextDecoder("utf-8")
   const rootRels = parseRelationships(decoder.decode(rawEntries.get("_rels/.rels")))
   const workbookRel = rootRels.find((r) => r.type.endsWith("/officeDocument"))
@@ -1273,7 +1297,7 @@ function collectWorkbookPivotCaches(
   const relsBytes = rawEntries.get(workbookPath.replace(/([^/]+)$/, "_rels/$1.rels"))
   if (!workbookBytes || !relsBytes) return []
   const rels = parseRelationships(decoder.decode(relsBytes))
-  const caches: Array<{ cacheId: number; target: string }> = []
+  const caches: PivotCachePart[] = []
   const scopes: Record<string, string>[] = []
   let inPivotCaches = false
   parseSax(decoder.decode(workbookBytes), {
@@ -1290,7 +1314,14 @@ function collectWorkbookPivotCaches(
       if (!rawEntries.has(cachePath)) return
       // Rebase cache targets to xl/, where saveXlsx writes the workbook.
       const target = cachePath.startsWith("xl/") ? cachePath.slice(3) : `/${cachePath}`
-      caches.push({ cacheId, target })
+      const cacheRelsBytes = rawEntries.get(cachePath.replace(/([^/]+)$/, "_rels/$1.rels"))
+      const recordsPaths = cacheRelsBytes
+        ? parseRelationships(decoder.decode(cacheRelsBytes))
+            .filter((r) => r.type.endsWith("/pivotCacheRecords"))
+            .map((r) => resolvePath(dirname(cachePath), r.target))
+            .filter((p) => rawEntries.has(p))
+        : []
+      caches.push({ cacheId, target, path: cachePath, recordsPaths })
     },
     onCloseTag(tag) {
       scopes.pop()

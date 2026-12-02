@@ -453,6 +453,58 @@ describe("openXlsx -> saveXlsx — pivot table roundtrip", () => {
     )
   })
 
+  it("declares a content type for cache parts stored outside xl/pivotCache", async () => {
+    const original = await buildXlsxWithPivotTable()
+    const parts = await new ZipReader(original).extractAll()
+    const move = (from: string, to: string) => {
+      parts.set(to, parts.get(from)!)
+      parts.delete(from)
+    }
+    move("xl/pivotCache/pivotCacheDefinition1.xml", "custom/cache.xml")
+    move("xl/pivotCache/pivotCacheRecords1.xml", "custom/records.xml")
+    parts.delete("xl/pivotCache/_rels/pivotCacheDefinition1.xml.rels")
+    const retarget = async (path: string, from: string, to: string) => {
+      const text = await zipExtractText(original, path)
+      expect(text).toContain(from)
+      parts.set(path, encoder.encode(text.replace(from, to)))
+    }
+    await retarget(
+      "xl/_rels/workbook.xml.rels",
+      'Target="pivotCache/pivotCacheDefinition1.xml"',
+      'Target="/custom/cache.xml"',
+    )
+    await retarget(
+      "xl/pivotTables/_rels/pivotTable1.xml.rels",
+      'Target="../pivotCache/pivotCacheDefinition1.xml"',
+      'Target="/custom/cache.xml"',
+    )
+    const cacheRels = await zipExtractText(
+      original,
+      "xl/pivotCache/_rels/pivotCacheDefinition1.xml.rels",
+    )
+    parts.set(
+      "custom/_rels/cache.xml.rels",
+      encoder.encode(cacheRels.replace('Target="pivotCacheRecords1.xml"', 'Target="records.xml"')),
+    )
+    const contentTypes = (await zipExtractText(original, "[Content_Types].xml"))
+      .replace("/xl/pivotCache/pivotCacheDefinition1.xml", "/custom/cache.xml")
+      .replace("/xl/pivotCache/pivotCacheRecords1.xml", "/custom/records.xml")
+    parts.set("[Content_Types].xml", encoder.encode(contentTypes))
+    const zip = new ZipWriter()
+    for (const [path, data] of parts) zip.add(path, data)
+
+    const saved = await saveXlsx(await openXlsx(await zip.build()))
+
+    const savedTypes = await zipExtractText(saved, "[Content_Types].xml")
+    expect(savedTypes).toContain(
+      '<Override PartName="/custom/cache.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml"/>',
+    )
+    expect(savedTypes).toContain(
+      '<Override PartName="/custom/records.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml"/>',
+    )
+    expect(savedTypes.match(/PartName="\/custom\/cache\.xml"/g)).toHaveLength(1)
+  })
+
   it("keeps a nonzero cache ID wired to the preserved pivot table", async () => {
     const buf = await buildXlsxWithPivotTable(2)
     const wb = await openXlsx(buf)
