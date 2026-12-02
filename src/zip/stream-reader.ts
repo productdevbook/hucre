@@ -230,13 +230,17 @@ export class ZipStreamReader {
     // at the sentinel and states them in the local ZIP64 extra field.
     if (sized && (compressedSize === ZIP64_SENTINEL || uncompressedSize === ZIP64_SENTINEL)) {
       try {
-        // A local header has no offset field, so none is asked for.
+        // Unlike a directory record, a local header's extra carries both
+        // sizes whenever either is the sentinel (APPNOTE 4.5.3). Asking
+        // only for the sentinel field read the uncompressed size, which
+        // comes first, as the compressed one. A local header has no
+        // offset field, so none is asked for.
         const z = readZip64Extra(extra, 0, extra.length, name, {
-          uncompressedSize: uncompressedSize === ZIP64_SENTINEL,
-          compressedSize: compressedSize === ZIP64_SENTINEL,
+          uncompressedSize: true,
+          compressedSize: true,
         })
-        if (z.uncompressedSize !== undefined) uncompressedSize = z.uncompressedSize
-        if (z.compressedSize !== undefined) compressedSize = z.compressedSize
+        uncompressedSize = z.uncompressedSize!
+        compressedSize = z.compressedSize!
       } catch {
         sized = false
       }

@@ -171,47 +171,63 @@ function descriptorEntry(name: string, body: Uint8Array, d: { crc: number; usize
   ])
 }
 
+/**
+ * What a seekable ZIP64 writer leaves: bit 3 clear, the sizes in extra
+ * field 0x0001, and whichever 32-bit fields `sentinel` names left at
+ * 0xFFFFFFFF. zipStream always sets bit 3, so this is built by hand.
+ */
+function zip64LocalEntry(sentinel: { compressed: boolean; uncompressed: boolean }) {
+  const payload = enc.encode("<z>" + "zeta ".repeat(200) + "</z>")
+  const body = storedDeflate(payload)
+  const nameBytes = enc.encode("z.xml")
+  // A local header's ZIP64 extra carries both sizes whenever either is
+  // the sentinel (APPNOTE 4.5.3), uncompressed first.
+  const extra = new Uint8Array(4 + 16)
+  const ev = new DataView(extra.buffer)
+  ev.setUint16(0, 0x0001, true)
+  ev.setUint16(2, 16, true)
+  ev.setBigUint64(4, BigInt(payload.length), true)
+  ev.setBigUint64(12, BigInt(body.length), true)
+  const header = new Uint8Array(30)
+  const hv = new DataView(header.buffer)
+  hv.setUint32(0, 0x04034b50, true)
+  hv.setUint16(8, 8, true)
+  hv.setUint32(14, crc32(payload), true)
+  hv.setUint32(18, sentinel.compressed ? 0xffffffff : body.length, true)
+  hv.setUint32(22, sentinel.uncompressed ? 0xffffffff : payload.length, true)
+  hv.setUint16(26, nameBytes.length, true)
+  hv.setUint16(28, extra.length, true)
+  const bytes = new Uint8Array([
+    ...header,
+    ...nameBytes,
+    ...extra,
+    ...body,
+    ...u32(0x02014b50),
+    ...Array.from({ length: 42 }, () => 0),
+  ])
+  return { bytes, payload, body }
+}
+
 describe("ZIP64 local headers with their sizes stated", () => {
-  it("streams an entry whose sizes are in the local ZIP64 extra field", async () => {
-    // What a seekable ZIP64 writer leaves: bit 3 clear, the 32-bit size
-    // fields at the sentinel, the real sizes in extra field 0x0001.
-    // zipStream always sets bit 3, so this is built by hand.
-    const payload = enc.encode("<z>" + "zeta ".repeat(200) + "</z>")
-    const body = storedDeflate(payload)
-    const nameBytes = enc.encode("z.xml")
-    const extra = new Uint8Array(4 + 16)
-    const ev = new DataView(extra.buffer)
-    ev.setUint16(0, 0x0001, true)
-    ev.setUint16(2, 16, true)
-    ev.setBigUint64(4, BigInt(payload.length), true)
-    ev.setBigUint64(12, BigInt(body.length), true)
-    const header = new Uint8Array(30)
-    const hv = new DataView(header.buffer)
-    hv.setUint32(0, 0x04034b50, true)
-    hv.setUint16(8, 8, true)
-    hv.setUint32(14, crc32(payload), true)
-    hv.setUint32(18, 0xffffffff, true)
-    hv.setUint32(22, 0xffffffff, true)
-    hv.setUint16(26, nameBytes.length, true)
-    hv.setUint16(28, extra.length, true)
-    const bytes = new Uint8Array([
-      ...header,
-      ...nameBytes,
-      ...extra,
-      ...body,
-      ...u32(0x02014b50),
-      ...Array.from({ length: 42 }, () => 0),
-    ])
-    for (const whole of [true, false]) {
-      const zr = new ZipStreamReader(toStream(bytes))
-      const e = (await zr.nextEntry())!
-      expect(e).toMatchObject({ streamable: true, dataDescriptor: false })
-      expect(e.compressedSize).toBe(body.length)
-      const out = whole ? await zr.readEntryBytes(e) : await drain(zr.entryStream(e))
-      expect(out).toEqual(payload)
-      expect(await zr.nextEntry()).toBeNull()
-    }
-  })
+  for (const [label, sentinel] of [
+    ["both sizes", { compressed: true, uncompressed: true }],
+    ["only the compressed size", { compressed: true, uncompressed: false }],
+    ["only the uncompressed size", { compressed: false, uncompressed: true }],
+  ] as const) {
+    it(`streams an entry whose header leaves ${label} at the sentinel`, async () => {
+      const { bytes, payload, body } = zip64LocalEntry(sentinel)
+      for (const whole of [true, false]) {
+        const zr = new ZipStreamReader(toStream(bytes))
+        const e = (await zr.nextEntry())!
+        expect(e).toMatchObject({ streamable: true, dataDescriptor: false })
+        expect(e.compressedSize).toBe(body.length)
+        expect(e.uncompressedSize).toBe(payload.length)
+        const out = whole ? await zr.readEntryBytes(e) : await drain(zr.entryStream(e))
+        expect(out).toEqual(payload)
+        expect(await zr.nextEntry()).toBeNull()
+      }
+    })
+  }
 })
 
 describe("a wrong boundary fails loudly", () => {
