@@ -142,6 +142,7 @@ const wb = await readXlsx(uint8Array, {
   readStyles: true, // Parse cell styles
   dateSystem: "auto", // Auto-detect 1900/1904
   dates: "date", // Or "serial" to keep date-formatted numbers as numbers
+  columnRanges: true, // One Sheet.columnRanges entry per <col min max>, not one ColumnDef per column
 })
 
 for (const sheet of wb.sheets) {

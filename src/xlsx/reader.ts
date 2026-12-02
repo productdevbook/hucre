@@ -459,6 +459,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
       range: options?.range,
       maxTotalCells: options?.maxTotalCells,
       sparse: options?.sparse,
+      columnRanges: options?.columnRanges,
       dynamicArrayCm,
       sheetName: info.name,
       onWarning: options?.onWarning,

@@ -237,6 +237,8 @@ export async function saveXlsx(
   const writeSheets: WriteSheet[] = sheets.map((sheet) => ({
     name: sheet.name,
     columns: sheet.columns,
+    columnRanges: sheet.columnRanges,
+    defaultColWidth: sheet.defaultColWidth,
     rows: sheet.rows,
     cells: sheet.cells,
     merges: sheet.merges,

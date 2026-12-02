@@ -126,6 +126,8 @@ export interface WorksheetContext {
   maxTotalCells?: number
   /** Skip the dense grid and return cells only; see ReadOptions.sparse. */
   sparse?: boolean
+  /** Return `<col>` elements as ranges; see ReadOptions.columnRanges. */
+  columnRanges?: boolean
   /** Name of the sheet being parsed, so a warning can say where it was. */
   sheetName?: string
   /** Where a dropped reference is reported; see ReadOptions.onWarning. */
@@ -432,6 +434,7 @@ function worksheetParser(
 
   // Column definitions (width, hidden, outlineLevel, collapsed) parsed from <col> elements
   const columnDefs: import("../_types").ColumnDef[] = []
+  const columnRanges: import("../_types").ColumnRange[] = []
   let defaultRowHeight: number | undefined
   let defaultColWidth: number | undefined
   let inCols = false
@@ -537,6 +540,25 @@ function worksheetParser(
               ctx.readStyles && ctx.styles && styleIndex !== undefined && styleIndex >= 0
                 ? resolveStyle(ctx.styles, styleIndex)
                 : undefined
+
+            if (ctx.columnRanges) {
+              if (maxCol2 >= minCol) {
+                const range: import("../_types").ColumnRange = {
+                  start: minCol - 1,
+                  end: maxCol2 - 1,
+                }
+                if (width !== undefined && !Number.isNaN(width)) range.width = width
+                if (hidden) range.hidden = true
+                if (outlineLevel !== undefined && !Number.isNaN(outlineLevel) && outlineLevel > 0) {
+                  range.outlineLevel = outlineLevel
+                }
+                if (collapsed) range.collapsed = true
+                if (bestFit) range.autoWidth = true
+                if (columnStyle && Object.keys(columnStyle).length > 0) range.style = columnStyle
+                columnRanges.push(range)
+              }
+              break
+            }
 
             // Expand column range (min and max are 1-based in OOXML)
             for (let c = minCol; c <= maxCol2; c++) {
@@ -1619,6 +1641,9 @@ function worksheetParser(
 
     if (columnDefs.some((c) => Object.keys(c).length > 0)) {
       sheet.columns = columnDefs
+    }
+    if (columnRanges.length > 0) {
+      sheet.columnRanges = columnRanges
     }
     if (merges.length > 0) {
       sheet.merges = merges
