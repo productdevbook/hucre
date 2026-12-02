@@ -215,10 +215,11 @@ describe("a data table's input cells (#648)", () => {
 
   it("are dropped and flagged deleted when their cell is deleted", () => {
     const s = withTable()
+    s.cells!.get("4,5")!.formulaDataTable = { r1: "A2", r2: "B5", dt2D: true }
 
-    deleteRows(s, 4, 1)
+    deleteRows(s, 1, 1)
 
-    expect(s.cells!.get("4,5")!.formulaDataTable).toEqual({ dt2D: true, del1: true, del2: true })
+    expect(s.cells!.get("3,5")!.formulaDataTable).toEqual({ r2: "B4", dt2D: true, del1: true })
   })
 
   it("leave an absent r2 absent", () => {
