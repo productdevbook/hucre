@@ -1778,12 +1778,16 @@ export interface ReadOptions {
    * out of memory. Ignored for `Uint8Array` / `ArrayBuffer` input, which
    * the caller has already allocated.
    *
-   * For a {@link RandomAccessInput} it bounds what is held from the
+   * For a {@link RandomAccessInput} it bounds the bytes held from the
    * source, not the source's size: the central directory plus the
    * compressed metadata parts, which is all that is ever buffered there,
    * or the whole file when it has to be read whole (an encrypted
-   * workbook, or a directory the random-access reader declines). The
-   * streamed worksheet is never held, so it does not count.
+   * workbook, or a directory the random-access reader declines). It
+   * counts compressed bytes, so it is not a memory limit: what the
+   * metadata parts decompress and parse to is not counted. The streamed
+   * worksheet is not held, so it does not count, except on a runtime
+   * without `DecompressionStream("deflate-raw")`. There the worksheet's
+   * compressed bytes are buffered and inflated whole, and they count.
    */
   maxInputBytes?: number
   /**
@@ -2277,6 +2281,8 @@ export type ReadInput = Uint8Array | ArrayBuffer | ReadableStream<Uint8Array>
  *   at `offset`. Anything else — a short read, or a server that ignored
  *   `Range` and sent the whole file — fails with a `ParseError` rather
  *   than being guessed at.
+ * - The bytes are hucre's to read until the next call: a source may
+ *   reuse one buffer for every read, and hucre copies what it keeps.
  * - hucre never closes the source; that stays with whoever opened it.
  */
 export interface RandomAccessInput {

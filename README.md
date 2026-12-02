@@ -547,15 +547,16 @@ writing to a sink that discards the bytes (Node 24):
 `streamXlsxRows` takes four kinds of input, and what it holds in memory
 depends on which:
 
-| input                                    | what is held                                                                             |
-| ---------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `RandomAccessInput` (file, `Blob`, HTTP) | the ZIP directory, the metadata parts, and one 1 MiB window of the sheet                 |
-| `ReadableStream`, metadata before sheet  | every byte before the sheet (kept in case it has to fall back), then one chunk at a time |
-| `ReadableStream`, any other layout       | **the whole file**, under `maxInputBytes`, and then as for a `Uint8Array`                |
-| `Uint8Array` / `ArrayBuffer`             | the file you passed in; the sheet is still decompressed and parsed as a stream, not held |
+| input                                    | what is held                                                                                                   |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `RandomAccessInput` (file, `Blob`, HTTP) | the ZIP directory, the metadata parts, and one 1 MiB window of the sheet                                       |
+| `ReadableStream`, metadata before sheet  | the bytes before the sheet, up to `maxInputBytes` (kept in case it has to fall back), then one chunk at a time |
+| `ReadableStream`, any other layout       | **the whole file**, under `maxInputBytes`, and then as for a `Uint8Array`                                      |
+| `Uint8Array` / `ArrayBuffer`             | the file you passed in; the sheet is still decompressed and parsed as a stream, not held                       |
 
 A `RandomAccessInput` is `{ size, read(offset, length) }`: `read` must
-resolve with exactly `length` bytes, and hucre never closes the source.
+resolve with exactly `length` bytes, it may reuse one buffer for every
+read (hucre copies what it keeps), and hucre never closes the source.
 It reads the directory from the end of the file, so the order of the
 parts, data descriptors and ZIP64 make no difference. Anything with that
 shape works — a Node `FileHandle`:
@@ -587,11 +588,14 @@ try {
 or an HTTP resource with `Range` requests, where `read` fetches
 `bytes=${offset}-${offset + length - 1}`.
 
-It still reads the file whole — under `maxInputBytes`, which for this
-input bounds what is held rather than the file's size — in three cases:
-an encrypted workbook, which has to be decrypted whole; a ZIP directory
-it cannot parse; and a part stored with a compression method other than
-STORE or DEFLATE, or one whose directory entry gives no compressed size.
+For this input `maxInputBytes` bounds the compressed bytes held from the
+source: the directory and the metadata parts, not the file's size. It is
+not a memory limit, because what those parts decompress and parse to is
+not counted. The file is still read whole, under that limit, in three
+cases: an encrypted workbook, which has to be decrypted whole; a ZIP
+directory it cannot parse; and a part stored with a compression method
+other than STORE or DEFLATE, or one whose directory entry gives no
+compressed size.
 The last two go to the buffered reader so that the result, or the error,
 is the one a `Uint8Array` would get.
 
@@ -607,12 +611,21 @@ stream is buffered whole. Give those files to `streamXlsxRows` as a
 - the sheet is not stored as `xl/worksheets/sheetN.xml`;
 - an entry is STORE-compressed with a data descriptor (a DEFLATE entry
   with one streams: its end is found from the descriptor and checked
-  by the inflater), or its descriptor cannot be found;
+  by the inflater), or the descriptor of a part before the sheet cannot
+  be found. Once the sheet is streaming the bytes before it are gone, so
+  a sheet whose own descriptor cannot be found ends the iteration with
+  an error instead;
 - the workbook is encrypted, or the requested sheet does not exist.
+
+The bytes kept for that fallback stop at `maxInputBytes`. Past it they
+are dropped and the walk goes on, so a sheet it reaches still streams.
+A stream it would have buffered fails with the error any stream over
+`maxInputBytes` gets.
 
 There is no spill to disk: the library has no file system to spill to.
 On a runtime without `DecompressionStream("deflate-raw")` the worksheet's
-compressed bytes are buffered and inflated in one go, whatever the input.
+compressed bytes are buffered and inflated in one go, whatever the input,
+and from a `RandomAccessInput` they count toward `maxInputBytes`.
 
 #### What the streaming _reader_ costs
 
