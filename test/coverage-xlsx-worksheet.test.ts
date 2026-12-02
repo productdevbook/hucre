@@ -869,10 +869,9 @@ describe("formulas", () => {
   })
 
   it("keeps a data table cell with no cached value a formula cell (#648)", () => {
-    const s = data(
-      `<row r="5"><c r="F5"><f t="dataTable" ref="F5:G6" r1="A5"/></c></row>`,
-      { sparse: true },
-    )
+    const s = data(`<row r="5"><c r="F5"><f t="dataTable" ref="F5:G6" r1="A5"/></c></row>`, {
+      sparse: true,
+    })
     expect(s.cells!.get("4,5")).toMatchObject({
       type: "formula",
       formula: "",
