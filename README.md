@@ -1426,6 +1426,17 @@ Cell text is escaped so it renders as itself: a cell reading
 column of `**bold**` labels, say. Pipes and newlines are escaped either
 way, because losing those loses the table.
 
+For compact output — fewer tokens when the table feeds an LLM — pass
+`padding: false` to drop the spaces around cells and `alignDelimiters: false`
+to stop padding cells and the separator row to the column width:
+
+```ts
+toMarkdown(sheet, { padding: false, alignDelimiters: false })
+// |name|supplier|
+// |-|-|
+// |Apples|Orchard, Ltd.|
+```
+
 ### Reading HTML tables
 
 `fromHtml` parses a table — anyone's table, not just hucre's — into a sheet:
