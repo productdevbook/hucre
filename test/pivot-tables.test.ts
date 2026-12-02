@@ -195,7 +195,7 @@ describe("attachPivotCacheFields", () => {
 
 // ── Integration: end-to-end XLSX with pivot table ──────────────────
 
-async function buildXlsxWithPivotTable(): Promise<Uint8Array> {
+async function buildXlsxWithPivotTable(cacheId = 0): Promise<Uint8Array> {
   const z = new ZipWriter()
 
   z.add(
@@ -231,7 +231,7 @@ async function buildXlsxWithPivotTable(): Promise<Uint8Array> {
     <sheet name="Pivot" sheetId="2" r:id="rId2"/>
   </sheets>
   <pivotCaches>
-    <pivotCache cacheId="0" r:id="rId3"/>
+    <pivotCache cacheId="${cacheId}" r:id="rId3"/>
   </pivotCaches>
 </workbook>`),
   )
@@ -277,7 +277,7 @@ async function buildXlsxWithPivotTable(): Promise<Uint8Array> {
     "xl/pivotTables/pivotTable1.xml",
     encoder.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-                     name="SalesPivot" cacheId="0" applyNumberFormats="0"
+                     name="SalesPivot" cacheId="${cacheId}" applyNumberFormats="0"
                      applyBorderFormats="0" applyFontFormats="0"
                      applyPatternFormats="0" applyAlignmentFormats="0"
                      applyWidthHeightFormats="1" dataCaption="Values">
@@ -433,6 +433,207 @@ describe("readXlsx — pivot table integration", () => {
 // ── Roundtrip ──────────────────────────────────────────────────────
 
 describe("openXlsx -> saveXlsx — pivot table roundtrip", () => {
+  it("keeps the cache when the workbook never declares the r prefix", async () => {
+    const original = await buildXlsxWithPivotTable()
+    const parts = await new ZipReader(original).extractAll()
+    const workbook = (await zipExtractText(original, "xl/workbook.xml")).replace(
+      /\s*xmlns:r="[^"]*"/,
+      "",
+    )
+    expect(workbook).not.toContain("xmlns:r")
+    parts.set("xl/workbook.xml", encoder.encode(workbook))
+    const zip = new ZipWriter()
+    for (const [path, data] of parts) zip.add(path, data)
+    const wb = await openXlsx(await zip.build())
+    expect(wb.sheets.map((s) => s.name)).toEqual(["Data", "Pivot"])
+    expect(wb.pivotCaches?.[0].cacheId).toBe(0)
+    const saved = await saveXlsx(wb)
+    expect(await zipExtractText(saved, "xl/workbook.xml")).toMatch(
+      /<pivotCache cacheId="0" [^>]*r:id="rId\d+"/,
+    )
+  })
+
+  it("declares a content type for cache parts stored outside xl/pivotCache", async () => {
+    const original = await buildXlsxWithPivotTable()
+    const parts = await new ZipReader(original).extractAll()
+    const move = (from: string, to: string) => {
+      parts.set(to, parts.get(from)!)
+      parts.delete(from)
+    }
+    move("xl/pivotCache/pivotCacheDefinition1.xml", "custom/cache.xml")
+    move("xl/pivotCache/pivotCacheRecords1.xml", "custom/records.xml")
+    parts.delete("xl/pivotCache/_rels/pivotCacheDefinition1.xml.rels")
+    const retarget = async (path: string, from: string, to: string) => {
+      const text = await zipExtractText(original, path)
+      expect(text).toContain(from)
+      parts.set(path, encoder.encode(text.replace(from, to)))
+    }
+    await retarget(
+      "xl/_rels/workbook.xml.rels",
+      'Target="pivotCache/pivotCacheDefinition1.xml"',
+      'Target="/custom/cache.xml"',
+    )
+    await retarget(
+      "xl/pivotTables/_rels/pivotTable1.xml.rels",
+      'Target="../pivotCache/pivotCacheDefinition1.xml"',
+      'Target="/custom/cache.xml"',
+    )
+    const cacheRels = await zipExtractText(
+      original,
+      "xl/pivotCache/_rels/pivotCacheDefinition1.xml.rels",
+    )
+    parts.set(
+      "custom/_rels/cache.xml.rels",
+      encoder.encode(cacheRels.replace('Target="pivotCacheRecords1.xml"', 'Target="records.xml"')),
+    )
+    const contentTypes = (await zipExtractText(original, "[Content_Types].xml"))
+      .replace("/xl/pivotCache/pivotCacheDefinition1.xml", "/custom/cache.xml")
+      .replace("/xl/pivotCache/pivotCacheRecords1.xml", "/custom/records.xml")
+    parts.set("[Content_Types].xml", encoder.encode(contentTypes))
+    const zip = new ZipWriter()
+    for (const [path, data] of parts) zip.add(path, data)
+
+    const saved = await saveXlsx(await openXlsx(await zip.build()))
+
+    const savedTypes = await zipExtractText(saved, "[Content_Types].xml")
+    expect(savedTypes).toContain(
+      '<Override PartName="/custom/cache.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml"/>',
+    )
+    expect(savedTypes).toContain(
+      '<Override PartName="/custom/records.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml"/>',
+    )
+    expect(savedTypes.match(/PartName="\/custom\/cache\.xml"/g)).toHaveLength(1)
+  })
+
+  it("keeps a nonzero cache ID wired to the preserved pivot table", async () => {
+    const buf = await buildXlsxWithPivotTable(2)
+    const wb = await openXlsx(buf)
+    expect(wb.pivotCaches?.[0].cacheId).toBe(2)
+    wb.sheets[0].rows.push(["APAC", 300])
+    const saved = await saveXlsx(wb)
+
+    // The reader recovers cacheId from the pivot's .rels file, which hides
+    // an invalid ID in the saved XML. Check the XML directly.
+    expect(await zipExtractText(saved, "xl/workbook.xml")).toMatch(
+      /<pivotCache cacheId="2" [^>]*r:id="rId\d+"/,
+    )
+    expect(await zipExtractText(saved, "xl/pivotTables/pivotTable1.xml")).toBe(
+      await zipExtractText(buf, "xl/pivotTables/pivotTable1.xml"),
+    )
+  })
+
+  it.each([
+    { scope: "workbook", strict: false, foreignIds: false },
+    { scope: "pivotCaches", strict: false, foreignIds: false },
+    { scope: "pivotCache", strict: false, foreignIds: false },
+    { scope: "workbook", strict: true, foreignIds: false },
+    { scope: "pivotCaches", strict: true, foreignIds: false },
+    { scope: "pivotCache", strict: true, foreignIds: false },
+    { scope: "pivotCache", strict: false, foreignIds: true },
+  ])(
+    "preserves arbitrary cache relationship IDs ($scope, strict=$strict, foreignIds=$foreignIds)",
+    async ({ scope, strict, foreignIds }) => {
+      const original = await buildXlsxWithPivotTable()
+      const namespace = strict
+        ? "http://purl.oclc.org/ooxml/officeDocument/relationships"
+        : "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+      const parts = await new ZipReader(original).extractAll()
+      let workbook = await zipExtractText(original, "xl/workbook.xml")
+      // Each closer declaration overrides the ancestor's unrelated namespace.
+      workbook = workbook
+        .replace(
+          "<workbook ",
+          `<workbook xmlns:rel="${scope === "workbook" ? namespace : "urn:other"}" `,
+        )
+        .replace("<sheets>", '<sheets xmlns:rel="urn:other">')
+        .replace(
+          "<pivotCaches>",
+          scope === "pivotCaches" ? `<pivotCaches xmlns:rel="${namespace}">` : "<pivotCaches>",
+        )
+        .replace(
+          'r:id="rId3"',
+          `${scope === "pivotCache" ? `xmlns:rel="${namespace}" ` : ""}` +
+            (foreignIds
+              ? 'xmlns:r="urn:other" r:id="rIdWrong" xmlns:id="urn:other" xml:id="rIdXml" '
+              : "") +
+            'rel:id="cacheOne"',
+        )
+      parts.set("xl/workbook.xml", encoder.encode(workbook))
+      parts.set(
+        "xl/_rels/workbook.xml.rels",
+        encoder.encode(
+          (await zipExtractText(original, "xl/_rels/workbook.xml.rels")).replace(
+            'Id="rId3"',
+            'Id="cacheOne"',
+          ),
+        ),
+      )
+      const zip = new ZipWriter()
+      for (const [path, data] of parts) zip.add(path, data)
+      const wb = await openXlsx(await zip.build())
+      const saved = await saveXlsx(wb)
+
+      expect(await zipExtractText(saved, "xl/workbook.xml")).toMatch(
+        /<pivotCache cacheId="0" [^>]*r:id="rId\d+"/,
+      )
+      expect(await zipExtractText(saved, "xl/_rels/workbook.xml.rels")).toContain(
+        'Target="pivotCache/pivotCacheDefinition1.xml"',
+      )
+      expect(wb.pivotCaches?.[0].cacheId).toBe(0)
+      expect((await readXlsx(saved)).pivotCaches).toEqual(wb.pivotCaches)
+      for (const path of new ZipReader(original)
+        .entries()
+        .filter((p) => /^xl\/(pivotTables|pivotCache)\//.test(p))) {
+        expect(await zipExtractText(saved, path)).toBe(await zipExtractText(original, path))
+      }
+    },
+  )
+
+  it.each(["xl/alternate.xml", "alternate.xml", "custom/alternate.xml"])(
+    "preserves cache wiring when the workbook lives at %s",
+    async (workbookPath) => {
+      const original = await buildXlsxWithPivotTable()
+      const parts = await new ZipReader(original).extractAll()
+      parts.set(workbookPath, parts.get("xl/workbook.xml")!)
+      parts.delete("xl/workbook.xml")
+      const relsPath = workbookPath.replace(/([^/]+)$/, "_rels/$1.rels")
+      // Keep the existing parts under xl/. Relative cache targets exercise
+      // resolution from the workbook's new directory.
+      const prefix = workbookPath.startsWith("xl/")
+        ? ""
+        : workbookPath.includes("/")
+          ? "../xl/"
+          : "xl/"
+      const rels = (await zipExtractText(original, "xl/_rels/workbook.xml.rels")).replace(
+        /Target="/g,
+        `Target="${prefix}`,
+      )
+      parts.set(relsPath, encoder.encode(rels))
+      parts.delete("xl/_rels/workbook.xml.rels")
+      for (const path of ["_rels/.rels", "[Content_Types].xml"]) {
+        parts.set(
+          path,
+          encoder.encode(
+            (await zipExtractText(original, path)).replace("xl/workbook.xml", workbookPath),
+          ),
+        )
+      }
+      const zip = new ZipWriter()
+      for (const [path, data] of parts) zip.add(path, data)
+      const wb = await openXlsx(await zip.build())
+      expect(wb.pivotCaches?.[0].cacheId).toBe(0)
+      const saved = await saveXlsx(wb)
+      expect(await zipExtractText(saved, "xl/workbook.xml")).toMatch(
+        /<pivotCache cacheId="0" [^>]*r:id="rId\d+"/,
+      )
+      const reread = await readXlsx(saved)
+      expect(reread.pivotCaches).toEqual(wb.pivotCaches)
+      expect(await zipExtractText(saved, "xl/pivotTables/pivotTable1.xml")).toBe(
+        await zipExtractText(original, "xl/pivotTables/pivotTable1.xml"),
+      )
+    },
+  )
+
   it("preserves the pivot table, cache definition, and records on roundtrip", async () => {
     const buf = await buildXlsxWithPivotTable()
     const wb = await openXlsx(buf)
