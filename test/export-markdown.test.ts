@@ -233,4 +233,55 @@ describe("toMarkdown", () => {
     expect(md).toContain("line1<br>line2")
     expect(md).toContain("a<br>b")
   })
+
+  describe("padding and alignDelimiters (#641)", () => {
+    const sheet = makeSheet([
+      ["name", "supplier"],
+      ["Apples", "Orchard, Ltd."],
+    ])
+    const grid = makeSheet([
+      ["a", "b", "c"],
+      ["1", "2", "3"],
+    ])
+    const alignment: Array<"left" | "center" | "right"> = ["left", "center", "right"]
+
+    it("default output is unchanged", () => {
+      expect(toMarkdown(sheet).split("\n")).toEqual([
+        "| name   | supplier      |",
+        "| ------ | ------------- |",
+        "| Apples | Orchard, Ltd. |",
+      ])
+    })
+
+    it("both false produces the compact form", () => {
+      const md = toMarkdown(sheet, { padding: false, alignDelimiters: false })
+      expect(md.split("\n")).toEqual(["|name|supplier|", "|-|-|", "|Apples|Orchard, Ltd.|"])
+    })
+
+    it("padding false alone keeps columns aligned without spaces", () => {
+      expect(toMarkdown(sheet, { padding: false }).split("\n")).toEqual([
+        "|name  |supplier     |",
+        "|------|-------------|",
+        "|Apples|Orchard, Ltd.|",
+      ])
+    })
+
+    it("alignDelimiters false alone keeps the spaces", () => {
+      expect(toMarkdown(sheet, { alignDelimiters: false }).split("\n")).toEqual([
+        "| name | supplier |",
+        "| - | - |",
+        "| Apples | Orchard, Ltd. |",
+      ])
+    })
+
+    it("uses the minimal separator per alignment", () => {
+      const md = toMarkdown(grid, { alignment, padding: false, alignDelimiters: false })
+      expect(md.split("\n")[1]).toBe("|-|:-:|-:|")
+    })
+
+    it("aligned separators keep their width without padding", () => {
+      const md = toMarkdown(grid, { alignment, padding: false })
+      expect(md.split("\n")).toEqual(["|a  |b  |c  |", "|---|:-:|--:|", "|1  | 2 |  3|"])
+    })
+  })
 })
