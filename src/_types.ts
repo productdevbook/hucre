@@ -160,7 +160,7 @@ export interface Hyperlink {
   target: string
   tooltip?: string
   display?: string
-  /** Internal reference (e.g. "Sheet2!A1") */
+  /** Internal reference (e.g. "Sheet2!A1"), or an anchor inside an external `target` */
   location?: string
 }
 
@@ -189,6 +189,27 @@ export interface CellComment {
   author?: string
   text: string
   richText?: RichTextRun[]
+}
+
+// ── Data table ─────────────────────────────────────────────────────
+
+/**
+ * The attributes of `<f t="dataTable">` (ECMA-376 Part 1, §18.3.1.40), named
+ * as the file names them. An attribute the file does not carry is absent.
+ */
+export interface DataTableFormula {
+  /** First input cell. */
+  r1?: string
+  /** Second input cell, for a two-variable table. */
+  r2?: string
+  /** A two-variable table. */
+  dt2D?: boolean
+  /** A one-variable table whose input is a row rather than a column. */
+  dtr?: boolean
+  /** The first input cell was deleted. */
+  del1?: boolean
+  /** The second input cell was deleted. */
+  del2?: boolean
 }
 
 // ── Cell ───────────────────────────────────────────────────────────
@@ -240,12 +261,20 @@ export interface Cell {
    * writes any other `formulaResult` as it would without it.
    */
   formulaResultType?: "error"
-  /** Formula type: "shared" | "array". Undefined means normal formula. */
-  formulaType?: "shared" | "array"
+  /**
+   * Formula type. Undefined means a normal formula. `"dataTable"` is the
+   * top-left cell of a What-If Analysis data table (`<f t="dataTable">`),
+   * which has no formula text (`formula` is `""`, as on a shared-formula
+   * slave); {@link formulaDataTable} holds its definition and
+   * {@link formulaRef} the range it fills. See #648.
+   */
+  formulaType?: "shared" | "array" | "dataTable"
   /** Shared formula index (si attribute) */
   formulaSharedIndex?: number
   /** Range this formula applies to (ref attribute on master cell) */
   formulaRef?: string
+  /** The inputs and layout of a data table, when {@link formulaType} is `"dataTable"`. */
+  formulaDataTable?: DataTableFormula
   /**
    * Dynamic array flag (`cm="1"`). Independent of {@link formulaType} —
    * a spilling function set as a plain formula carries it just as an
@@ -284,6 +313,33 @@ export interface ColumnDef {
   outlineLevel?: number
   /** Whether this outline group is collapsed */
   collapsed?: boolean
+}
+
+/**
+ * One `<col min max>` element as the file stores it. Returned in
+ * {@link Sheet.columnRanges} when {@link ReadOptions.columnRanges} is set, and
+ * accepted by {@link WriteSheet.columnRanges}.
+ *
+ * `style` is a single record shared by every column in the range, so editing
+ * it applies to the whole range. #651.
+ */
+export interface ColumnRange {
+  /** First column of the range (0-based) */
+  start: number
+  /** Last column of the range (0-based, inclusive) */
+  end: number
+  /** Column width in characters */
+  width?: number
+  /** Hide the columns */
+  hidden?: boolean
+  /** Outline level (grouping) */
+  outlineLevel?: number
+  /** Whether this outline group is collapsed */
+  collapsed?: boolean
+  /** Best-fit width (`bestFit`); written back as `bestFit="1"` and not measured */
+  autoWidth?: boolean
+  /** Default style for every cell in the range */
+  style?: CellStyle
 }
 
 // ── Merge Range ────────────────────────────────────────────────────
@@ -514,6 +570,8 @@ export interface NamedRange {
   /** Scope: undefined = workbook level, string = sheet name */
   scope?: string
   comment?: string
+  /** Hidden from the Name Manager (`hidden="1"`); the name still resolves in formulas. */
+  hidden?: boolean
 }
 
 // ── Page Setup / Print ─────────────────────────────────────────────
@@ -1013,7 +1071,9 @@ export interface RowDef {
    * its own, and wins over {@link ColumnDef.style} there. Read back only
    * with `readStyles`. A cell the file left at the default format inside
    * such a row reads back with `style: {}`, so writing it again keeps it
-   * unformatted rather than filling it from the row. See #601.
+   * unformatted rather than filling it from the row. See #601. A row
+   * formatted with the default format reads back with `style: {}` as
+   * well; an absent `style` means the row has no format. See #642.
    */
   style?: CellStyle
 }
@@ -1064,6 +1124,14 @@ export interface Sheet {
   /** Detailed cell data (keyed by "row,col" e.g. "0,2") */
   cells?: Map<string, Cell>
   columns?: ColumnDef[]
+  /**
+   * The `<col min max>` elements as the file stores them, one per element.
+   * Only set when the sheet was read with {@link ReadOptions.columnRanges}; in
+   * that case `columns` carries none of these. `insertColumns`, `hideColumns`
+   * and the other sheet operations work on `columns` only and leave this
+   * field alone.
+   */
+  columnRanges?: ColumnRange[]
   /** Row-level properties (keyed by 0-based row index) */
   rowDefs?: Map<number, RowDef>
   /**
@@ -1799,6 +1867,16 @@ export interface ReadOptions {
    */
   sparse?: boolean
   /**
+   * Return each `<col min max>` element as one entry of
+   * {@link Sheet.columnRanges} instead of expanding it into one
+   * {@link ColumnDef} per column. A whole-column format (`B:XFD`) is then one
+   * entry and one shared style rather than 16,383 of each, and `columns` is
+   * left empty. Default `false`.
+   *
+   * XLSX only: `readOds`, `readXls` and `readXlsb` ignore it. #651.
+   */
+  columnRanges?: boolean
+  /**
    * Maximum number of cells a single sheet may be normalized into —
    * `rows` is a dense rectangle, so this bounds the bounding box rather
    * than the cell count. Default: 20,000,000 ({@link MAX_TOTAL_CELLS}).
@@ -1913,6 +1991,14 @@ export interface WriteOptions {
 export interface WriteSheet {
   name: string
   columns?: ColumnDef[]
+  /**
+   * Column ranges, each written as one `<col min max>` with its style
+   * registered once. Where a range overlaps a column that {@link columns}
+   * defines, the `columns` entry wins and the range is split around it, so
+   * no two `<col>` elements overlap. Where two ranges overlap, the earlier
+   * one wins. #651.
+   */
+  columnRanges?: ColumnRange[]
   /**
    * Raw row data (array of arrays).
    *
@@ -2236,6 +2322,18 @@ export interface StreamRow {
   sheetIndex?: number
   /** Cell values for this row */
   values: CellValue[]
+  /**
+   * `Cell.type` of each entry in {@link values}, as `readXlsx` reports
+   * it for the same cell; `"empty"` where the row has no cell. Present
+   * only when `streamXlsxRows` is given `cellTypes: true`.
+   */
+  types?: CellType[]
+  /**
+   * `Cell.formulaResultType` of each entry in {@link values}: `"error"`
+   * where a formula's cached result is an error token rather than text.
+   * Present only when `types` is.
+   */
+  formulaResultTypes?: Array<"error" | undefined>
 }
 
 // ── Input/Output Types ─────────────────────────────────────────────

@@ -459,6 +459,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
       range: options?.range,
       maxTotalCells: options?.maxTotalCells,
       sparse: options?.sparse,
+      columnRanges: options?.columnRanges,
       dynamicArrayCm,
       sheetName: info.name,
       onWarning: options?.onWarning,
@@ -1733,6 +1734,11 @@ function parseWorkbookXml(
             // Comment attribute
             if (dnChild.attrs["comment"]) {
               nr.comment = dnChild.attrs["comment"]
+            }
+
+            const hidden = dnChild.attrs["hidden"]
+            if (hidden === "1" || hidden === "true") {
+              nr.hidden = true
             }
 
             namedRanges.push(nr)

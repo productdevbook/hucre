@@ -25,7 +25,7 @@ export { calculateColumnWidth, measureValueWidth, calculateRowHeight } from "./x
 // @deprecated Import from `hucre/ooxml` instead.
 export { parseThemeColors, resolveThemeColor } from "./xlsx/theme"
 export { streamXlsxRows } from "./xlsx/stream-reader"
-export type { StreamRow } from "./xlsx/stream-reader"
+export type { StreamRow, StreamXlsxOptions } from "./xlsx/stream-reader"
 export {
   XlsxStreamWriter,
   writeXlsxStream,
@@ -352,6 +352,7 @@ export type {
   CellValue,
   CellType,
   Cell,
+  DataTableFormula,
   RichTextRun,
   Hyperlink,
   HyperlinkValue,
@@ -372,6 +373,7 @@ export type {
   // Sheet
   Sheet,
   ColumnDef,
+  ColumnRange,
   RowDef,
   MergeRange,
   DataValidation,

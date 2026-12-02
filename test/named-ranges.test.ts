@@ -296,6 +296,25 @@ describe("named ranges — reading (round-trip)", () => {
     expect(byName.get("Global2")!.range).toBe("Sheet1!$C$1:$D$100")
   })
 
+  it("round-trips a hidden named range and leaves a visible one unmarked (#650)", async () => {
+    const data = await writeXlsx({
+      sheets: [{ name: "Sheet1", rows: [["Val"]] }],
+      namedRanges: [
+        { name: "Revenue", range: "Sheet1!$A$1" },
+        { name: "CacheKey", range: "Sheet1!$A$1", hidden: true },
+      ],
+    })
+
+    const xml = await extractXml(data, "xl/workbook.xml")
+    expect(xml).toContain('<definedName name="CacheKey" hidden="1">')
+    expect(xml).not.toContain('<definedName name="Revenue" hidden')
+
+    const workbook = await readXlsx(data)
+    const byName = new Map(workbook.namedRanges!.map((nr) => [nr.name, nr]))
+    expect(byName.get("CacheKey")!.hidden).toBe(true)
+    expect(byName.get("Revenue")!.hidden).toBeUndefined()
+  })
+
   it("round-trips named range with comment", async () => {
     const data = await writeXlsx({
       sheets: [{ name: "Sheet1", rows: [["Val"]] }],

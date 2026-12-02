@@ -7,9 +7,11 @@ import type {
   AutoFilterColumn,
   RowDef,
   WriteSheet,
+  CellType,
   CellValue,
   CellStyle,
   ColumnDef,
+  ColumnRange,
   ConditionalRule,
   DataValidation,
   SheetProtection,
@@ -24,6 +26,7 @@ import type {
   Sparkline,
   Hyperlink,
   HyperlinkValue,
+  DataTableFormula,
 } from "../_types"
 import type { StylesCollector } from "./styles-writer"
 import { dateToSerial } from "../_date"
@@ -120,7 +123,22 @@ export interface ColumnRun {
  * attribute matches, so what Excel sees is unchanged.
  */
 export function coalesceColumns(runs: ColumnRun[]): string[] {
-  const out: string[] = []
+  return columnSpans(runs).map(spanElement)
+}
+
+/** A `<col>` as it will be written: 1-based `min`/`max` and the attributes after them. */
+interface ColumnSpan {
+  min: number
+  max: number
+  attrs: Record<string, string | number | boolean>
+}
+
+function spanElement(span: ColumnSpan): string {
+  return xmlSelfClose("col", { min: span.min, max: span.max, ...span.attrs })
+}
+
+function columnSpans(runs: ColumnRun[]): ColumnSpan[] {
+  const out: ColumnSpan[] = []
   let i = 0
   while (i < runs.length) {
     const first = runs[i]!
@@ -135,10 +153,120 @@ export function coalesceColumns(runs: ColumnRun[]): string[] {
       last = runs[j]!.index
       j++
     }
-    out.push(xmlSelfClose("col", { min: first.index + 1, max: last + 1, ...first.attrs }))
+    out.push({ min: first.index + 1, max: last + 1, attrs: first.attrs })
     i = j
   }
   return out
+}
+
+/** The parts of `min..max` that no interval in `taken` covers. */
+function freeIntervals(min: number, max: number, taken: Array<[number, number]>) {
+  const out: Array<[number, number]> = []
+  let from = min
+  for (const [a, b] of taken.sort((x, y) => x[0] - y[0])) {
+    if (b < from) continue
+    if (a > max) break
+    if (a > from) out.push([from, a - 1])
+    from = Math.max(from, b + 1)
+    if (from > max) break
+  }
+  if (from <= max) out.push([from, max])
+  return out
+}
+
+/**
+ * Serialize `<col>` elements for per-column definitions and column ranges.
+ * A column the per-column definitions emit wins over a range, which is split
+ * around it, and the earlier of two ranges wins: Excel rejects a file whose
+ * `<col>` elements overlap. See #651.
+ */
+export function serializeColumns(
+  runs: ColumnRun[],
+  ranges: ColumnRange[] | undefined,
+  columns: ColumnDef[] | undefined,
+  styles: StylesCollector,
+  defaultColWidth?: number,
+): string[] {
+  const spans = columnSpans(runs)
+  if (ranges && ranges.length > 0) {
+    const taken = spans.map((s): [number, number] => [s.min, s.max])
+    // An entry of `columns` claims its column even when it emits no <col>
+    // (`{ hidden: false }`), the same way columnStyleLookup resolves it.
+    columns?.forEach((def, i) => {
+      if (def) taken.push([i + 1, i + 1])
+    })
+    for (const range of ranges) {
+      validateColumnIndex(range.start)
+      validateColumnIndex(range.end)
+      if (range.end < range.start) {
+        throw new InvalidArgumentError(
+          `Column range ${range.start}..${range.end} ends before it starts`,
+        )
+      }
+      const free = freeIntervals(range.start + 1, range.end + 1, taken)
+      if (free.length === 0) continue
+      for (const interval of free) taken.push(interval)
+      const attrs = rangeAttributes(range, styles, defaultColWidth)
+      if (!attrs) continue
+      for (const [min, max] of free) spans.push({ min, max, attrs })
+    }
+    spans.sort((a, b) => a.min - b.min)
+  }
+  return spans.map(spanElement)
+}
+
+/**
+ * The default cell style of a column, for a cell with no style of its own and
+ * no row format. An entry of `columns` decides its column; otherwise the
+ * first range covering it does. `columns` is read on every call, so an edit to
+ * it shows; only the range result is cached, by interval and not expanded per
+ * column. See #651.
+ */
+export function columnStyleLookup(
+  columns: ColumnDef[] | undefined,
+  ranges: ColumnRange[] | undefined,
+): (col: number) => CellStyle | undefined {
+  if (!ranges || ranges.length === 0) return (col) => columnCellStyle(columns?.[col])
+  const cache = new Map<number, CellStyle | undefined>()
+  return (col) => {
+    const def = columns?.[col]
+    if (def) return columnCellStyle(def)
+    if (!cache.has(col)) {
+      cache.set(col, ranges.find((r) => r.start <= col && col <= r.end)?.style)
+    }
+    return cache.get(col)
+  }
+}
+
+function rangeAttributes(
+  range: ColumnRange,
+  styles: StylesCollector,
+  defaultColWidth: number | undefined,
+): Record<string, string | number | boolean> | undefined {
+  const styleId = range.style ? styles.addStyle(range.style) : 0
+  if (
+    range.width === undefined &&
+    !range.hidden &&
+    !range.outlineLevel &&
+    !range.collapsed &&
+    !range.autoWidth &&
+    styleId === 0
+  ) {
+    return undefined
+  }
+  const attrs: Record<string, string | number | boolean> = {}
+  if (range.width !== undefined) {
+    attrs["width"] = range.width
+    attrs["customWidth"] = true
+  } else {
+    attrs["width"] = defaultColWidth ?? DEFAULT_COL_WIDTH
+  }
+  if (styleId !== 0) attrs["style"] = styleId
+  if (range.hidden) attrs["hidden"] = true
+  if (range.outlineLevel) attrs["outlineLevel"] = range.outlineLevel
+  if (range.collapsed) attrs["collapsed"] = true
+  if (range.autoWidth) attrs["bestFit"] = true
+  return attrs
 }
 
 export function colToLetter(col: number): string {
@@ -308,14 +436,20 @@ export function writeSharedStringsXml(sharedStrings: SharedStringsCollector): st
  */
 export interface ResolvedCell {
   value: CellValue
+  /**
+   * `"string"` writes a string equal to an error token as text. Any other
+   * type, or none, leaves that string an error cell.
+   */
+  type?: CellType
   style?: CellStyle
   checkbox?: boolean
   formula?: string
   formulaResult?: CellValue
   formulaResultType?: "error"
-  formulaType?: "shared" | "array"
+  formulaType?: "shared" | "array" | "dataTable"
   formulaSharedIndex?: number
   formulaRef?: string
+  formulaDataTable?: DataTableFormula
   formulaDynamic?: boolean
   richText?: RichTextRun[]
   hyperlink?: Hyperlink
@@ -369,7 +503,7 @@ const DATE_STYLE_CACHE = /* @__PURE__ */ new WeakMap<CellStyle, CellStyle>()
  * `#SPILL!` read out of a real workbook came back as a *shared string*
  * on the way in again, losing its error type entirely (#423).
  */
-const EXCEL_ERRORS = new Set([
+export const EXCEL_ERRORS: ReadonlySet<string> = new Set([
   "#VALUE!",
   "#REF!",
   "#N/A",
@@ -552,10 +686,14 @@ export function writeWorksheetXml(
   parts.push(xmlSelfClose("sheetFormatPr", formatPrAttrs))
 
   // ── Columns ──
-  if (sheet.columns && sheet.columns.length > 0) {
+  if (
+    (sheet.columns && sheet.columns.length > 0) ||
+    (sheet.columnRanges && sheet.columnRanges.length > 0)
+  ) {
     const colRuns: ColumnRun[] = []
-    for (let i = 0; i < sheet.columns.length; i++) {
-      const col = sheet.columns[i]
+    const columns = sheet.columns ?? []
+    for (let i = 0; i < columns.length; i++) {
+      const col = columns[i]
 
       // Calculate auto-width if requested and no explicit width is set
       let effectiveWidth = col.width
@@ -614,7 +752,13 @@ export function writeWorksheetXml(
         colRuns.push({ index: i, attrs: colAttrs })
       }
     }
-    const colElements = coalesceColumns(colRuns)
+    const colElements = serializeColumns(
+      colRuns,
+      sheet.columnRanges,
+      sheet.columns,
+      styles,
+      sheet.defaultColWidth,
+    )
     if (colElements.length > 0) {
       parts.push(xmlElement("cols", undefined, colElements))
     }
@@ -908,6 +1052,7 @@ export function columnCellStyle(col: ColumnDef | undefined): CellStyle | undefin
 
 function resolveRows(sheet: WriteSheet): Array<Array<ResolvedCell | null>> {
   const resolved: Array<Array<ResolvedCell | null>> = []
+  const columnStyle = columnStyleLookup(sheet.columns, sheet.columnRanges)
 
   // A row format goes on the cells as well as on `<row s>`, the way a
   // column format does — Excel writes the row's `s` onto every cell
@@ -947,7 +1092,7 @@ function resolveRows(sheet: WriteSheet): Array<Array<ResolvedCell | null>> {
         const raw = key !== undefined ? (obj[key] ?? null) : null
         const cell: ResolvedCell = {
           value: isHyperlinkValue(raw) ? raw.text : raw,
-          style: rowFormat ?? columnCellStyle(sheet.columns[c]),
+          style: rowFormat ?? columnStyle(c),
         }
         if (isHyperlinkValue(raw)) cell.hyperlink = toHyperlink(raw)
         row.push(cell)
@@ -970,7 +1115,7 @@ function resolveRows(sheet: WriteSheet): Array<Array<ResolvedCell | null>> {
         // `toCellValue` keeps `resolveRows` correct for a caller that
         // reached it another way, rather than emitting `[object Object]`.
         const value = toCellValue(row[c]!)
-        const style = rowFormat ?? (sheet.columns ? columnCellStyle(sheet.columns[c]) : undefined)
+        const style = rowFormat ?? columnStyle(c)
         resolvedRow.push(style ? { value, style } : { value })
       }
       resolved.push(resolvedRow)
@@ -996,6 +1141,7 @@ function resolveRows(sheet: WriteSheet): Array<Array<ResolvedCell | null>> {
       const existing = row[c]
       row[c] = {
         value: cellOverride.value ?? existing?.value ?? null,
+        type: cellOverride.type ?? existing?.type,
         style: cellOverride.style ?? existing?.style ?? rowStyle(r),
         checkbox: cellOverride.checkbox ?? existing?.checkbox,
         formula: cellOverride.formula ?? existing?.formula,
@@ -1004,6 +1150,7 @@ function resolveRows(sheet: WriteSheet): Array<Array<ResolvedCell | null>> {
         formulaType: cellOverride.formulaType ?? existing?.formulaType,
         formulaSharedIndex: cellOverride.formulaSharedIndex ?? existing?.formulaSharedIndex,
         formulaRef: cellOverride.formulaRef ?? existing?.formulaRef,
+        formulaDataTable: cellOverride.formulaDataTable ?? existing?.formulaDataTable,
         formulaDynamic: cellOverride.formulaDynamic ?? existing?.formulaDynamic,
         richText: cellOverride.richText ?? existing?.richText,
         hyperlink: cellOverride.hyperlink ?? existing?.hyperlink,
@@ -1097,8 +1244,10 @@ export function serializeCell(
     formulaType,
     formulaSharedIndex,
     formulaRef,
+    formulaDataTable,
     formulaDynamic,
     richText,
+    type,
   } = resolved
 
   // Determine style index
@@ -1180,6 +1329,16 @@ export function serializeCell(
       const fAttrs: Record<string, string | number> = { t: "array" }
       if (formulaRef) fAttrs["ref"] = formulaRef
       fElement = xmlElement("f", fAttrs, fText)
+    } else if (formulaType === "dataTable") {
+      const fAttrs: Record<string, string | number> = { t: "dataTable" }
+      if (formulaRef) fAttrs["ref"] = formulaRef
+      if (formulaDataTable?.dt2D) fAttrs["dt2D"] = 1
+      if (formulaDataTable?.dtr) fAttrs["dtr"] = 1
+      if (formulaDataTable?.del1) fAttrs["del1"] = 1
+      if (formulaDataTable?.del2) fAttrs["del2"] = 1
+      if (formulaDataTable?.r1 !== undefined) fAttrs["r1"] = formulaDataTable.r1
+      if (formulaDataTable?.r2 !== undefined) fAttrs["r2"] = formulaDataTable.r2
+      fElement = xmlSelfClose("f", fAttrs)
     } else {
       // Normal formula. `formulaDynamic` used to be honoured only inside
       // the `t="array"` branch above, so a spilling function written
@@ -1237,7 +1396,7 @@ export function serializeCell(
   }
 
   // Error value (e.g. #VALUE!, #REF!, #N/A, #NAME?, #NULL!, #DIV/0!, #NUM!)
-  if (typeof value === "string" && EXCEL_ERRORS.has(value)) {
+  if (typeof value === "string" && type !== "string" && EXCEL_ERRORS.has(value)) {
     return simpleCell(ref, styleIdx, "e", value)
   }
 

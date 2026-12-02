@@ -29,6 +29,16 @@ const FLAG_DATA_DESCRIPTOR = 0x0008
 
 const EMPTY = new Uint8Array(0)
 
+/**
+ * Compressed bytes read from the source per pull of an entry stream.
+ *
+ * The stream queues one pull ahead and the decompressor holds more, so a
+ * consumer that stops reading still has about this much times a few
+ * already taken from the source. At 1 MiB that was 2 MiB of a 3.4 MiB
+ * worksheet before backpressure could act. See #668.
+ */
+const ENTRY_PULL_BYTES = 64 * 1024
+
 /** One local-file-header record surfaced by {@link ZipStreamReader.nextEntry}. */
 export interface ZipStreamEntry {
   /** Entry path (e.g. `xl/worksheets/sheet1.xml`). */
@@ -194,7 +204,7 @@ export class ZipStreamReader {
           controller.close()
           return
         }
-        const take = await this.readExact(Math.min(remaining, 1 << 20))
+        const take = await this.readExact(Math.min(remaining, ENTRY_PULL_BYTES))
         if (!take) {
           this.bodyConsumed = true
           controller.error(new ZipError("ZipStreamReader: truncated entry body"))
