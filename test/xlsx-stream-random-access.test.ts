@@ -662,6 +662,23 @@ describe("random access keeps the readers' limits", () => {
     await expect(collect(streamXlsxRows(pulledStream(bytes).stream))).rejects.toThrow(message)
   })
 
+  it("still streams a ReadableStream's sheet that comes after more than maxInputBytes", async () => {
+    // Metadata first, then sheet 1, then the sheet asked for. The bytes
+    // before it are only held in case the walk has to fall back; passing
+    // the cap there is a reason to stop holding them, not to fail a sheet
+    // that streams without them, as it did before data descriptors.
+    const small = workbookParts(2000)
+    const writer = new ZipWriter()
+    for (const path of METADATA_FIRST) writer.add(path, enc.encode(small[path]!))
+    const bytes = await writer.build()
+    const expected = await collect(streamXlsxRows(bytes, { sheet: "Decoy" }))
+    const maxInputBytes = Math.floor(bytes.length / 4)
+    const rows = await collect(
+      streamXlsxRows(pulledStream(bytes).stream, { sheet: "Decoy", maxInputBytes }),
+    )
+    expect(rows).toEqual(expected)
+  })
+
   it("holds a ReadableStream to maxInputBytes while scanning for a descriptor", async () => {
     // Bit 3 set on every local header, sizes left in place, no descriptor
     // written. The descriptor scan reads to the end of the stream before

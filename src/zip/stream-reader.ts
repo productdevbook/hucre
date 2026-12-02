@@ -116,8 +116,12 @@ export class ZipStreamReader {
   private reader: ReadableStreamDefaultReader<Uint8Array>
   private leftover: Uint8Array = EMPTY
   private ended = false
-  /** Raw chunks pulled from the source, retained for {@link drainToBuffer}. */
-  private fallbackLog: Uint8Array[] | null = []
+  /**
+   * Raw chunks pulled from the source, retained for {@link drainToBuffer}.
+   * `"overflowed"` once they passed `maxInputBytes`: nothing is held, and
+   * a fallback would fail. `"released"` once the walk commits to streaming.
+   */
+  private fallbackLog: Uint8Array[] | "overflowed" | "released" = []
   /** Bytes of the current entry's body still to be consumed (sized entries only). */
   private pendingBody = 0
   /** The current entry's extent is found by scanning for its descriptor. */
@@ -147,6 +151,11 @@ export class ZipStreamReader {
    * followed: the scan for one can read a stream to its end before the
    * walk decides it cannot stream, and a check made only in
    * `drainToBuffer` would then find nothing left to count.
+   *
+   * Passing the cap drops the log instead of failing. The walk may still
+   * reach its sheet and stream it, which needs none of these bytes; that
+   * is how a sheet behind more than `maxInputBytes` of other parts read
+   * before the log was capped. Only a fallback needs them, and that fails.
    */
   private async pull(): Promise<Uint8Array | null> {
     const { value, done } = await this.reader.read()
@@ -154,10 +163,10 @@ export class ZipStreamReader {
       this.ended = true
       return null
     }
-    if (this.fallbackLog) {
+    if (Array.isArray(this.fallbackLog)) {
       this.logged += value.length
-      if (this.logged > this.maxInputBytes) throw inputTooLarge(this.maxInputBytes)
-      this.fallbackLog.push(value)
+      if (this.logged > this.maxInputBytes) this.fallbackLog = "overflowed"
+      else this.fallbackLog.push(value)
     }
     return value
   }
@@ -314,7 +323,7 @@ export class ZipStreamReader {
    */
   entryStream(entry: ZipStreamEntry): ReadableStream<Uint8Array> {
     if (this.bodyConsumed) throw new ZipError("ZipStreamReader: entry body already consumed")
-    this.fallbackLog = null // committed to streaming — stop retaining bytes
+    this.fallbackLog = "released" // committed to streaming — stop retaining bytes
     const raw = this.pendingDescriptor ? this.descriptorBodyStream() : this.sizedBodyStream()
     if (entry.compressionMethod === 0) return raw
     // Same ceiling on both branches: the declared uncompressed size when the
@@ -491,12 +500,13 @@ export class ZipStreamReader {
    * entry points.
    */
   async drainToBuffer(maxBytes: number = MAX_INPUT_BYTES): Promise<Uint8Array> {
-    if (!this.fallbackLog) {
+    if (this.fallbackLog === "released") {
       throw new ZipError("ZipStreamReader: cannot fall back after streaming started")
     }
     const cap = positiveOr(maxBytes, MAX_INPUT_BYTES)
+    if (this.fallbackLog === "overflowed") throw inputTooLarge(cap)
     const chunks = this.fallbackLog
-    this.fallbackLog = null
+    this.fallbackLog = "released"
     let total = this.logged
     if (total > cap) throw inputTooLarge(cap)
     // Pull whatever remains from the source (stop logging — we own `chunks`).
