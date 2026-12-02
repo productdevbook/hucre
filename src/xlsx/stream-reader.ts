@@ -305,7 +305,10 @@ function handleCloseTag(
         // `false`, an empty `t="str"` `""`, and `<c t="s"/>` the first
         // shared string — `Number("")` is 0 — in a row that had other
         // data, where `readXlsx` had nothing at that position.
-        const value = carries
+        // A boolean formula with no `<v>` has no cached result, not `false`; a
+        // boolean cell with no formula, a checkbox, is `false`. See #644.
+        const uncached = s.cellType === "b" && s.cellValueText === "" && s.cellHasFormula
+        const value = carries && !uncached
           ? resolveStreamCellValue(
               s.cellType,
               s.cellStyleIndex,
@@ -585,8 +588,7 @@ function resolveStreamCellValue(
       return decodeOoxmlEscapes(inlineText)
     }
     case "b": {
-      // Boolean. No `<v>` is no cached result, not `false`. See #644.
-      if (valueText === "") return null
+      // Boolean
       return valueText === "1" || valueText.toLowerCase() === "true"
     }
     case "e": {
