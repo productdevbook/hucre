@@ -635,14 +635,14 @@ function worksheetParser(
               const rowNum = currentRowNum - 1
               const styleIndex = Number(attrs["s"])
               if (!Number.isNaN(rowNum) && styleIndex >= 0) {
-                const rowStyle = resolveStyle(ctx.styles, styleIndex)
-                if (Object.keys(rowStyle).length > 0) {
-                  const existing = rowDefs.get(rowNum) ?? {}
-                  // Each row gets its own copy, as each column does:
-                  // `resolveStyle` hands out shared records.
-                  existing.style = cloneCellStyle(rowStyle)
-                  rowDefs.set(rowNum, existing)
-                }
+                const existing = rowDefs.get(rowNum) ?? {}
+                // A format that resolves to nothing is kept as `{}`: the file
+                // chose the default format for the row, which is not the
+                // same as having none. See #642.
+                // Each row gets its own copy, as each column does:
+                // `resolveStyle` hands out shared records.
+                existing.style = cloneCellStyle(resolveStyle(ctx.styles, styleIndex))
+                rowDefs.set(rowNum, existing)
               }
             }
           }
