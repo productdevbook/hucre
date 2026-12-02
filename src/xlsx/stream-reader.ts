@@ -1022,11 +1022,14 @@ async function readWhole(
  * - {@link RandomAccessInput} (a file handle, a `Blob` via
  *   `randomAccessFromBlob`, ranged HTTP) — the archive's directory is
  *   read from the end, the metadata parts whole, and the worksheet a
- *   bounded window at a time. Memory does not grow with the file, and
- *   part order, data descriptors and ZIP64 make no difference. The file
- *   is read whole only when it must be: an encrypted workbook, or an
- *   archive this reader declines (see `RandomAccessZip.canExtract`),
- *   either way under `maxInputBytes`.
+ *   bounded window at a time when `DecompressionStream("deflate-raw")`
+ *   is available (without it, the compressed worksheet is buffered and
+ *   inflated whole under `maxInputBytes`). Directory and parsed metadata
+ *   (shared strings, styles) still occupy memory in proportion to their
+ *   sizes, while part order, data descriptors and ZIP64 make no
+ *   difference. The file is read whole only when it must be: an encrypted
+ *   workbook, or an archive this reader declines (see
+ *   `RandomAccessZip.canExtract`), either way under `maxInputBytes`.
  * - `ReadableStream<Uint8Array>` — walked front to back by local header.
  *   Streams when every part the sheet needs comes before it; otherwise
  *   the stream is buffered (under `maxInputBytes`) and read as below.

@@ -1856,16 +1856,19 @@ export interface ReadOptions {
    * out of memory. Ignored for `Uint8Array` / `ArrayBuffer` input, which
    * the caller has already allocated.
    *
-   * For a {@link RandomAccessInput} it bounds the bytes held from the
-   * source, not the source's size: the central directory plus the
-   * compressed metadata parts, which is all that is ever buffered there,
-   * or the whole file when it has to be read whole (an encrypted
-   * workbook, or a directory the random-access reader declines). It
-   * counts compressed bytes, so it is not a memory limit: what the
-   * metadata parts decompress and parse to is not counted. The streamed
-   * worksheet is not held, so it does not count, except on a runtime
-   * without `DecompressionStream("deflate-raw")`. There the worksheet's
-   * compressed bytes are buffered and inflated whole, and they count.
+   * For a {@link RandomAccessInput} it bounds the cumulative compressed
+   * bytes read from the source — not the source's size and not live
+   * retained bytes: the EOF tail read (up to 65,577 bytes to locate the
+   * central directory), the central directory, and the compressed metadata
+   * parts read whole, or the whole file when it has to be read whole (an
+   * encrypted workbook, a directory the random-access reader declines, or
+   * a small source whose full size fits within `maxInputBytes`). It counts
+   * compressed bytes, so it is not a memory limit: what the metadata parts
+   * decompress and parse to is not counted. The streamed worksheet is not
+   * counted when `DecompressionStream("deflate-raw")` is available; without
+   * it, the worksheet's compressed bytes are buffered and inflated whole
+   * and count toward `maxInputBytes` (on both `RandomAccessInput` and
+   * `ReadableStream`).
    */
   maxInputBytes?: number
   /**
@@ -2375,11 +2378,14 @@ export type ReadInput = Uint8Array | ArrayBuffer | ReadableStream<Uint8Array>
  *
  * `streamXlsxRows` accepts one and reads the archive the way a ZIP is
  * meant to be read: the directory from the end, then only the parts it
- * needs, the worksheet a bounded window at a time. A `ReadableStream`
- * has to be walked front to back and can stream only when every part
- * the sheet depends on comes before it, which Excel's own files do not
- * do. With this the order of the parts, data descriptors and ZIP64 stop
- * mattering, and memory does not grow with the file.
+ * needs, the worksheet a bounded window at a time when incremental raw
+ * DEFLATE (`DecompressionStream("deflate-raw")`) is available. A
+ * `ReadableStream` has to be walked front to back and can stream only
+ * when every part the sheet depends on comes before it, which Excel's
+ * own files do not do. With this the order of the parts, data descriptors
+ * and ZIP64 stop mattering; memory still reflects the directory and
+ * parsed metadata (such as shared strings), and without native raw
+ * DEFLATE the compressed worksheet is buffered under `maxInputBytes`.
  *
  * Kept apart from {@link ReadInput} on purpose: the buffered readers
  * have no use for random access and would only read it whole, so they do

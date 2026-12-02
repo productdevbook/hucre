@@ -63,8 +63,9 @@ export interface RandomAccessZipOptions {
   /** Per-entry decompression ceiling. Default {@link MAX_DECOMPRESSED_BYTES}. */
   maxDecompressedBytes?: number
   /**
-   * Ceiling on everything held from the source: the directory plus every
-   * part read whole. Default {@link MAX_INPUT_BYTES}.
+   * Ceiling on cumulative compressed bytes read for the EOF tail, central
+   * directory, and every entry read whole (plus a buffered worksheet body
+   * when native raw DEFLATE is unavailable). Default {@link MAX_INPUT_BYTES}.
    */
   maxBufferedBytes?: number
 }
