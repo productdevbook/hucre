@@ -43,7 +43,7 @@ import {
   ZIP64_LOCATOR_BYTES,
 } from "./central-directory"
 import { crc32 } from "./deflate"
-import { decompressionCap, positiveOr } from "./bounds"
+import { decompressionCap, positiveOr, storedOverCeiling } from "./bounds"
 import { byteLimitStream } from "./byte-limit"
 import { canInflateRaw } from "./capability"
 import { inflateRawStream } from "./inflate-stream"
@@ -391,10 +391,6 @@ async function readExact(
     )
   }
   return got instanceof Uint8Array ? got : new Uint8Array(got.buffer, got.byteOffset, length)
-}
-
-function storedOverCeiling(max: number): ZipError {
-  return new ZipError(`Decompressed size exceeds limit of ${max} bytes (possible zip bomb)`)
 }
 
 function erroredStream(err: Error): ReadableStream<Uint8Array> {

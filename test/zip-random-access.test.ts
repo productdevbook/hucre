@@ -5,6 +5,7 @@ import type { RandomAccessInput } from "../src/_types"
 import { ZipReader } from "../src/zip/reader"
 import { ZipWriter } from "../src/zip/writer"
 import { zipStream } from "../src/zip/stream-writer"
+import { ZipStreamReader } from "../src/zip/stream-reader"
 import {
   RANDOM_ACCESS_WINDOW_BYTES,
   RandomAccessZip,
@@ -349,6 +350,28 @@ describe("RandomAccessZip — a stored entry is held to the decompression ceilin
     expect(src.reads.length).toBe(before)
   })
 
+  it("is refused the same way by every reader, whole or streamed", async () => {
+    // A stored entry "decompresses" to its own size, so the ceiling is a
+    // ceiling on it too. Otherwise a stored part over the limit read from
+    // a Uint8Array or a stream and failed from a RandomAccessInput.
+    const z = new ZipWriter()
+    z.add("s.xml", noise(5000), { compress: false })
+    const bytes = await z.build()
+    const limit = /limit of 1000 bytes/
+    const buffered = new ZipReader(bytes, 1000)
+    await expect(buffered.extract("s.xml")).rejects.toThrow(limit)
+    expect(() => buffered.extractStream("s.xml")).toThrow(limit)
+    const random = await RandomAccessZip.open(counting(bytes), { maxDecompressedBytes: 1000 })
+    await expect(random.extract("s.xml")).rejects.toThrow(limit)
+    await expect(drain(random.extractStream("s.xml"))).rejects.toThrow(limit)
+    for (const whole of [true, false]) {
+      const walk = new ZipStreamReader(new Blob([bytes as Uint8Array<ArrayBuffer>]).stream(), 1000)
+      const entry = (await walk.nextEntry())!
+      const read = whole ? walk.readEntryBytes(entry) : drain(walk.entryStream(entry))
+      await expect(read).rejects.toThrow(limit)
+    }
+  })
+
   it("honours a lower maxDecompressedBytes", async () => {
     const src = storedEntrySource(2 ** 30, 2 ** 30)
     const zip = await RandomAccessZip.open(src, { maxDecompressedBytes: 1000 })
@@ -485,9 +508,10 @@ describe("the central directory is read within its bounds, by both readers", () 
 
   it("refuses a record whose name, extra and comment run past the directory", async () => {
     // The last record claims one more byte of name than the directory
-    // holds. The random-access reader's directory ends there; ZipReader's
-    // bytes run on into the EOCD, so it would have read the name as
-    // "a.txtP". Refused, both fall to the same answer.
+    // holds. The random-access reader holds only the directory, so it
+    // indexed the name cut short. Refused, streamXlsxRows falls back to
+    // ZipReader, whose bytes run on into the EOCD: it is bounded by the
+    // file, not by a directory size it has never trusted.
     const z = new ZipWriter()
     z.add("a.txt", enc.encode("hello"))
     const bytes = await z.build()

@@ -22,7 +22,7 @@
 
 import { crc32, inflate } from "./deflate"
 import { concat, inflateRawStream } from "./inflate-stream"
-import { decompressionCap, inputTooLarge, positiveOr } from "./bounds"
+import { decompressionCap, inputTooLarge, positiveOr, storedOverCeiling } from "./bounds"
 import {
   isSupportedMethod,
   readZip64Extra,
@@ -303,6 +303,9 @@ export class ZipStreamReader {
   async readEntryBytes(entry: ZipStreamEntry): Promise<Uint8Array> {
     if (this.bodyConsumed) throw new ZipError("ZipStreamReader: entry body already consumed")
     if (this.pendingDescriptor) return this.readDescriptorEntry(entry)
+    if (entry.compressionMethod === 0 && this.pendingBody > this.maxDecompressedBytes) {
+      throw storedOverCeiling(this.maxDecompressedBytes)
+    }
     const compressed = (await this.readExact(this.pendingBody)) ?? EMPTY
     if (compressed.length !== this.pendingBody) {
       throw new ZipError("ZipStreamReader: truncated entry body")
@@ -323,6 +326,10 @@ export class ZipStreamReader {
    */
   entryStream(entry: ZipStreamEntry): ReadableStream<Uint8Array> {
     if (this.bodyConsumed) throw new ZipError("ZipStreamReader: entry body already consumed")
+    if (entry.compressionMethod === 0 && this.pendingBody > this.maxDecompressedBytes) {
+      const err = storedOverCeiling(this.maxDecompressedBytes)
+      return new ReadableStream<Uint8Array>({ start: (c) => c.error(err) })
+    }
     this.fallbackLog = "released" // committed to streaming — stop retaining bytes
     const raw = this.pendingDescriptor ? this.descriptorBodyStream() : this.sizedBodyStream()
     if (entry.compressionMethod === 0) return raw

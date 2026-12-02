@@ -4,7 +4,7 @@
 // one reading of them, so a ceiling cannot be spelled one way in one
 // reader and drift in another.
 
-import { ParseError } from "../errors"
+import { ParseError, ZipError } from "../errors"
 
 /**
  * `value` when it is a positive finite number, else `fallback`.
@@ -25,6 +25,15 @@ export function positiveOr(value: number | undefined, fallback: number): number 
  */
 export function decompressionCap(declaredSize: number, max: number): number {
   return declaredSize > 0 ? Math.min(declaredSize, max) : max
+}
+
+/**
+ * The error for a STORE entry larger than `maxDecompressedBytes`. A stored
+ * body is its own output, so the ceiling applies to it as it is, and
+ * every reader refuses it before reading it.
+ */
+export function storedOverCeiling(max: number): ZipError {
+  return new ZipError(`Decompressed size exceeds limit of ${max} bytes (possible zip bomb)`)
 }
 
 /**

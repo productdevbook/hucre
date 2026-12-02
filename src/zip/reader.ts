@@ -4,7 +4,7 @@
 
 import { ZipError } from "../errors"
 import { MAX_DECOMPRESSED_BYTES } from "../limits"
-import { positiveOr } from "./bounds"
+import { positiveOr, storedOverCeiling } from "./bounds"
 import { byteLimitStream, chunkedStream } from "./byte-limit"
 import { crc32, inflate } from "./deflate"
 import { canInflateRaw } from "./capability"
@@ -277,6 +277,10 @@ export class ZipReader {
       throw new ZipError(`Compressed data extends beyond file for entry: ${entry.fileName}`)
     }
 
+    if (entry.compressionMethod === 0 && compressedSize > this.maxDecompressedBytes) {
+      throw storedOverCeiling(this.maxDecompressedBytes)
+    }
+
     const compressedData = this.data.subarray(dataStart, dataStart + compressedSize)
 
     let result: Uint8Array
@@ -354,6 +358,10 @@ export class ZipReader {
 
     if (dataStart + compressedSize > this.data.length) {
       throw new ZipError(`Compressed data extends beyond file for entry: ${entry.fileName}`)
+    }
+
+    if (entry.compressionMethod === 0 && compressedSize > this.maxDecompressedBytes) {
+      throw storedOverCeiling(this.maxDecompressedBytes)
     }
 
     const compressedData = this.data.subarray(dataStart, dataStart + compressedSize)
