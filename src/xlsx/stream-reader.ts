@@ -160,15 +160,15 @@ interface RowSaxState {
   cellType: string
   cellStyleIndex: number
   cellValueText: string
+  /** Whether the current cell has a `<v>`: a `t="str"` formula without one has no cached result. See #649. */
+  cellHasValue: boolean
   inlineText: string
   inlineRichTextParts: string[]
   currentRunText: string
   /** Implicit column counter for cells without r attribute */
   implicitCol: number
-  /** Whether the current cell's `<f>` had any text — an empty shared-formula `<f/>` does not count. */
-  cellHasFormulaText: boolean
-  /** Whether the current cell's `<f>` is a shared-formula reference, which `readXlsx` counts as a formula even with no text. */
-  cellIsSharedFormula: boolean
+  /** Whether the current cell has a formula: `<f>` text, or a shared-formula `<f/>` with an `si`. */
+  cellHasFormula: boolean
   /** Whether rows carry `types` and `formulaResultTypes`. */
   withTypes: boolean
   /** Columns of the current row's cells that `readXlsx` would count; see `cellCarriesData` in `worksheet.ts`. */
@@ -192,12 +192,12 @@ function createRowSaxState(withTypes: boolean): RowSaxState {
     cellType: "",
     cellStyleIndex: -1,
     cellValueText: "",
+    cellHasValue: false,
     inlineText: "",
     inlineRichTextParts: [],
     currentRunText: "",
     implicitCol: 0,
-    cellHasFormulaText: false,
-    cellIsSharedFormula: false,
+    cellHasFormula: false,
     withTypes,
     rowContentCols: [],
   }
@@ -256,20 +256,22 @@ function handleOpenTag(tag: string, attrs: Record<string, string>, s: RowSaxStat
         s.cellType = attrs["t"] ?? ""
         s.cellStyleIndex = attrs["s"] ? Number(attrs["s"]) : -1
         s.cellValueText = ""
+        s.cellHasValue = false
         s.inlineText = ""
         s.inlineRichTextParts = []
-        s.cellHasFormulaText = false
-        s.cellIsSharedFormula = false
+        s.cellHasFormula = false
       }
       break
     case "v":
-      if (s.inCell) s.inValue = true
+      if (s.inCell) {
+        s.inValue = true
+        s.cellHasValue = true
+      }
       break
     case "f":
       if (s.inCell) {
         s.inFormula = true
-        s.cellIsSharedFormula =
-          attrs["t"] === "shared" && attrs["si"] !== undefined && Number(attrs["si"]) >= 0
+        if (attrs["t"] === "shared" && Number(attrs["si"]) >= 0) s.cellHasFormula = true
       }
       break
     case "is":
@@ -295,7 +297,7 @@ function handleText(text: string, s: RowSaxState): void {
   if (s.inValue) {
     s.cellValueText += text
   } else if (s.inFormula) {
-    if (text !== "") s.cellHasFormulaText = true
+    if (text !== "") s.cellHasFormula = true
   } else if (s.inInlineT) {
     s.inlineText += text
   } else if (s.inInlineRT) {
@@ -334,7 +336,7 @@ function handleCloseTag(
           s.cellValueText,
           s.inlineText,
           s.inlineRichTextParts.length,
-          s.cellHasFormulaText,
+          s.cellHasFormula,
           s.cellStyleIndex,
           styles,
         )
@@ -343,7 +345,12 @@ function handleCloseTag(
         // `false`, an empty `t="str"` `""`, and `<c t="s"/>` the first
         // shared string — `Number("")` is 0 — in a row that had other
         // data, where `readXlsx` had nothing at that position.
-        const value = carries
+        // A boolean formula with no `<v>` has no cached result, not `false`; a
+        // boolean cell with no formula, a checkbox, is `false`. See #644.
+        const uncached = s.cellType === "b" && s.cellValueText === "" && s.cellHasFormula
+        // A `t="str"` formula with no `<v>` has no cached result either. See #649.
+        const resolves = carries && !uncached && (s.cellType !== "str" || s.cellHasValue)
+        const value = resolves
           ? resolveStreamCellValue(
               s.cellType,
               s.cellStyleIndex,
@@ -357,19 +364,18 @@ function handleCloseTag(
             )
           : null
         const col = s.cellRef ? parseCellRef(s.cellRef).col : s.implicitCol
-        const hasFormula = s.cellHasFormulaText || s.cellIsSharedFormula
         const type: CellType =
           s.withTypes && carries
             ? resolveStreamCellType(
                 s.cellType,
                 s.cellValueText,
                 s.inlineRichTextParts.length > 0,
-                hasFormula,
+                s.cellHasFormula,
                 sharedStrings,
                 value,
               )
             : "empty"
-        const resultType = carries && hasFormula && s.cellType === "e" ? "error" : undefined
+        const resultType = carries && s.cellHasFormula && s.cellType === "e" ? "error" : undefined
         // Cells without an r attribute use implicit column ordering.
         s.currentRowCells.push({ col, value, type, resultType })
         s.implicitCol = col + 1

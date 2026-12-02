@@ -111,6 +111,23 @@ describe("streamXlsxRows with cellTypes", () => {
     expect(row.types![15]).toBe("formula")
   })
 
+  it("types a formula with no cached result as a formula", async () => {
+    const bytes = await workbook(
+      `<row r="1"><c r="A1"><f t="shared" ref="A1:B1" si="0">1+1</f><v>2</v></c>` +
+        `<c r="B1"><f t="shared" si="0"/></c>` +
+        `<c r="C1" t="str"><f>"x"</f></c>` +
+        `<c r="D1" t="b"><f>TRUE()</f></c></row>`,
+    )
+
+    const [row] = await streamed(bytes, { cellTypes: true })
+    const sheet = (await readXlsx(bytes, { sparse: true })).sheets[0]!
+
+    expect(row.types).toEqual(["formula", "formula", "formula", "formula"])
+    for (let col = 0; col < 4; col++) {
+      expect(sheet.cells?.get(`0,${col}`)?.type).toBe("formula")
+    }
+  })
+
   it("leaves types out unless asked", async () => {
     const bytes = await workbook(`<row r="1">${CELLS}</row>`)
 

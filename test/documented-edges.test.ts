@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 import { dateToSerial, serialToDate } from "../src/_date"
 import { writeXlsx } from "../src/xlsx/writer"
 import { readXlsx } from "../src/xlsx/reader"
+import { xmlTextElement } from "../src/xml/writer"
 import type { ConditionalRuleType } from "../src/_types"
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -58,14 +59,26 @@ describe("the Lotus phantom day is a fixed point, and says so", () => {
   })
 })
 
-describe("a literal _xHHHH_ in cell text is the documented ambiguity", () => {
-  it("reads back as the character it encodes", async () => {
-    const bytes = await writeXlsx({ sheets: [{ name: "S", rows: [["_x0041_"]] }] })
+describe("a literal _xHHHH_ in cell text survives a round trip", () => {
+  const literal = ["code_x0041_end", "_x005F_", "_x0041_", "__x0041_", "_x0041_x0042_"]
 
-    // Excel would escape the leading underscore as _x005F_; hucre does not,
-    // because doing so would mangle ordinary text containing underscores.
-    // Accepted, and now written into docs/PARITY.md.
-    expect((await readXlsx(bytes)).sheets[0]!.rows[0]![0]).toBe("A")
+  it("round-trips through shared strings", async () => {
+    const bytes = await writeXlsx({ sheets: [{ name: "S", rows: [literal] }] })
+
+    expect((await readXlsx(bytes)).sheets[0]!.rows[0]).toEqual(literal)
+  })
+
+  it("round-trips through inline strings", async () => {
+    const bytes = await writeXlsx({
+      sheets: [{ name: "S", rows: [literal] }],
+      stringMode: "inline",
+    })
+
+    expect((await readXlsx(bytes)).sheets[0]!.rows[0]).toEqual(literal)
+  })
+
+  it("writes the underscore as _x005F_, as Excel does", () => {
+    expect(xmlTextElement("code_x0041_end")).toBe("<t>code_x005F_x0041_end</t>")
   })
 
   it("leaves ordinary underscored text alone", async () => {

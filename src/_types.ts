@@ -1015,7 +1015,9 @@ export interface RowDef {
    * its own, and wins over {@link ColumnDef.style} there. Read back only
    * with `readStyles`. A cell the file left at the default format inside
    * such a row reads back with `style: {}`, so writing it again keeps it
-   * unformatted rather than filling it from the row. See #601.
+   * unformatted rather than filling it from the row. See #601. A row
+   * formatted with the default format reads back with `style: {}` as
+   * well; an absent `style` means the row has no format. See #642.
    */
   style?: CellStyle
 }
