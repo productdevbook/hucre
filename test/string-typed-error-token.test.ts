@@ -96,9 +96,7 @@ describe("text that reads like an error token survives a round trip", () => {
   })
 
   it("leaves an ordinary string without a cells entry", async () => {
-    const wb = await readXlsx(
-      await withCells('<c r="A1" t="inlineStr"><is><t>hello</t></is></c>'),
-    )
+    const wb = await readXlsx(await withCells('<c r="A1" t="inlineStr"><is><t>hello</t></is></c>'))
 
     expect(wb.sheets[0]!.cells?.get("0,0")).toBeUndefined()
   })
