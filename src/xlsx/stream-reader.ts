@@ -145,8 +145,8 @@ interface RowSaxState {
   currentRunText: string
   /** Implicit column counter for cells without r attribute */
   implicitCol: number
-  /** Whether the current cell's `<f>` had any text — an empty shared-formula `<f/>` does not count. */
-  cellHasFormulaText: boolean
+  /** Whether the current cell has a formula: `<f>` text, or a shared-formula `<f/>` with an `si`. */
+  cellHasFormula: boolean
   /** Columns of the current row's cells that `readXlsx` would count; see `cellCarriesData` in `worksheet.ts`. */
   rowContentCols: number[]
 }
@@ -172,7 +172,7 @@ function createRowSaxState(): RowSaxState {
     inlineRichTextParts: [],
     currentRunText: "",
     implicitCol: 0,
-    cellHasFormulaText: false,
+    cellHasFormula: false,
     rowContentCols: [],
   }
 }
@@ -221,14 +221,17 @@ function handleOpenTag(tag: string, attrs: Record<string, string>, s: RowSaxStat
         s.cellValueText = ""
         s.inlineText = ""
         s.inlineRichTextParts = []
-        s.cellHasFormulaText = false
+        s.cellHasFormula = false
       }
       break
     case "v":
       if (s.inCell) s.inValue = true
       break
     case "f":
-      if (s.inCell) s.inFormula = true
+      if (s.inCell) {
+        s.inFormula = true
+        if (attrs["t"] === "shared" && Number(attrs["si"]) >= 0) s.cellHasFormula = true
+      }
       break
     case "is":
       if (s.inCell) s.inInlineStr = true
@@ -253,7 +256,7 @@ function handleText(text: string, s: RowSaxState): void {
   if (s.inValue) {
     s.cellValueText += text
   } else if (s.inFormula) {
-    if (text !== "") s.cellHasFormulaText = true
+    if (text !== "") s.cellHasFormula = true
   } else if (s.inInlineT) {
     s.inlineText += text
   } else if (s.inInlineRT) {
@@ -293,7 +296,7 @@ function handleCloseTag(
           s.cellValueText,
           s.inlineText,
           s.inlineRichTextParts.length,
-          s.cellHasFormulaText,
+          s.cellHasFormula,
           s.cellStyleIndex,
           styles,
         )
