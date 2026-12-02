@@ -433,6 +433,26 @@ describe("readXlsx — pivot table integration", () => {
 // ── Roundtrip ──────────────────────────────────────────────────────
 
 describe("openXlsx -> saveXlsx — pivot table roundtrip", () => {
+  it("keeps the cache when the workbook never declares the r prefix", async () => {
+    const original = await buildXlsxWithPivotTable()
+    const parts = await new ZipReader(original).extractAll()
+    const workbook = (await zipExtractText(original, "xl/workbook.xml")).replace(
+      /\s*xmlns:r="[^"]*"/,
+      "",
+    )
+    expect(workbook).not.toContain("xmlns:r")
+    parts.set("xl/workbook.xml", encoder.encode(workbook))
+    const zip = new ZipWriter()
+    for (const [path, data] of parts) zip.add(path, data)
+    const wb = await openXlsx(await zip.build())
+    expect(wb.sheets.map((s) => s.name)).toEqual(["Data", "Pivot"])
+    expect(wb.pivotCaches?.[0].cacheId).toBe(0)
+    const saved = await saveXlsx(wb)
+    expect(await zipExtractText(saved, "xl/workbook.xml")).toMatch(
+      /<pivotCache cacheId="0" [^>]*r:id="rId\d+"/,
+    )
+  })
+
   it("keeps a nonzero cache ID wired to the preserved pivot table", async () => {
     const buf = await buildXlsxWithPivotTable(2)
     const wb = await openXlsx(buf)

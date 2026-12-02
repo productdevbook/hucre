@@ -233,6 +233,15 @@ describe("sheet declarations", () => {
     expect(wb.sheets[0].name).toBe("Prefixed")
   })
 
+  it("reads r:id when the r prefix is never declared", async () => {
+    const wb = await read({
+      "xl/workbook.xml":
+        `<?xml version="1.0"?><workbook ${NS}>` +
+        `<sheets><sheet name="Bare" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+    })
+    expect(wb.sheets.map((s) => s.name)).toEqual(["Bare"])
+  })
+
   it.each([
     ["workbook", `xmlns:rel="${REL_BASE}"`, "", ""],
     ["sheets parent", "", `xmlns:rel="${REL_BASE}"`, ""],

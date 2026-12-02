@@ -77,7 +77,9 @@ export function dirname(path: string): string {
 /**
  * Relationship IDs such as "cacheOne" need not start with "rId".
  * Identify the attribute by its namespace. Scopes run from the document
- * root to this element, so the closest declaration wins.
+ * root to this element, so the closest declaration wins. A conventional
+ * `r:id` whose prefix is not declared anywhere is still accepted, as
+ * readers did before attributes were resolved by namespace.
  */
 export function findRIdAttr(
   attrs: Record<string, string>,
@@ -89,7 +91,8 @@ export function findRIdAttr(
     const namespace = scopes.findLast((scope) => Object.hasOwn(scope, declaration))?.[declaration]
     if (
       namespace === "http://schemas.openxmlformats.org/officeDocument/2006/relationships" ||
-      namespace === "http://purl.oclc.org/ooxml/officeDocument/relationships"
+      namespace === "http://purl.oclc.org/ooxml/officeDocument/relationships" ||
+      (namespace === undefined && (key === "r:id" || key === "R:id"))
     ) {
       return attrs[key]
     }

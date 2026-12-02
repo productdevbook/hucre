@@ -317,6 +317,14 @@ describe("sheet selection", () => {
     expect(await collect(streamXlsxRows(await build(parts)))).toEqual([[1]])
   })
 
+  it("reads r:id when the r prefix is never declared", async () => {
+    const parts = defaultParts(`<row r="1"><c r="A1"><v>1</v></c></row>`)
+    parts["xl/workbook.xml"] =
+      `<?xml version="1.0"?><workbook ${NS}>` +
+      `<sheets><sheet name="Bare" sheetId="1" r:id="rId1"/></sheets></workbook>`
+    expect(await collect(streamXlsxRows(await build(parts), { sheet: "Bare" }))).toEqual([[1]])
+  })
+
   it.each([
     ["workbook", `xmlns:rel="${REL_BASE}"`, "", ""],
     ["sheets parent", "", `xmlns:rel="${REL_BASE}"`, ""],
