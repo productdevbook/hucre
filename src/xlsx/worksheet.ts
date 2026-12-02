@@ -479,6 +479,7 @@ function worksheetParser(
   let cellType = ""
   let cellStyleIndex = -1
   let cellValueText = ""
+  let cellHasValue = false
   let cellFormulaText = ""
   let cellFormulaType = "" // "shared", "array", or ""
   let cellFormulaSi = -1 // shared formula index
@@ -639,14 +640,14 @@ function worksheetParser(
               const rowNum = currentRowNum - 1
               const styleIndex = Number(attrs["s"])
               if (!Number.isNaN(rowNum) && styleIndex >= 0) {
-                const rowStyle = resolveStyle(ctx.styles, styleIndex)
-                if (Object.keys(rowStyle).length > 0) {
-                  const existing = rowDefs.get(rowNum) ?? {}
-                  // Each row gets its own copy, as each column does:
-                  // `resolveStyle` hands out shared records.
-                  existing.style = cloneCellStyle(rowStyle)
-                  rowDefs.set(rowNum, existing)
-                }
+                const existing = rowDefs.get(rowNum) ?? {}
+                // A format that resolves to nothing is kept as `{}`: the file
+                // chose the default format for the row, which is not the
+                // same as having none. See #642.
+                // Each row gets its own copy, as each column does:
+                // `resolveStyle` hands out shared records.
+                existing.style = cloneCellStyle(resolveStyle(ctx.styles, styleIndex))
+                rowDefs.set(rowNum, existing)
               }
             }
           }
@@ -658,6 +659,7 @@ function worksheetParser(
             cellType = attrs["t"] ?? ""
             cellStyleIndex = attrs["s"] ? Number(attrs["s"]) : -1
             cellValueText = ""
+            cellHasValue = false
             cellFormulaText = ""
             cellFormulaType = ""
             cellFormulaSi = -1
@@ -673,7 +675,10 @@ function worksheetParser(
           }
           break
         case "v":
-          if (inCell) inValue = true
+          if (inCell) {
+            inValue = true
+            cellHasValue = true
+          }
           break
         case "f":
           if (inSparkline) {
@@ -1237,6 +1242,7 @@ function worksheetParser(
                 effRow,
                 effCol,
                 inFormattedRow,
+                cellHasValue,
               )
               // Track max dimensions
               if (effRow >= 0 && effCol >= 0) {
@@ -2014,6 +2020,7 @@ function processCell(
   fallbackRow?: number,
   fallbackCol?: number,
   inFormattedRow?: boolean,
+  hasValue = true,
 ): void {
   // When the `r` attribute is missing, fall back to implicit row/col position
   // (parity with the streaming reader).
@@ -2124,7 +2131,9 @@ function processCell(
       // happened to be a number — and `readXlsx` → `writeXlsx` dropped
       // the rest, emitting `<f>` with no `<v>`. The writer has always
       // been able to write them back. See #497.
-      value = decodeOoxmlEscapes(valueText)
+      // No `<v>` is no cached result, not a result of "": a formula that
+      // calculated to "" writes `<v/>`. See #649.
+      value = formula !== undefined && !hasValue ? null : decodeOoxmlEscapes(valueText)
       // `!== undefined`, not truthiness: a cell a shared formula covers
       // has `formula: ""`, and its cached result is no less a result. The
       // truthiness test read it as a plain string and dropped it.

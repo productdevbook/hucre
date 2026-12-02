@@ -140,6 +140,8 @@ interface RowSaxState {
   cellType: string
   cellStyleIndex: number
   cellValueText: string
+  /** Whether the current cell has a `<v>`: a `t="str"` formula without one has no cached result. See #649. */
+  cellHasValue: boolean
   inlineText: string
   inlineRichTextParts: string[]
   currentRunText: string
@@ -168,6 +170,7 @@ function createRowSaxState(): RowSaxState {
     cellType: "",
     cellStyleIndex: -1,
     cellValueText: "",
+    cellHasValue: false,
     inlineText: "",
     inlineRichTextParts: [],
     currentRunText: "",
@@ -219,13 +222,17 @@ function handleOpenTag(tag: string, attrs: Record<string, string>, s: RowSaxStat
         s.cellType = attrs["t"] ?? ""
         s.cellStyleIndex = attrs["s"] ? Number(attrs["s"]) : -1
         s.cellValueText = ""
+        s.cellHasValue = false
         s.inlineText = ""
         s.inlineRichTextParts = []
         s.cellHasFormula = false
       }
       break
     case "v":
-      if (s.inCell) s.inValue = true
+      if (s.inCell) {
+        s.inValue = true
+        s.cellHasValue = true
+      }
       break
     case "f":
       if (s.inCell) {
@@ -308,7 +315,9 @@ function handleCloseTag(
         // A boolean formula with no `<v>` has no cached result, not `false`; a
         // boolean cell with no formula, a checkbox, is `false`. See #644.
         const uncached = s.cellType === "b" && s.cellValueText === "" && s.cellHasFormula
-        const value = carries && !uncached
+        // A `t="str"` formula with no `<v>` has no cached result either. See #649.
+        const resolves = carries && !uncached && (s.cellType !== "str" || s.cellHasValue)
+        const value = resolves
           ? resolveStreamCellValue(
               s.cellType,
               s.cellStyleIndex,

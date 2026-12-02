@@ -886,10 +886,16 @@ export function writeXlsxStream(
  * )
  * ```
  *
- * The sheet *list* is eager while the rows stay lazy. Sheets are few and
- * their names have to be validated before this returns, for the reason
- * given in {@link writeXlsxStream}: a generator that throws on first pull
- * throws after the caller already handed the stream to a `Response`.
+ * An array is validated before this returns, for the reason given in
+ * {@link writeXlsxStream}: a generator that throws on first pull throws
+ * after the caller already handed the stream to a `Response`.
+ *
+ * The list can also be an `AsyncIterable` or `Iterable` of sheets, for a
+ * workbook whose sheets are only known while exporting (a table that turns
+ * out empty is skipped, a last sheet lists what failed). Each sheet is
+ * pulled when the previous one is drained and its name is validated as it
+ * arrives, so an invalid or duplicate name — or a source that yields no
+ * sheet at all — surfaces as an error on the stream instead of a throw.
  *
  * Notes:
  * - Sheets are written in the order given, and each one is drained before
@@ -902,18 +908,21 @@ export function writeXlsxStream(
  *   by another sheet.
  */
 export function writeXlsxStreamSheets(
-  sheets: readonly XlsxStreamSheet[],
+  sheets: readonly XlsxStreamSheet[] | AsyncIterable<XlsxStreamSheet> | Iterable<XlsxStreamSheet>,
   options: XlsxWriteStreamWorkbookOptions = {},
 ): ReadableStream<Uint8Array> {
-  if (sheets.length === 0) {
-    throw new InvalidArgumentError("A workbook needs at least one sheet")
-  }
+  if (Array.isArray(sheets)) {
+    const list: readonly XlsxStreamSheet[] = sheets
+    if (list.length === 0) {
+      throw new InvalidArgumentError("A workbook needs at least one sheet")
+    }
 
-  validateSheetNames(sheets)
-  for (const sheet of sheets) {
-    validateMaxRowsPerSheet(
-      sheet.maxRowsPerSheet ?? options.maxRowsPerSheet ?? XLSX_MAX_ROWS_PER_SHEET,
-    )
+    validateSheetNames(list)
+    for (const sheet of list) {
+      validateMaxRowsPerSheet(
+        sheet.maxRowsPerSheet ?? options.maxRowsPerSheet ?? XLSX_MAX_ROWS_PER_SHEET,
+      )
+    }
   }
 
   return zipStream(xlsxStreamEntries(sheets, options), { zip64: options.zip64 })
@@ -921,7 +930,7 @@ export function writeXlsxStreamSheets(
 
 /** Lazily produce the ZIP entries for a streamed workbook. */
 async function* xlsxStreamEntries(
-  sheets: readonly XlsxStreamSheet[],
+  sheets: readonly XlsxStreamSheet[] | AsyncIterable<XlsxStreamSheet> | Iterable<XlsxStreamSheet>,
   options: XlsxWriteStreamWorkbookOptions,
 ): AsyncGenerator<ZipStreamEntry> {
   const dateSystem = options.dateSystem ?? "1900"
@@ -933,9 +942,31 @@ async function* xlsxStreamEntries(
   const sharedStrings = createSharedStrings()
 
   const sheetNames: string[] = []
-  const takenNames = new Set(sheets.map((sheet) => sheet.name.toLowerCase()))
+  // An array was validated up front and reserves every name; a lazy source
+  // claims each name as its sheet arrives.
+  const lazy = !Array.isArray(sheets)
+  const takenNames = new Set<string>(
+    Array.isArray(sheets) ? sheets.map((sheet: XlsxStreamSheet) => sheet.name.toLowerCase()) : [],
+  )
+  let sheetIndex = 0
 
-  for (const sheet of sheets) {
+  for await (const sheet of sheets) {
+    if (lazy) {
+      validateSheetName(sheet.name, sheetIndex)
+      const key = sheet.name.toLowerCase()
+      if (takenNames.has(key)) {
+        throw new InvalidArgumentError(
+          `Duplicate sheet name "${sheet.name}" (sheet ${sheetIndex + 1}); ` +
+            `Excel compares sheet names case-insensitively`,
+        )
+      }
+      takenNames.add(key)
+      validateMaxRowsPerSheet(
+        sheet.maxRowsPerSheet ?? options.maxRowsPerSheet ?? XLSX_MAX_ROWS_PER_SHEET,
+      )
+    }
+    sheetIndex++
+
     const maxRowsPerSheet =
       sheet.maxRowsPerSheet ?? options.maxRowsPerSheet ?? XLSX_MAX_ROWS_PER_SHEET
     const repeatHeaders = sheet.repeatHeaders ?? options.repeatHeaders ?? true
@@ -1050,6 +1081,10 @@ async function* xlsxStreamEntries(
     } finally {
       await cursor.close()
     }
+  }
+
+  if (sheetNames.length === 0) {
+    throw new InvalidArgumentError("A workbook needs at least one sheet")
   }
 
   const sheetCount = sheetNames.length
