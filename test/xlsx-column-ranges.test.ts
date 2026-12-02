@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { readXlsx, writeXlsx, XlsxStreamWriter } from "../src/xlsx"
+import { openXlsx, saveXlsx } from "../src/xlsx/roundtrip"
 import { ZipReader } from "../src/zip"
 import { cloneSheet } from "../src/sheet-ops"
 import type { Sheet } from "../src/_types"
@@ -26,11 +27,10 @@ async function wholeColumnWorkbook(): Promise<Uint8Array> {
 }
 
 async function colElements(bytes: Uint8Array): Promise<Array<[number, number]>> {
-  const xml = new TextDecoder().decode(await new ZipReader(bytes).extract("xl/worksheets/sheet1.xml"))
-  return [...xml.matchAll(/<col [^>]*?min="(\d+)" max="(\d+)"/g)].map((m) => [
-    Number(m[1]),
-    Number(m[2]),
-  ])
+  const part = await new ZipReader(bytes).extract("xl/worksheets/sheet1.xml")
+  const xml = new TextDecoder().decode(part)
+  const found = xml.matchAll(/<col [^>]*?min="(\d+)" max="(\d+)"/g)
+  return Array.from(found, (m): [number, number] => [Number(m[1]), Number(m[2])])
 }
 
 function expectDisjointAndSorted(cols: Array<[number, number]>): void {
@@ -101,9 +101,7 @@ describe("writing columnRanges", () => {
 
     const cols = await colElements(bytes)
     expect(cols).toEqual([
-      [1, 3],
       [4, 4],
-      [5, 5],
       [6, 6],
       [7, 10],
     ])
@@ -112,9 +110,7 @@ describe("writing columnRanges", () => {
     const wb = await readXlsx(bytes, { columnRanges: true })
     const widths = wb.sheets[0]!.columnRanges!.map((r) => [r.start, r.end, r.width])
     expect(widths).toEqual([
-      [0, 2, 99],
       [3, 3, 20],
-      [4, 4, 99],
       [5, 5, 25],
       [6, 9, 99],
     ])
@@ -143,6 +139,38 @@ describe("writing columnRanges", () => {
     ])
   })
 
+  it("keeps a default-valued columns entry out of a later range", async () => {
+    const bytes = await writeXlsx({
+      sheets: [
+        {
+          name: "S",
+          rows: [["a"]],
+          columns: [{ hidden: false }],
+          columnRanges: [{ start: 0, end: 2, hidden: true }],
+        },
+      ],
+    })
+
+    expect(await colElements(bytes)).toEqual([[2, 3]])
+  })
+
+  it("keeps a default-valued earlier range out of a later one", async () => {
+    const bytes = await writeXlsx({
+      sheets: [
+        {
+          name: "S",
+          rows: [["a"]],
+          columnRanges: [
+            { start: 0, end: 0, hidden: false },
+            { start: 0, end: 2, hidden: true },
+          ],
+        },
+      ],
+    })
+
+    expect(await colElements(bytes)).toEqual([[2, 3]])
+  })
+
   it("rejects a range that ends before it starts", async () => {
     await expect(
       writeXlsx({ sheets: [{ name: "S", rows: [["a"]], columnRanges: [{ start: 3, end: 1 }] }] }),
@@ -163,6 +191,46 @@ describe("writing columnRanges", () => {
       [1, 1],
       [2, 6],
     ])
+  })
+})
+
+describe("a range's style on existing cells", () => {
+  const rows = [
+    [1, 2, 3],
+    [4, 5, 6],
+  ]
+  const columns = [{ numFmt: "0.0" }]
+  const columnRanges = [{ start: 0, end: 1, style: { numFmt: "0.000" } }]
+
+  async function numFmts(bytes: Uint8Array): Promise<Array<string | undefined>> {
+    const wb = await readXlsx(bytes, { readStyles: true })
+    const cells = wb.sheets[0]!.cells!
+    return ["0,0", "0,1", "1,1", "0,2"].map((key) => cells.get(key)?.style?.numFmt)
+  }
+
+  it("reaches the cells writeXlsx writes, and columns still win", async () => {
+    const bytes = await writeXlsx({ sheets: [{ name: "S", rows, columns, columnRanges }] })
+
+    expect(await numFmts(bytes)).toEqual(["0.0", "0.000", "0.000", undefined])
+  })
+
+  it("reaches the cells the stream writer writes, and columns still win", async () => {
+    const writer = new XlsxStreamWriter({ name: "S", columns, columnRanges })
+    for (const row of rows) writer.addRow(row)
+
+    expect(await numFmts(await writer.finish())).toEqual(["0.0", "0.000", "0.000", undefined])
+  })
+})
+
+describe("saveXlsx", () => {
+  it("writes a range with no width at the sheet's default width", async () => {
+    const opened = await openXlsx(await writeXlsx({ sheets: [{ name: "S", rows: [["a"]] }] }))
+    opened.sheets[0]!.defaultColWidth = 18
+    opened.sheets[0]!.columnRanges = [{ start: 0, end: 2, hidden: true }]
+
+    const saved = await readXlsx(await saveXlsx(opened), { columnRanges: true })
+
+    expect(saved.sheets[0]!.columnRanges).toEqual([{ start: 0, end: 2, width: 18, hidden: true }])
   })
 })
 

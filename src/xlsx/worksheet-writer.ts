@@ -163,7 +163,7 @@ function columnSpans(runs: ColumnRun[]): ColumnSpan[] {
 function freeIntervals(min: number, max: number, taken: Array<[number, number]>) {
   const out: Array<[number, number]> = []
   let from = min
-  for (const [a, b] of [...taken].sort((x, y) => x[0] - y[0])) {
+  for (const [a, b] of taken.sort((x, y) => x[0] - y[0])) {
     if (b < from) continue
     if (a > max) break
     if (a > from) out.push([from, a - 1])
@@ -183,12 +183,18 @@ function freeIntervals(min: number, max: number, taken: Array<[number, number]>)
 export function serializeColumns(
   runs: ColumnRun[],
   ranges: ColumnRange[] | undefined,
+  columns: ColumnDef[] | undefined,
   styles: StylesCollector,
   defaultColWidth?: number,
 ): string[] {
   const spans = columnSpans(runs)
   if (ranges && ranges.length > 0) {
     const taken = spans.map((s): [number, number] => [s.min, s.max])
+    // An entry of `columns` claims its column even when it emits no <col>
+    // (`{ hidden: false }`), the same way columnStyleLookup resolves it.
+    columns?.forEach((def, i) => {
+      if (def) taken.push([i + 1, i + 1])
+    })
     for (const range of ranges) {
       validateColumnIndex(range.start)
       validateColumnIndex(range.end)
@@ -199,16 +205,37 @@ export function serializeColumns(
       }
       const free = freeIntervals(range.start + 1, range.end + 1, taken)
       if (free.length === 0) continue
+      for (const interval of free) taken.push(interval)
       const attrs = rangeAttributes(range, styles, defaultColWidth)
       if (!attrs) continue
-      for (const [min, max] of free) {
-        spans.push({ min, max, attrs })
-        taken.push([min, max])
-      }
+      for (const [min, max] of free) spans.push({ min, max, attrs })
     }
     spans.sort((a, b) => a.min - b.min)
   }
   return spans.map(spanElement)
+}
+
+/**
+ * The default cell style of a column, for a cell with no style of its own and
+ * no row format. An entry of `columns` decides its column; otherwise the
+ * first range covering it does. Looked up by interval and cached, not
+ * expanded per column. See #651.
+ */
+export function columnStyleLookup(
+  columns: ColumnDef[] | undefined,
+  ranges: ColumnRange[] | undefined,
+): (col: number) => CellStyle | undefined {
+  if (!ranges || ranges.length === 0) return (col) => columnCellStyle(columns?.[col])
+  const cache = new Map<number, CellStyle | undefined>()
+  return (col) => {
+    if (cache.has(col)) return cache.get(col)
+    const def = columns?.[col]
+    const style = def
+      ? columnCellStyle(def)
+      : ranges.find((r) => r.start <= col && col <= r.end)?.style
+    cache.set(col, style)
+    return style
+  }
 }
 
 function rangeAttributes(
@@ -725,7 +752,13 @@ export function writeWorksheetXml(
         colRuns.push({ index: i, attrs: colAttrs })
       }
     }
-    const colElements = serializeColumns(colRuns, sheet.columnRanges, styles, sheet.defaultColWidth)
+    const colElements = serializeColumns(
+      colRuns,
+      sheet.columnRanges,
+      sheet.columns,
+      styles,
+      sheet.defaultColWidth,
+    )
     if (colElements.length > 0) {
       parts.push(xmlElement("cols", undefined, colElements))
     }
@@ -1019,6 +1052,7 @@ export function columnCellStyle(col: ColumnDef | undefined): CellStyle | undefin
 
 function resolveRows(sheet: WriteSheet): Array<Array<ResolvedCell | null>> {
   const resolved: Array<Array<ResolvedCell | null>> = []
+  const columnStyle = columnStyleLookup(sheet.columns, sheet.columnRanges)
 
   // A row format goes on the cells as well as on `<row s>`, the way a
   // column format does — Excel writes the row's `s` onto every cell
@@ -1058,7 +1092,7 @@ function resolveRows(sheet: WriteSheet): Array<Array<ResolvedCell | null>> {
         const raw = key !== undefined ? (obj[key] ?? null) : null
         const cell: ResolvedCell = {
           value: isHyperlinkValue(raw) ? raw.text : raw,
-          style: rowFormat ?? columnCellStyle(sheet.columns[c]),
+          style: rowFormat ?? columnStyle(c),
         }
         if (isHyperlinkValue(raw)) cell.hyperlink = toHyperlink(raw)
         row.push(cell)
@@ -1081,7 +1115,7 @@ function resolveRows(sheet: WriteSheet): Array<Array<ResolvedCell | null>> {
         // `toCellValue` keeps `resolveRows` correct for a caller that
         // reached it another way, rather than emitting `[object Object]`.
         const value = toCellValue(row[c]!)
-        const style = rowFormat ?? (sheet.columns ? columnCellStyle(sheet.columns[c]) : undefined)
+        const style = rowFormat ?? columnStyle(c)
         resolvedRow.push(style ? { value, style } : { value })
       }
       resolved.push(resolvedRow)

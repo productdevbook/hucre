@@ -632,7 +632,10 @@ entries. The default is off and the default read is unchanged.
 registered once, in `writeXlsx`, `saveXlsx` and the stream writers. Where it
 overlaps an entry of `columns`, the `columns` entry wins and the range is split
 around it, so no two `<col>` elements overlap; of two overlapping ranges the
-earlier wins. `autoWidth` on a range is written as `bestFit="1"` and is not
+earlier wins. An entry of `columns` or an earlier range claims its columns even
+when it sets nothing that reaches the file. A range's `style` also reaches the
+cells that carry no style of their own and no row format, as `columns[c].style`
+does. `autoWidth` on a range is written as `bestFit="1"` and is not
 measured. `insertColumns`, `deleteColumns` and `hideColumns` operate on
 `columns` only and leave `columnRanges` alone; `cloneSheet` copies it. XLSX
 only: `readOds`, `readXls` and `readXlsb` ignore the option.

@@ -41,6 +41,7 @@ import {
 import {
   cellRef,
   columnCellStyle,
+  columnStyleLookup,
   hasRowAttributes,
   rowAttributes,
   serializeAutoFilter,
@@ -281,6 +282,7 @@ const CHUNK_THRESHOLD = 64 * 1024
 
 interface RowSerializerOptions {
   columns?: ColumnDef[]
+  columnRanges?: ColumnRange[]
   dateSystem?: "1900" | "1904"
   inlineStrings?: boolean
   /**
@@ -302,14 +304,14 @@ interface RowSerializerOptions {
 class RowSerializer {
   readonly styles: StylesCollector
   readonly sharedStrings: SharedStringsCollector
-  private columns: ColumnDef[] | undefined
+  private columnStyle: (col: number) => CellStyle | undefined
   private is1904: boolean
   private inlineStrings: boolean
 
   constructor(options: RowSerializerOptions) {
     this.styles = options.styles ?? createStylesCollector()
     this.sharedStrings = options.sharedStrings ?? createSharedStrings()
-    this.columns = options.columns
+    this.columnStyle = columnStyleLookup(options.columns, options.columnRanges)
     this.is1904 = options.dateSystem === "1904"
     this.inlineStrings = options.inlineStrings ?? false
   }
@@ -326,7 +328,6 @@ class RowSerializer {
     const rowStyle = rowDef?.style
 
     for (let c = 0; c < values.length; c++) {
-      const colDef = this.columns?.[c]
       const raw = values[c]
       const styled = isStreamStyledCell(raw)
       const value = styled ? (raw.value ?? null) : (raw as CellValue)
@@ -335,7 +336,7 @@ class RowSerializer {
       // present is used whole, as in writeXlsx. The column's numFmt used to
       // be merged into an own style without one; the two writers then gave
       // one input two different xfs. See #616 and columnCellStyle.
-      const style: CellStyle | undefined = own || rowStyle || columnCellStyle(colDef)
+      const style: CellStyle | undefined = own || rowStyle || this.columnStyle(c)
 
       const cellXml = this.serializeCell(
         rowIndex,
@@ -481,7 +482,7 @@ function buildSheetPrelude(
         colRuns.push({ index: i, attrs: colAttrs })
       }
     }
-    const colElements = serializeColumns(colRuns, columnRanges, styles)
+    const colElements = serializeColumns(colRuns, columnRanges, columns, styles)
     if (colElements.length > 0) {
       parts.push(xmlElement("cols", undefined, colElements))
     }
@@ -623,6 +624,7 @@ export class XlsxStreamWriter implements SpreadsheetStreamWriter {
     this.merges = options.merges
     this.serializer = new RowSerializer({
       columns: options.columns,
+      columnRanges: options.columnRanges,
       dateSystem: this.dateSystem,
     })
 
@@ -985,6 +987,7 @@ async function* xlsxStreamEntries(
 
     const serializer = new RowSerializer({
       columns: sheet.columns,
+      columnRanges: sheet.columnRanges,
       dateSystem,
       inlineStrings,
       styles,
