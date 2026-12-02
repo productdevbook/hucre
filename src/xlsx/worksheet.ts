@@ -2091,7 +2091,11 @@ function processCell(
     case "s": {
       // Shared string
       const idx = Number(valueText)
-      if (!Number.isNaN(idx) && idx >= 0 && idx < ctx.sharedStrings.length) {
+      if (valueText === "") {
+        // `Number("")` is 0, which is not the index of anything. See #647.
+        value = null
+        cellType = "empty"
+      } else if (!Number.isNaN(idx) && idx >= 0 && idx < ctx.sharedStrings.length) {
         const ss = ctx.sharedStrings[idx]
         value = ss.text
         if (ss.richText && ss.richText.length > 0) {

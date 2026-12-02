@@ -22,7 +22,9 @@ async function workbook(sheetData: string): Promise<Uint8Array> {
     "xl/_rels/workbook.xml.rels":
       `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
       `<Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/>` +
-      `<Relationship Id="rId2" Type="${REL}/styles" Target="styles.xml"/></Relationships>`,
+      `<Relationship Id="rId2" Type="${REL}/styles" Target="styles.xml"/>` +
+      `<Relationship Id="rId3" Type="${REL}/sharedStrings" Target="sharedStrings.xml"/></Relationships>`,
+    "xl/sharedStrings.xml": `<?xml version="1.0"?><sst ${NS}><si><t>Hello</t></si></sst>`,
     "xl/styles.xml": `<?xml version="1.0"?><styleSheet ${NS}><cellXfs><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="49" fontId="0" fillId="0" borderId="0"/></cellXfs></styleSheet>`,
     "xl/worksheets/sheet1.xml":
       `<?xml version="1.0"?><worksheet ${NS} ${R}>` +
@@ -61,6 +63,18 @@ describe("an empty cell with no s attribute under readStyles", () => {
     const sheet = (await readXlsx(await workbook(`<row r="1"><c r="D1"/></row>`))).sheets[0]!
 
     expect(sheet.rows.flat()).toEqual([])
+  })
+
+  it("does not read an empty shared-string cell as shared string 0", async () => {
+    const sheet = (
+      await readXlsx(
+        await workbook(`<row r="1"><c r="A1" t="s"/><c r="B1" t="s"><v>0</v></c></row>`),
+        { readStyles: true, sparse: true },
+      )
+    ).sheets[0]!
+
+    expect(sheet.cells!.get("0,0")!.value).toBeNull()
+    expect(sheet.cells!.get("0,1")!.value).toBe("Hello")
   })
 
   it("leaves a cell that has a value as it was", async () => {
