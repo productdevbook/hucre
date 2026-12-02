@@ -441,6 +441,7 @@ async function* parseWorksheetRowsStreaming(
   dateSystem: "1900" | "1904",
   dates: ReadOptions["dates"],
   filters: { range?: RangeFilter; maxRows?: number; cellTypes?: boolean } = {},
+  onClose?: () => Promise<void>,
 ): AsyncGenerator<StreamRow, void, undefined> {
   const s = createRowSaxState(filters.cellTypes === true)
   const pendingRows: StreamRow[] = []
@@ -455,12 +456,25 @@ async function* parseWorksheetRowsStreaming(
     }
   }
 
+  let closePromise: Promise<void> | null = null
+  const closeOnce = (): Promise<void> => {
+    if (!closePromise) {
+      closePromise = onClose ? onClose().catch(() => {}) : Promise.resolve()
+    }
+    return closePromise
+  }
+
   // Wrap the source reader so we can short-circuit chunk pulls (and cancel
   // the underlying ZIP/decompression stream) once a stop condition fires.
   // We hold the source reader exclusively here so that calling
   // `cancel(reason)` propagates without conflicting with locks.
   const sourceReader = stream.getReader()
   const cancelSource = (reason?: unknown): void => {
+    // Close the forward ZIP reader alongside cancelling the worksheet stream:
+    // if the descriptor scanner is waiting on input, its generator's return()
+    // queues behind the pending read, so only zr.close() cancels and unlocks
+    // the caller's stream.
+    void closeOnce()
     sourceReader.cancel(reason).catch(() => {})
   }
   let held: Uint8Array | null = null
@@ -601,6 +615,7 @@ async function* parseWorksheetRowsStreaming(
     aborted = true
     releaseParser()
     cancelSource()
+    await closeOnce()
   }
 
   await parsePromise
@@ -839,7 +854,12 @@ function resolveFromParts(
 }
 
 type PrepareResult =
-  | { mode: "stream"; wsStream: ReadableStream<Uint8Array>; meta: ResolvedMeta }
+  | {
+      mode: "stream"
+      wsStream: ReadableStream<Uint8Array>
+      meta: ResolvedMeta
+      close: () => Promise<void>
+    }
   | { mode: "fallback"; data: Uint8Array }
 
 /**
@@ -881,7 +901,7 @@ async function prepareStreaming(
         if (!resolved) return { mode: "fallback", data: await zr.drainToBuffer(maxInputBytes) }
         if (entry.name === resolved.wsPath) {
           const wsStream = zr.entryStream(entry)
-          return { mode: "stream", wsStream, meta: resolved }
+          return { mode: "stream", wsStream, meta: resolved, close: () => zr.close() }
         }
         await zr.skipEntry()
         continue
@@ -1047,7 +1067,7 @@ export async function* streamXlsxRows(
     // when the archive's structure rules out single-pass streaming.
     const prep = await prepareStreaming(input, options)
     if (prep.mode === "stream") {
-      yield* streamResolved(prep.wsStream, prep.meta, options)
+      yield* streamResolved(prep.wsStream, prep.meta, options, prep.close)
       return
     }
     data = prep.data
@@ -1206,6 +1226,7 @@ function streamResolved(
   wsStream: ReadableStream<Uint8Array>,
   meta: ResolvedMeta,
   options?: StreamXlsxOptions,
+  onClose?: () => Promise<void>,
 ): AsyncGenerator<StreamRow, void, undefined> {
   const rangeFilter = options?.range ? parseRangeFilter(options.range) : undefined
   const maxRowsLimit =
@@ -1221,5 +1242,6 @@ function streamResolved(
       maxRows: maxRowsLimit > 0 ? maxRowsLimit : undefined,
       cellTypes: options?.cellTypes,
     },
+    onClose,
   )
 }

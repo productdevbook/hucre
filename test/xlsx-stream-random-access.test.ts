@@ -498,6 +498,96 @@ describe("a ReadableStream with data descriptors streams when metadata comes fir
     expect(await collect(streamXlsxRows(stream))).toEqual(expected)
     expect(pulled()).toBe(bytes.length)
   })
+
+  it("cancels and unlocks the input stream when stopping at maxRows, breaking early, or finishing", async () => {
+    // After handoff to streamResolved, ZipStreamReader still holds the
+    // caller's reader lock. Stopping at maxRows, returning early from the
+    // generator, or finishing sheet 1 before sheet 2 must close the ZIP
+    // reader so the source is cancelled and unlocked — including when the
+    // source is stalled waiting for more bytes.
+    const small = workbookParts(500)
+    const descriptorBytes = await zipParts(small, METADATA_FIRST)
+    const writer = new ZipWriter()
+    for (const path of METADATA_FIRST) writer.add(path, enc.encode(small[path]!))
+    const sizedBytes = await writer.build()
+
+    // 1. Descriptor stream that stalls halfway through sheet 1: maxRows must
+    // cancel the underlying stream instead of hanging behind the pending pull.
+    let stalledCancelled = false
+    let sent = 0
+    const stallAt = Math.floor(descriptorBytes.length * 0.35)
+    let releaseStall: (() => void) | null = null
+    const stalledStream = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          if (sent < stallAt) {
+            const end = Math.min(sent + 4096, stallAt)
+            controller.enqueue(descriptorBytes.slice(sent, end))
+            sent = end
+            return
+          }
+          return new Promise<void>((r) => {
+            releaseStall = r
+          })
+        },
+        cancel() {
+          stalledCancelled = true
+          releaseStall?.()
+        },
+      },
+      { highWaterMark: 0 },
+    )
+    const capped = await collect(streamXlsxRows(stalledStream, { maxRows: 5 }))
+    expect(capped).toHaveLength(5)
+    expect(stalledCancelled).toBe(true)
+    expect(stalledStream.locked).toBe(false)
+
+    // 2. Early break (gen.return) on a sized metadata-first stream.
+    let earlyCancelled = false
+    let off = 0
+    const earlyStream = new ReadableStream<Uint8Array>(
+      {
+        pull(c) {
+          if (off >= sizedBytes.length) return c.close()
+          const end = Math.min(off + 4096, sizedBytes.length)
+          c.enqueue(sizedBytes.slice(off, end))
+          off = end
+        },
+        cancel() {
+          earlyCancelled = true
+        },
+      },
+      { highWaterMark: 0 },
+    )
+    const gen = streamXlsxRows(earlyStream)
+    const first = await gen.next()
+    expect(first.done).toBe(false)
+    await gen.return()
+    expect(earlyCancelled).toBe(true)
+    expect(earlyStream.locked).toBe(false)
+
+    // 3. Finishing sheet 1 leaves sheet 2 unread: stream must still be unlocked.
+    let finishedCancelled = false
+    let fOff = 0
+    const fullStream = new ReadableStream<Uint8Array>(
+      {
+        pull(c) {
+          if (fOff >= descriptorBytes.length) return c.close()
+          const end = Math.min(fOff + 4096, descriptorBytes.length)
+          c.enqueue(descriptorBytes.slice(fOff, end))
+          fOff = end
+        },
+        cancel() {
+          finishedCancelled = true
+        },
+      },
+      { highWaterMark: 0 },
+    )
+    const allSheet1 = await collect(streamXlsxRows(fullStream, { sheet: 0 }))
+    expect(allSheet1).toHaveLength(500)
+    expect(finishedCancelled).toBe(true)
+    expect(fullStream.locked).toBe(false)
+  })
 })
 
 /**
