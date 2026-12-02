@@ -33,7 +33,8 @@ const encoder = /* @__PURE__ */ new TextEncoder()
  * ODF has no `_xHHHH_` convention. Sharing the XLSX escaper meant a
  * string with a CR in it was written as `_x000D_` and read back with the
  * escape still in it — and LibreOffice showed the same seven characters,
- * because to anything that is not Excel that is all they are.
+ * because to anything that is not Excel that is all they are. The same
+ * goes for control characters XML cannot carry: they are dropped.
  */
 export function odsEscape(text: string): string {
   return escapeXmlText(text, "charRef")

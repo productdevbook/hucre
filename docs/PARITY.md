@@ -697,6 +697,12 @@ ODS now writes `&#13;`, which is what XML gives you for this: a character
 reference is not subject to the end-of-line normalisation of §2.11, so it
 survives any conforming parse.
 
+The characters XML 1.0 cannot hold at all — the C0 controls other than
+tab, LF and CR, and U+FFFE and U+FFFF — have no ODS spelling. A character
+reference cannot carry them either, so the ODS writers drop them: a string
+with a `\u0001` in it comes back from ODS without it. XLSX keeps them as
+`_xHHHH_`.
+
 **Serial 60 collapses onto 59.** Serial 60 in the 1900 system is the
 Lotus 1-2-3 phantom 29 February 1900, a date that does not exist. It has
 no instant to map to, so `serialToDate(60)` gives 28 February 1900 —

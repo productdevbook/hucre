@@ -17,7 +17,8 @@ function xEscape(code: number): string {
 /**
  * Characters illegal in XML 1.0 (cannot be represented even as numeric
  * character references): the C0 control range except tab (0x09), LF (0x0A)
- * and CR (0x0D). OOXML encodes these as `_xHHHH_` in text content. CR is also
+ * and CR (0x0D), and the noncharacters U+FFFE and U+FFFF, which the `Char`
+ * production leaves out. OOXML encodes these as `_xHHHH_` in text content. CR is also
  * encoded so it survives the XML line-ending normalization parsers apply on
  * read (a literal CR in text content is folded to LF), preserving round-trips.
  */
@@ -26,7 +27,9 @@ function isIllegalXmlChar(code: number): boolean {
     (code >= 0x00 && code <= 0x08) ||
     code === 0x0b ||
     code === 0x0c ||
-    (code >= 0x0e && code <= 0x1f)
+    (code >= 0x0e && code <= 0x1f) ||
+    code === 0xfffe ||
+    code === 0xffff
   )
 }
 
@@ -49,6 +52,10 @@ function isIllegalXmlChar(code: number): boolean {
  * `"charRef"` is the right answer for everything except OOXML, and is
  * only not the default because XLSX is the larger caller and Excel
  * expects its own spelling.
+ *
+ * The same split applies to the characters XML cannot hold at all: with
+ * `"ooxml"` they become `_xHHHH_`; with `"charRef"` there is no spelling
+ * that survives, so they are dropped rather than written as literal text.
  */
 export type CrSpelling = "ooxml" | "charRef"
 
@@ -80,10 +87,10 @@ export function xmlEscape(text: string, cr: CrSpelling = "ooxml"): string {
         // leading underscore as `_x005F_`; we deliberately skip that to avoid
         // mangling existing data, accepting the rare ambiguity edge.
         if (isIllegalXmlChar(code)) {
-          replacement = xEscape(code)
+          replacement = cr === "charRef" ? "" : xEscape(code)
         }
     }
-    if (replacement) {
+    if (replacement !== undefined) {
       result += text.slice(last, i) + replacement
       last = i + 1
     }
