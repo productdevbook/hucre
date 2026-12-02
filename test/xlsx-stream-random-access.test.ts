@@ -705,6 +705,55 @@ describe('a runtime without DecompressionStream("deflate-raw")', () => {
       vi.resetModules()
     }
   })
+
+  it("holds a forward-stream worksheet it has to buffer to maxInputBytes (sized and descriptor)", async () => {
+    const big = workbookParts(20_000)
+    const writer = new ZipWriter()
+    for (const path of METADATA_FIRST) writer.add(path, enc.encode(big[path]!))
+    const sizedBytes = await writer.build()
+    const descriptorBytes = await zipParts(big, METADATA_FIRST)
+    const maxInputBytes = 100_000
+    const sheet = directory(sizedBytes).find((e) => e.fileName === "xl/worksheets/sheet1.xml")!
+    expect(sheet.compressedSize).toBeGreaterThan(maxInputBytes)
+
+    // Native path streams both layouts under the same cap.
+    expect(
+      await collect(streamXlsxRows(pulledStream(sizedBytes).stream, { maxInputBytes, maxRows: 3 })),
+    ).toHaveLength(3)
+    expect(
+      await collect(
+        streamXlsxRows(pulledStream(descriptorBytes).stream, { maxInputBytes, maxRows: 3 }),
+      ),
+    ).toHaveLength(3)
+
+    class NoRaw {
+      constructor(format: string) {
+        throw new TypeError(`unsupported format ${format}`)
+      }
+    }
+    vi.stubGlobal("DecompressionStream", NoRaw)
+    try {
+      vi.resetModules()
+      const fresh = await import("../src/xlsx/stream-reader")
+
+      // Sized worksheet: rejected from its header size before pulling the body.
+      const sizedSrc = pulledStream(sizedBytes)
+      await expect(
+        collect(fresh.streamXlsxRows(sizedSrc.stream, { maxInputBytes, maxRows: 3 })),
+      ).rejects.toThrow(/Input stream exceeds the maximum of 100000 bytes/)
+      expect(sizedSrc.pulled()).toBeLessThan(sheet.localHeaderOffset + 128 * 1024)
+
+      // Descriptor worksheet: counted as chunks arrive, stops well before EOF.
+      const descSrc = pulledStream(descriptorBytes)
+      await expect(
+        collect(fresh.streamXlsxRows(descSrc.stream, { maxInputBytes, maxRows: 3 })),
+      ).rejects.toThrow(/Input stream exceeds the maximum of 100000 bytes/)
+      expect(descSrc.pulled()).toBeLessThan(descriptorBytes.length / 2)
+    } finally {
+      vi.unstubAllGlobals()
+      vi.resetModules()
+    }
+  })
 })
 
 // ── Limits and fallbacks on the random-access path ───────────────────

@@ -229,6 +229,33 @@ describe("ZIP64 local headers with their sizes stated", () => {
       }
     })
   }
+
+  it("refuses a sized entry read whole whose compressed size exceeds maxInputBytes before pulling its body", async () => {
+    const { bytes, body } = zip64LocalEntry({ compressed: true, uncompressed: true })
+    let pulled = 0
+    let at = 0
+    const src = new ReadableStream<Uint8Array>(
+      {
+        pull(c) {
+          if (at >= bytes.length) return c.close()
+          const end = Math.min(at + 64, bytes.length)
+          pulled = end
+          c.enqueue(bytes.slice(at, end))
+          at = end
+        },
+      },
+      { highWaterMark: 0 },
+    )
+    const cap = Math.floor(body.length / 2)
+    const zr = new ZipStreamReader(src, 1024 * 1024, cap)
+    const e = (await zr.nextEntry())!
+    expect(e.compressedSize).toBeGreaterThan(cap)
+    const before = pulled
+    await expect(zr.readEntryBytes(e)).rejects.toThrow(
+      new RegExp(`Input stream exceeds the maximum of ${cap} bytes`),
+    )
+    expect(pulled).toBe(before)
+  })
 })
 
 describe("a wrong boundary fails loudly", () => {

@@ -22,6 +22,7 @@
 
 import { crc32, inflate } from "./deflate"
 import { DeflateBoundaryScanner } from "./deflate-boundary"
+import { canInflateRaw } from "./capability"
 import { concat, inflateRawStream } from "./inflate-stream"
 import { decompressionCap, inputTooLarge, positiveOr, storedOverCeiling } from "./bounds"
 import {
@@ -318,6 +319,12 @@ export class ZipStreamReader {
     if (entry.compressionMethod === 0 && this.pendingBody > this.maxDecompressedBytes) {
       throw storedOverCeiling(this.maxDecompressedBytes)
     }
+    // Hold sized entries read whole to maxInputBytes just like
+    // readDescriptorEntry does: once the fallback log is dropped, readExact
+    // would otherwise accumulate and copy a huge sized metadata part.
+    if (this.pendingBody > this.maxInputBytes) {
+      throw inputTooLarge(this.maxInputBytes)
+    }
     const compressed = (await this.readExact(this.pendingBody)) ?? EMPTY
     if (compressed.length !== this.pendingBody) {
       throw new ZipError("ZipStreamReader: truncated entry body")
@@ -342,8 +349,20 @@ export class ZipStreamReader {
       const err = storedOverCeiling(this.maxDecompressedBytes)
       return new ReadableStream<Uint8Array>({ start: (c) => c.error(err) })
     }
+    const needsBufferedInflate = entry.compressionMethod !== 0 && !canInflateRaw()
+    // Without native raw DEFLATE, inflateRawStream buffers the entire
+    // compressed worksheet before inflating it, so it must stay within
+    // maxInputBytes — up front for a sized entry, incrementally for a
+    // descriptor entry. Native incremental streaming is not buffered and
+    // stays unbounded by maxInputBytes.
+    if (needsBufferedInflate && !this.pendingDescriptor && this.pendingBody > this.maxInputBytes) {
+      const err = inputTooLarge(this.maxInputBytes)
+      return new ReadableStream<Uint8Array>({ start: (c) => c.error(err) })
+    }
     this.fallbackLog = "released" // committed to streaming — stop retaining bytes
-    const raw = this.pendingDescriptor ? this.descriptorBodyStream() : this.sizedBodyStream()
+    const raw = this.pendingDescriptor
+      ? this.descriptorBodyStream(needsBufferedInflate ? this.maxInputBytes : undefined)
+      : this.sizedBodyStream()
     if (entry.compressionMethod === 0) return raw
     // Same ceiling on both branches: the declared uncompressed size when the
     // header states one, the absolute cap otherwise. The native path used to
@@ -377,13 +396,13 @@ export class ZipStreamReader {
     })
   }
 
-  private descriptorBodyStream(): ReadableStream<Uint8Array> {
+  private descriptorBodyStream(maxCompressedBytes?: number): ReadableStream<Uint8Array> {
     // Use the RFC 1951 DEFLATE boundary rather than guessing from a trailing
     // descriptor: a streamed worksheet has already released the fallback log
     // and may already have yielded rows, so an omitted descriptor (sizes only
     // in the central directory) or a forged descriptor inside the payload
     // must not fail mid-stream.
-    const body = this.bodyByDeflateEnd()
+    const body = this.bodyByDeflateEnd(maxCompressedBytes)
     return new ReadableStream<Uint8Array>({
       async pull(controller) {
         try {
@@ -405,7 +424,9 @@ export class ZipStreamReader {
    * Any trailing data descriptor is left in `leftover` and skipped only if
    * the caller moves on to {@link nextEntry}.
    */
-  private async *bodyByDeflateEnd(): AsyncGenerator<Uint8Array, void, undefined> {
+  private async *bodyByDeflateEnd(
+    maxCompressedBytes?: number,
+  ): AsyncGenerator<Uint8Array, void, undefined> {
     const scanner = new DeflateBoundaryScanner()
     let emitted = 0
     for (;;) {
@@ -418,11 +439,19 @@ export class ZipStreamReader {
       const buf = this.leftover
       const endOffset = scanner.feed(buf)
       if (endOffset !== null) {
+        if (maxCompressedBytes !== undefined && emitted + endOffset > maxCompressedBytes) {
+          this.bodyConsumed = true
+          throw inputTooLarge(maxCompressedBytes)
+        }
         this.leftover = buf.subarray(endOffset)
         this.bodyConsumed = true
         this.trailingDescriptorBodyBytes = emitted + endOffset
         if (endOffset > 0) yield buf.subarray(0, endOffset)
         return
+      }
+      if (maxCompressedBytes !== undefined && emitted + buf.length > maxCompressedBytes) {
+        this.bodyConsumed = true
+        throw inputTooLarge(maxCompressedBytes)
       }
       this.leftover = EMPTY
       emitted += buf.length
