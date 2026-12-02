@@ -1,6 +1,6 @@
 // ── Built-in Number Formats ──────────────────────────────────────────
 // Ids 0-49 that a styles.xml may reference without a <numFmt> entry.
-// Shared by the reader (id -> format code) and the writer (format code -> id).
+// Read by the reader (id -> format code); saveXlsx maps a code back to its id.
 
 export const BUILTIN_NUM_FMTS: Record<number, string> = {
   0: "General",
@@ -38,11 +38,12 @@ export const BUILTIN_NUM_FMTS: Record<number, string> = {
 }
 
 /**
- * Format code -> built-in id, for the writer. The reader resolves id 14 to
+ * Format code -> built-in id, for `saveXlsx`. The reader resolves id 14 to
  * "m/d/yyyy"; writing that back as custom format 164 turned Excel's locale
  * short date (dd.mm.yyyy in a Polish Excel) into a literal month-first
- * date on every cell of a round-tripped workbook. Mapping the code back to
- * its id keeps the cell's meaning, and is what ExcelJS and openpyxl do.
+ * date on every cell of a round-tripped workbook. `saveXlsx` maps the code
+ * back to its id, but only for ids the opened file itself used: `writeXlsx`
+ * keeps writing the literal code a caller asks for.
  *
  * Ids 5-8 are left out: their codes spell a literal "$", while the ids
  * mean the locale's currency. An author who writes "$#,##0…" wants

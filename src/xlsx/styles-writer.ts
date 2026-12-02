@@ -14,7 +14,6 @@ import type {
 import { xmlDocument, xmlElement, xmlSelfClose } from "../xml/writer"
 import { cloneBorder, cloneFill, cloneFont } from "../_style"
 import { FPB_NS, FPB_XF_EXT_URI } from "./feature-property-bag"
-import { BUILTIN_NUM_FMT_IDS } from "./builtin-num-fmts"
 
 const NS_SPREADSHEET = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 
@@ -273,6 +272,12 @@ export interface StylesCollectorOptions {
    * Default: false.
    */
   reuseStyleIdentity?: boolean
+  /**
+   * Format code -> built-in id, for codes the opened file referenced by
+   * that id. A style whose `numFmt` is one of these keys is written under
+   * the id instead of a custom `<numFmt>`. Only `saveXlsx` passes it.
+   */
+  builtinNumFmtIds?: ReadonlyMap<string, number>
 }
 
 export function createStylesCollector(
@@ -280,6 +285,7 @@ export function createStylesCollector(
   options?: StylesCollectorOptions,
 ): StylesCollector {
   const reuseStyleIdentity = options?.reuseStyleIdentity ?? false
+  const builtinNumFmtIds = options?.builtinNumFmtIds
 
   // ── Defaults ──
   // Default font (Calibri 11)
@@ -408,8 +414,6 @@ export function createStylesCollector(
   }
 
   function addNumFmt(format: string): number {
-    const builtin = BUILTIN_NUM_FMT_IDS.get(format)
-    if (builtin !== undefined) return builtin
     const existing = numFmtMap.get(format)
     if (existing !== undefined) return existing
 
@@ -493,7 +497,9 @@ export function createStylesCollector(
     const fontId = style.font ? addFont(inheritBaseFont(style.font)) : 0
     const fillId = style.fill ? addFill(style.fill) : 0
     const borderId = style.border ? addBorder(style.border) : 0
-    const numFmtId = style.numFmt ? addNumFmt(style.numFmt) : 0
+    const numFmtId = style.numFmt
+      ? (builtinNumFmtIds?.get(style.numFmt) ?? addNumFmt(style.numFmt))
+      : 0
 
     const key = [
       `nf:${numFmtId}`,

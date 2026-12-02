@@ -18,6 +18,8 @@ import {
 } from "./workbook-writer"
 import { parseRelationships } from "./relationships"
 import { createStylesCollector } from "./styles-writer"
+import { parseStyles } from "./styles"
+import { BUILTIN_NUM_FMTS, BUILTIN_NUM_FMT_IDS } from "./builtin-num-fmts"
 import { createSharedStrings, writeSharedStringsXml, writeWorksheetXml } from "./worksheet-writer"
 import {
   FEATURE_PROPERTY_BAG_PART_PATH,
@@ -219,6 +221,28 @@ export async function openXlsx(
   return rtWorkbook
 }
 
+/**
+ * The built-in ids the opened file's cell formats used, keyed by the code
+ * the reader resolves them to. The reader turns id 14 into "m/d/yyyy"; writing
+ * that back as a custom format would pin a locale-dependent date to
+ * month-first. A code the file also declares as a custom `<numFmt>` is left
+ * out, since it cannot be told from the built-in one.
+ */
+function builtinNumFmtIdsOf(stylesXml: Uint8Array | undefined): Map<string, number> {
+  const ids = new Map<string, number>()
+  if (!stylesXml) return ids
+  const parsed = parseStyles(new TextDecoder().decode(stylesXml))
+  const custom = new Set(parsed.numFmts.values())
+  for (const xf of parsed.cellXfs) {
+    if (parsed.numFmts.has(xf.numFmtId)) continue
+    const code = BUILTIN_NUM_FMTS[xf.numFmtId]
+    if (code !== undefined && !custom.has(code) && BUILTIN_NUM_FMT_IDS.get(code) === xf.numFmtId) {
+      ids.set(code, xf.numFmtId)
+    }
+  }
+  return ids
+}
+
 // ── saveXlsx ─────────────────────────────────────────────────────────
 
 /**
@@ -273,7 +297,9 @@ export async function saveXlsx(
   }))
 
   // Create shared collectors
-  const styles = createStylesCollector(defaultFont)
+  const styles = createStylesCollector(defaultFont, {
+    builtinNumFmtIds: builtinNumFmtIdsOf(rawEntries.get("xl/styles.xml")),
+  })
   const sharedStrings = createSharedStrings()
 
   // Pre-compute global table start indices per sheet
