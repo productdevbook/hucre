@@ -397,6 +397,10 @@ describe("isDateFormat", () => {
     it('"mmmm" (month full name) → true', () => {
       expect(isDateFormat("mmmm")).toBe(true)
     })
+
+    it('month tokens split by a literal → true: m"x"mm', () => {
+      expect(isDateFormat('m"x"mm')).toBe(true)
+    })
   })
 })
 
@@ -432,6 +436,14 @@ describe("formatDate", () => {
 
   it('"hh:mm:ss" → "14:30:00"', () => {
     expect(formatDate(date, "hh:mm:ss")).toBe("14:30:00")
+  })
+
+  it('quoted literal that spells a token is not a token: h"h"mm → "14h30"', () => {
+    expect(formatDate(date, 'h"h"mm')).toBe("14h30")
+  })
+
+  it('escaped literal that spells a token is not a token: h\\hmm → "14h30"', () => {
+    expect(formatDate(date, "h\\hmm")).toBe("14h30")
   })
 
   it("AM/PM with morning hour", () => {
