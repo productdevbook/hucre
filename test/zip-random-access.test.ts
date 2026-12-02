@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { ParseError, ZipError } from "../src/errors"
 import { MAX_CENTRAL_DIRECTORY_BYTES } from "../src/limits"
 import type { RandomAccessInput } from "../src/_types"
@@ -527,6 +527,43 @@ describe("the central directory is read within its bounds, by both readers", () 
     const end = eocd({ count: 1, cdSize: cd.length, cdOffset: local.length })
     const bytes = new Uint8Array([...local, ...cd, ...end])
     await bothReject(bytes, /Truncated ZIP64 extra field for entry: a\.txt/)
+  })
+})
+
+describe('RandomAccessZip on a runtime without DecompressionStream("deflate-raw")', () => {
+  it("stops reading the source once the entry stream is cancelled", async () => {
+    // Four bits of noise per byte: DEFLATE halves it, so the entry is
+    // compressed (not stored) and still spans several windows.
+    const z = new ZipWriter()
+    z.add(
+      "big.bin",
+      noise(8 * RANDOM_ACCESS_WINDOW_BYTES).map((b) => b & 0x0f),
+    )
+    const bytes = await z.build()
+    const view = new DataView(bytes.buffer)
+    expect(view.getUint16(8, true)).toBe(8)
+    expect(view.getUint32(18, true)).toBeGreaterThan(3 * RANDOM_ACCESS_WINDOW_BYTES)
+    class NoRaw {
+      constructor(format: string) {
+        throw new TypeError(`unsupported format ${format}`)
+      }
+    }
+    vi.stubGlobal("DecompressionStream", NoRaw)
+    try {
+      // The capability is memoized per module, so probe in a fresh registry.
+      vi.resetModules()
+      const fresh = await import("../src/zip/random-access")
+      const src = counting(bytes)
+      const zip = await fresh.RandomAccessZip.open(src)
+      const before = src.reads.length
+      await zip.extractStream("big.bin").cancel()
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      // The local header, and the window already asked for when cancelled.
+      expect(src.reads.length - before).toBeLessThanOrEqual(2)
+    } finally {
+      vi.unstubAllGlobals()
+      vi.resetModules()
+    }
   })
 })
 

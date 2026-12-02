@@ -42,12 +42,18 @@ export function inflateRawStream(
   // string the streaming path exists to avoid, and this is the branch
   // the browser/Workers claims rest on. Same reason as the twin
   // paths in `reader.ts`. See #503.
+  //
+  // `start` runs as soon as the stream exists, so a consumer that cancels
+  // has to stop the reads too; otherwise every window of the body is
+  // still fetched, and inflated, for nobody.
+  const r = raw.getReader()
+  let cancelled = false
   return new ReadableStream<Uint8Array>({
     async start(controller) {
       const chunks: Uint8Array[] = []
-      const r = raw.getReader()
       for (;;) {
         const { value, done } = await r.read()
+        if (cancelled) return
         if (done) break
         if (value) chunks.push(value)
       }
@@ -58,6 +64,10 @@ export function inflateRawStream(
         )
       }
       controller.close()
+    },
+    cancel(reason) {
+      cancelled = true
+      return r.cancel(reason)
     },
   })
 }
