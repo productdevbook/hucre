@@ -35,7 +35,7 @@ import type { ParsedStyles } from "./styles"
 import type { Relationship } from "./relationships"
 import { resolveStyle, isDateStyle } from "./styles"
 import { cloneCellStyle } from "../_style"
-import { PAPER_SIZE_REVERSE } from "./worksheet-writer"
+import { EXCEL_ERRORS, PAPER_SIZE_REVERSE } from "./worksheet-writer"
 import { dateToSerial, serialToDate } from "../_date"
 import { parseSax, parseSaxStream, decodeOoxmlEscapes, type SaxHandlers } from "../xml/parser"
 import { MAX_CELL_MAP_ENTRIES, MAX_COL_INDEX, MAX_ROW_INDEX, MAX_TOTAL_CELLS } from "../limits"
@@ -204,6 +204,10 @@ export function parseCellRef(ref: string): { row: number; col: number } {
  * both ways: an out-of-range shared-string index resolves to null and
  * still counts, and `<c t="b"/>` resolves to `false` and does not.
  *
+ * A shared-formula follower is `<f t="shared" si="0"/>` with no text: it
+ * carries the formula even with no `<v>` and no `s`, or the shared range
+ * reads back with a hole in it. See #644.
+ *
  * `inlineRunCount` is not implied by `cellType === "inlineStr"`: an
  * `<is>` is read whatever `t` says, so `<c><is><r><t/></r></is></c>`
  * has a run, no text and no inline type, and counts only through it.
@@ -213,7 +217,7 @@ export function cellCarriesData(
   valueText: string,
   inlineText: string,
   inlineRunCount: number,
-  hasFormulaText: boolean,
+  hasFormula: boolean,
   styleIndex: number,
   styles: ParsedStyles | null,
 ): boolean {
@@ -221,7 +225,7 @@ export function cellCarriesData(
     valueText !== "" ||
     inlineText !== "" ||
     inlineRunCount > 0 ||
-    hasFormulaText ||
+    hasFormula ||
     cellType === "e" ||
     // An empty *inline* string is still a string. The producer
     // wrote `t="inlineStr"` and an `<is>` to say so, which is
@@ -487,6 +491,7 @@ function worksheetParser(
   let cellType = ""
   let cellStyleIndex = -1
   let cellValueText = ""
+  let cellHasValue = false
   let cellFormulaText = ""
   let cellFormulaType = "" // "shared", "array", or ""
   let cellFormulaSi = -1 // shared formula index
@@ -648,14 +653,14 @@ function worksheetParser(
               const rowNum = currentRowNum - 1
               const styleIndex = Number(attrs["s"])
               if (!Number.isNaN(rowNum) && styleIndex >= 0) {
-                const rowStyle = resolveStyle(ctx.styles, styleIndex)
-                if (Object.keys(rowStyle).length > 0) {
-                  const existing = rowDefs.get(rowNum) ?? {}
-                  // Each row gets its own copy, as each column does:
-                  // `resolveStyle` hands out shared records.
-                  existing.style = cloneCellStyle(rowStyle)
-                  rowDefs.set(rowNum, existing)
-                }
+                const existing = rowDefs.get(rowNum) ?? {}
+                // A format that resolves to nothing is kept as `{}`: the file
+                // chose the default format for the row, which is not the
+                // same as having none. See #642.
+                // Each row gets its own copy, as each column does:
+                // `resolveStyle` hands out shared records.
+                existing.style = cloneCellStyle(resolveStyle(ctx.styles, styleIndex))
+                rowDefs.set(rowNum, existing)
               }
             }
           }
@@ -667,6 +672,7 @@ function worksheetParser(
             cellType = attrs["t"] ?? ""
             cellStyleIndex = attrs["s"] ? Number(attrs["s"]) : -1
             cellValueText = ""
+            cellHasValue = false
             cellFormulaText = ""
             cellFormulaType = ""
             cellFormulaSi = -1
@@ -683,7 +689,10 @@ function worksheetParser(
           }
           break
         case "v":
-          if (inCell) inValue = true
+          if (inCell) {
+            inValue = true
+            cellHasValue = true
+          }
           break
         case "f":
           if (inSparkline) {
@@ -1223,7 +1232,9 @@ function worksheetParser(
                 cellValueText,
                 inlineText,
                 inlineRichText.length,
-                cellFormulaText !== "" || cellFormulaDataTable !== undefined,
+                cellFormulaText !== "" ||
+                  (cellFormulaType === "shared" && cellFormulaSi >= 0) ||
+                  cellFormulaDataTable !== undefined,
                 cellStyleIndex,
                 ctx.styles,
               ) ||
@@ -1250,6 +1261,7 @@ function worksheetParser(
                 effRow,
                 effCol,
                 inFormattedRow,
+                cellHasValue,
                 cellFormulaDataTable,
               )
               // Track max dimensions
@@ -1505,54 +1517,88 @@ function worksheetParser(
     }
 
     for (const hl of rawHyperlinks) {
-      const pos = parseCellRef(hl.ref)
-      const key = `${pos.row},${pos.col}`
-
-      // Get or create cell in the cells map
-      let cell = cells.get(key)
-      if (!cell) {
-        cell = {
-          value: (rows[pos.row] && rows[pos.row][pos.col]) ?? null,
-          type: "string",
-        }
-        // Far fewer hyperlinks than cells in any real file, but this is
-        // the other place `cells` grows and the check is one comparison.
-        assertCellMapCapacity(cells, key, name)
-        cells.set(key, cell)
+      // `ref` is a cell or a block of cells; the link applies to each of them (#645).
+      const span = parseRangeRef(hl.ref)
+      if (
+        !Number.isInteger(span.startRow) ||
+        !Number.isInteger(span.endRow) ||
+        !Number.isInteger(span.startCol) ||
+        !Number.isInteger(span.endCol) ||
+        span.startRow < 0 ||
+        span.startCol < 0 ||
+        span.endRow > MAX_ROW_INDEX ||
+        span.endCol > MAX_COL_INDEX
+      ) {
+        continue
       }
 
-      const hyperlink: Hyperlink = { target: "" }
+      // A range can span the whole grid; only the part inside `ctx.range` is read.
+      const firstRow = rangeFilter ? Math.max(span.startRow, rangeFilter.startRow) : span.startRow
+      const lastRow = rangeFilter ? Math.min(span.endRow, rangeFilter.endRow) : span.endRow
+      const firstCol = rangeFilter ? Math.max(span.startCol, rangeFilter.startCol) : span.startCol
+      const lastCol = rangeFilter ? Math.min(span.endCol, rangeFilter.endCol) : span.endCol
 
-      if (hl.location) {
-        // Internal hyperlink, or an anchor inside the external document its
-        // r:id points at, where the relationship is still the target. See #646.
-        hyperlink.location = hl.location
-        hyperlink.target = (hl.rId && relMap.get(hl.rId)) || hl.location
-      } else if (hl.rId) {
-        // External hyperlink — resolve from relationships
-        const target = relMap.get(hl.rId)
-        if (target) {
-          hyperlink.target = target
-        } else {
-          // The cell keeps a hyperlink with an empty target, which reads as
-          // a link that goes nowhere rather than as a missing relationship.
-          // See #474.
-          ctx.onWarning?.({
-            code: "unresolved-hyperlink",
-            message:
-              `Cell ${hl.ref} links through ${hl.rId}, which the sheet's ` +
-              "relationships do not define. Read with an empty target.",
-            sheet: ctx.sheetName,
-            row: pos.row,
-            col: pos.col,
-          })
+      let warned = false
+      for (let row = firstRow; row <= lastRow; row++) {
+        for (let col = firstCol; col <= lastCol; col++) {
+          const key = `${row},${col}`
+
+          // Get or create cell in the cells map
+          let cell = cells.get(key)
+          if (!cell) {
+            const value = (rows[row] && rows[row][col]) ?? null
+            cell = {
+              value,
+              type:
+                typeof value === "number"
+                  ? "number"
+                  : typeof value === "boolean"
+                    ? "boolean"
+                    : value instanceof Date
+                      ? "date"
+                      : "string",
+            }
+            // Far fewer hyperlinks than cells in any real file, but this is
+            // the other place `cells` grows and the check is one comparison.
+            assertCellMapCapacity(cells, key, name)
+            cells.set(key, cell)
+          }
+
+          const hyperlink: Hyperlink = { target: "" }
+
+          if (hl.location) {
+            // Internal hyperlink, or an anchor inside the external document its
+            // r:id points at, where the relationship is still the target. See #646.
+            hyperlink.location = hl.location
+            hyperlink.target = (hl.rId && relMap.get(hl.rId)) || hl.location
+          } else if (hl.rId) {
+            // External hyperlink — resolve from relationships
+            const target = relMap.get(hl.rId)
+            if (target) {
+              hyperlink.target = target
+            } else if (!warned) {
+              warned = true
+              // The cell keeps a hyperlink with an empty target, which reads as
+              // a link that goes nowhere rather than as a missing relationship.
+              // See #474.
+              ctx.onWarning?.({
+                code: "unresolved-hyperlink",
+                message:
+                  `Cell ${hl.ref} links through ${hl.rId}, which the sheet's ` +
+                  "relationships do not define. Read with an empty target.",
+                sheet: ctx.sheetName,
+                row: firstRow,
+                col: firstCol,
+              })
+            }
+          }
+
+          if (hl.tooltip) hyperlink.tooltip = hl.tooltip
+          if (hl.display) hyperlink.display = hl.display
+
+          cell.hyperlink = hyperlink
         }
       }
-
-      if (hl.tooltip) hyperlink.tooltip = hl.tooltip
-      if (hl.display) hyperlink.display = hl.display
-
-      cell.hyperlink = hyperlink
     }
 
     const sheet: Sheet = {
@@ -1994,6 +2040,7 @@ function processCell(
   fallbackRow?: number,
   fallbackCol?: number,
   inFormattedRow?: boolean,
+  hasValue = true,
   formulaDataTable?: DataTableFormula,
 ): void {
   // When the `r` attribute is missing, fall back to implicit row/col position
@@ -2107,7 +2154,9 @@ function processCell(
       // happened to be a number — and `readXlsx` → `writeXlsx` dropped
       // the rest, emitting `<f>` with no `<v>`. The writer has always
       // been able to write them back. See #497.
-      value = decodeOoxmlEscapes(valueText)
+      // No `<v>` is no cached result, not a result of "": a formula that
+      // calculated to "" writes `<v/>`. See #649.
+      value = formula !== undefined && !hasValue ? null : decodeOoxmlEscapes(valueText)
       // `!== undefined`, not truthiness: a cell a shared formula covers
       // has `formula: ""`, and its cached result is no less a result. The
       // truthiness test read it as a plain string and dropped it.
@@ -2129,7 +2178,11 @@ function processCell(
     }
     case "b": {
       // Boolean
-      value = valueText === "1" || valueText.toLowerCase() === "true"
+      // A formula with no `<v>` has no cached result, not `false`. See #644.
+      value =
+        formula !== undefined && valueText === ""
+          ? null
+          : valueText === "1" || valueText.toLowerCase() === "true"
       // `!== undefined` for the shared-formula slave, as in the "str" arm.
       cellType = formula !== undefined ? "formula" : "boolean"
       if (formula !== undefined) formulaResult = value
@@ -2204,7 +2257,7 @@ function processCell(
     case "n":
     default: {
       // Number (explicit or implied)
-      if (valueText === "" && !formula && formulaType !== "dataTable") {
+      if (valueText === "" && formula === undefined) {
         // Empty cell
         value = null
         cellType = "empty"
@@ -2266,7 +2319,10 @@ function processCell(
     isCheckbox ||
     cellType === "error" ||
     cellType === "formula" ||
-    cellType === "richText"
+    cellType === "richText" ||
+    // Text that reads like an error token: the cell's type is all that
+    // tells the writer not to turn it into an error cell. See #640.
+    (cellType === "string" && typeof value === "string" && EXCEL_ERRORS.has(value))
 
   if (hasDetails) {
     const cell: Cell = {

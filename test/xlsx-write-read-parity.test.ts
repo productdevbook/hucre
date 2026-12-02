@@ -448,7 +448,7 @@ const OPTION_FIELDS: { [K in keyof Required<WriteOptions>]: Entry<WriteOptions[K
   },
 
   namedRanges: {
-    value: [{ name: "Budget", range: "name!$A$1:$B$3", comment: "the numbers" }],
+    value: [{ name: "Budget", range: "name!$A$1:$B$3", comment: "the numbers", hidden: true }],
     read: (_sheet, wb) => wb.namedRanges,
   },
 

@@ -140,13 +140,15 @@ interface RowSaxState {
   cellType: string
   cellStyleIndex: number
   cellValueText: string
+  /** Whether the current cell has a `<v>`: a `t="str"` formula without one has no cached result. See #649. */
+  cellHasValue: boolean
   inlineText: string
   inlineRichTextParts: string[]
   currentRunText: string
   /** Implicit column counter for cells without r attribute */
   implicitCol: number
-  /** Whether the current cell's `<f>` had any text — an empty shared-formula `<f/>` does not count. */
-  cellHasFormulaText: boolean
+  /** Whether the current cell has a formula: `<f>` text, or a shared-formula `<f/>` with an `si`. */
+  cellHasFormula: boolean
   /** Columns of the current row's cells that `readXlsx` would count; see `cellCarriesData` in `worksheet.ts`. */
   rowContentCols: number[]
 }
@@ -168,11 +170,12 @@ function createRowSaxState(): RowSaxState {
     cellType: "",
     cellStyleIndex: -1,
     cellValueText: "",
+    cellHasValue: false,
     inlineText: "",
     inlineRichTextParts: [],
     currentRunText: "",
     implicitCol: 0,
-    cellHasFormulaText: false,
+    cellHasFormula: false,
     rowContentCols: [],
   }
 }
@@ -219,16 +222,23 @@ function handleOpenTag(tag: string, attrs: Record<string, string>, s: RowSaxStat
         s.cellType = attrs["t"] ?? ""
         s.cellStyleIndex = attrs["s"] ? Number(attrs["s"]) : -1
         s.cellValueText = ""
+        s.cellHasValue = false
         s.inlineText = ""
         s.inlineRichTextParts = []
-        s.cellHasFormulaText = false
+        s.cellHasFormula = false
       }
       break
     case "v":
-      if (s.inCell) s.inValue = true
+      if (s.inCell) {
+        s.inValue = true
+        s.cellHasValue = true
+      }
       break
     case "f":
-      if (s.inCell) s.inFormula = true
+      if (s.inCell) {
+        s.inFormula = true
+        if (attrs["t"] === "shared" && Number(attrs["si"]) >= 0) s.cellHasFormula = true
+      }
       break
     case "is":
       if (s.inCell) s.inInlineStr = true
@@ -253,7 +263,7 @@ function handleText(text: string, s: RowSaxState): void {
   if (s.inValue) {
     s.cellValueText += text
   } else if (s.inFormula) {
-    if (text !== "") s.cellHasFormulaText = true
+    if (text !== "") s.cellHasFormula = true
   } else if (s.inInlineT) {
     s.inlineText += text
   } else if (s.inInlineRT) {
@@ -293,7 +303,7 @@ function handleCloseTag(
           s.cellValueText,
           s.inlineText,
           s.inlineRichTextParts.length,
-          s.cellHasFormulaText,
+          s.cellHasFormula,
           s.cellStyleIndex,
           styles,
         )
@@ -302,7 +312,12 @@ function handleCloseTag(
         // `false`, an empty `t="str"` `""`, and `<c t="s"/>` the first
         // shared string — `Number("")` is 0 — in a row that had other
         // data, where `readXlsx` had nothing at that position.
-        const value = carries
+        // A boolean formula with no `<v>` has no cached result, not `false`; a
+        // boolean cell with no formula, a checkbox, is `false`. See #644.
+        const uncached = s.cellType === "b" && s.cellValueText === "" && s.cellHasFormula
+        // A `t="str"` formula with no `<v>` has no cached result either. See #649.
+        const resolves = carries && !uncached && (s.cellType !== "str" || s.cellHasValue)
+        const value = resolves
           ? resolveStreamCellValue(
               s.cellType,
               s.cellStyleIndex,
@@ -357,6 +372,20 @@ function rowHasContent(s: RowSaxState, range: RangeFilter | undefined): boolean 
 
 // ── Streaming row parser via SAX (async — ReadableStream) ──────────
 
+/**
+ * Rows the parser may run ahead of the consumer before it stops pulling.
+ *
+ * The SAX handlers are synchronous, so the parser can only pause between
+ * chunks; `PARSE_SLICE_BYTES` keeps that gap small. Without a bound a
+ * consumer slower than the parser got the whole sheet queued as
+ * `StreamRow`s, which is the memory the streaming reader exists to avoid.
+ * See #668.
+ */
+const MAX_PENDING_ROWS = 1024
+
+/** Largest piece of an upstream chunk handed to the parser in one pull. */
+const PARSE_SLICE_BYTES = 64 * 1024
+
 async function* parseWorksheetRowsStreaming(
   stream: ReadableStream<Uint8Array>,
   sharedStrings: SharedString[],
@@ -370,6 +399,13 @@ async function* parseWorksheetRowsStreaming(
   let resolve: (() => void) | null = null
   let done = false
   let aborted = false
+  let resumeParser: (() => void) | null = null
+  const releaseParser = (): void => {
+    if (resumeParser) {
+      resumeParser()
+      resumeParser = null
+    }
+  }
 
   // Wrap the source reader so we can short-circuit chunk pulls (and cancel
   // the underlying ZIP/decompression stream) once a stop condition fires.
@@ -379,19 +415,34 @@ async function* parseWorksheetRowsStreaming(
   const cancelSource = (reason?: unknown): void => {
     sourceReader.cancel(reason).catch(() => {})
   }
+  let held: Uint8Array | null = null
   const cancellable = new ReadableStream<Uint8Array>({
     async pull(controller) {
+      while (!aborted && pendingRows.length >= MAX_PENDING_ROWS) {
+        await new Promise<void>((r) => {
+          resumeParser = r
+        })
+      }
       if (aborted) {
         controller.close()
         return
       }
       try {
-        const { done: rDone, value } = await sourceReader.read()
-        if (rDone) {
-          controller.close()
-          return
+        if (!held) {
+          const { done: rDone, value } = await sourceReader.read()
+          if (rDone) {
+            controller.close()
+            return
+          }
+          held = value
         }
-        controller.enqueue(value)
+        if (held.length > PARSE_SLICE_BYTES) {
+          controller.enqueue(held.subarray(0, PARSE_SLICE_BYTES))
+          held = held.subarray(PARSE_SLICE_BYTES)
+        } else {
+          controller.enqueue(held)
+          held = null
+        }
       } catch (err) {
         controller.error(err)
       }
@@ -486,7 +537,9 @@ async function* parseWorksheetRowsStreaming(
   try {
     while (!done || pendingRows.length > 0) {
       if (pendingRows.length > 0) {
-        yield pendingRows.shift()!
+        const next = pendingRows.shift()!
+        if (pendingRows.length < MAX_PENDING_ROWS / 2) releaseParser()
+        yield next
       } else if (!done) {
         await new Promise<void>((r) => {
           resolve = r
@@ -498,6 +551,7 @@ async function* parseWorksheetRowsStreaming(
     // before the stream finished. Cancellation is idempotent — if we've
     // already cancelled because of maxRows/range, this is a no-op.
     aborted = true
+    releaseParser()
     cancelSource()
   }
 
