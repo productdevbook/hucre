@@ -933,6 +933,18 @@ Synthesizing a `cellimages.xml` from a model on a fresh `writeXlsx`
 call (without an existing source file) is a follow-up — for now the
 read + roundtrip-preserve side is in place.
 
+Pictures placed in a cell through Excel's Insert > Picture > Place in
+Cell are read into the same `workbook.cellImages` array. The cell comes
+back empty, not as the `#VALUE!` Excel caches in it, and
+`cell.cellImage` holds the `id` of its entry (the path of the media part).
+They are not written: `writeXlsx` and `saveXlsx` drop them. See
+`docs/PARITY.md`.
+
+```ts
+const cell = wb.sheets[0].cells?.get("2,6") // G3
+const picture = wb.cellImages?.find((img) => img.id === cell?.cellImage)
+```
+
 ### Slicers & Timeline Filters
 
 Slicers (Excel 2010+) and timeline slicers (Excel 2013+) are read into
@@ -2306,7 +2318,7 @@ See the [issue tracker](https://github.com/productdevbook/hucre/issues) for the 
 - Streaming XML reader (`readXml` takes a whole string today)
 - Conditional formatting: `timePeriod` rules, and the `rank` / `percent` / `bottom` / `aboveAverage` / `equalAverage` / `stdDev` knobs on `top10` and `aboveAverage`
 - Auto-filter colour and icon criteria
-- Cell-embedded ("Place in Cell") pictures — not read; see `docs/PARITY.md`
+- Cell-embedded ("Place in Cell") pictures — read, but neither written nor kept by `saveXlsx`; see `docs/PARITY.md`
 - Pre-computed pivot value cells (the writer emits the structure; Excel computes on open)
 - Threaded comments (Excel 365+) — synthesize from a fresh write (read + roundtrip already supported). `WriteSheet` has no `threadedComments` field; it is not silently accepted
 - Slicers & timeline filters — synthesize from a fresh write (read + roundtrip already supported)

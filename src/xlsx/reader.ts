@@ -41,6 +41,13 @@ import { parseStyles } from "./styles"
 import { parseWorksheet, parseWorksheetStream } from "./worksheet"
 import type { WorksheetContext } from "./worksheet"
 import { parseDynamicArrayCellMetadata } from "./metadata"
+import {
+  parseRichValueMetadata,
+  parseRichValueRels,
+  parseRichValues,
+  parseRichValueStructures,
+  resolveLocalImageRels,
+} from "./rich-value-reader"
 import type { ParsedStyles } from "./styles"
 import type { SharedString } from "./shared-strings"
 import type { Relationship } from "./relationships"
@@ -381,13 +388,25 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
   // matter are the dynamic-array (XLDAPR) ones. Resolved once for the
   // whole package because the part is workbook-level.
   let dynamicArrayCm: Set<number> | undefined
+  let metadataXml: string | undefined
   const metadataRel = workbookRels.find((r) => matchesRelType(r.type, "sheetMetadata"))
   if (metadataRel) {
     const metadataPath = resolvePath(workbookDir, metadataRel.target)
     if (zip.has(metadataPath)) {
-      dynamicArrayCm = parseDynamicArrayCellMetadata(
-        decodeUtf8(await zip.extract(metadataPath), metadataPath),
-      )
+      metadataXml = decodeUtf8(await zip.extract(metadataPath), metadataPath)
+      dynamicArrayCm = parseDynamicArrayCellMetadata(metadataXml)
+    }
+  }
+
+  // 7j. Pictures placed in a cell ("Place in Cell"), reached through the
+  // same metadata part by the cell's `vm`. They join `cellImages`, and
+  // each cell is pointed at its entry. See #565.
+  let inCellPictures: Map<number, string> | undefined
+  if (metadataXml !== undefined) {
+    const pictures = await readInCellPictures(zip, workbookRels, workbookDir, metadataXml)
+    if (pictures) {
+      inCellPictures = pictures.byVm
+      cellImages = [...(cellImages ?? []), ...pictures.images]
     }
   }
 
@@ -461,6 +480,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
       sparse: options?.sparse,
       columnRanges: options?.columnRanges,
       dynamicArrayCm,
+      inCellPictures,
       sheetName: info.name,
       onWarning: options?.onWarning,
     }
@@ -785,6 +805,65 @@ function relsPathFor(partPath: string): string {
 }
 
 // ── Drawing / Image Extraction ────────────────────────────────────────
+
+/**
+ * Resolve the pictures placed in cells: `vm` → media part, through the
+ * rich value parts the workbook declares. A picture whose part is missing,
+ * or whose extension is not a known image type, is left out and its cell
+ * reads as it is stored.
+ */
+async function readInCellPictures(
+  zip: ZipReader,
+  workbookRels: Relationship[],
+  workbookDir: string,
+  metadataXml: string,
+): Promise<{ byVm: Map<number, string>; images: CellImage[] } | undefined> {
+  const richOfVm = parseRichValueMetadata(metadataXml)
+  if (richOfVm.size === 0) return undefined
+
+  const partPath = (type: string): string | undefined => {
+    const rel = workbookRels.find((r) => matchesRelType(r.type, type))
+    if (!rel) return undefined
+    const path = resolvePath(workbookDir, rel.target)
+    return zip.has(path) ? path : undefined
+  }
+  const valuesPath = partPath("rdRichValue")
+  const structuresPath = partPath("rdRichValueStructure")
+  const richRelPath = partPath("richValueRel")
+  if (!valuesPath || !structuresPath || !richRelPath) return undefined
+  const richRelRelsPath = relsPathFor(richRelPath)
+  if (!zip.has(richRelRelsPath)) return undefined
+
+  const text = async (path: string): Promise<string> => decodeUtf8(await zip.extract(path), path)
+  const relIndexOfVm = resolveLocalImageRels(
+    richOfVm,
+    parseRichValueStructures(await text(structuresPath)),
+    parseRichValues(await text(valuesPath)),
+  )
+  const relIds = parseRichValueRels(await text(richRelPath))
+
+  const mediaOfRel = new Map<string, string>()
+  const richRelDir = dirname(richRelPath)
+  for (const rel of parseRelationships(await text(richRelRelsPath))) {
+    if (!matchesRelType(rel.type, "image")) continue
+    mediaOfRel.set(rel.id, resolvePath(richRelDir, rel.target))
+  }
+
+  const byVm = new Map<number, string>()
+  const images = new Map<string, CellImage>()
+  for (const [vm, relIndex] of relIndexOfVm) {
+    const mediaPath = mediaOfRel.get(relIds[relIndex] ?? "")
+    if (mediaPath === undefined || !zip.has(mediaPath)) continue
+    if (!images.has(mediaPath)) {
+      const type = EXT_TO_IMAGE_TYPE[mediaPath.split(".").pop()?.toLowerCase() ?? ""]
+      if (!type) continue
+      images.set(mediaPath, { id: mediaPath, data: await zip.extract(mediaPath), type })
+    }
+    byVm.set(vm, mediaPath)
+  }
+  if (byVm.size === 0) return undefined
+  return { byVm, images: [...images.values()] }
+}
 
 /** Extension → SheetImage type mapping */
 const EXT_TO_IMAGE_TYPE: Record<string, SheetImage["type"]> = {
