@@ -761,6 +761,27 @@ components everywhere, which is what keeps the readers, the writers and
 `formatValue` consistent; it does not infer a calendar day from a
 timezone. Use `Date.UTC(...)` when you mean a day.
 
+**Built-in number formats come back under their id only through
+`saveXlsx`.** A cell styled with a built-in id reads back with the id's
+format code, and `saveXlsx` writes that code under the id the opened file
+used, so a locale-dependent format such as 14 (short date) keeps following
+the reader's locale instead of turning into a literal `m/d/yyyy`.
+`writeXlsx` never does this: a caller writing `numFmt: "m/d/yyyy"` gets a
+custom `<numFmt>` with that literal code, not the locale's id 14.
+
+Ids 5-8 are the exception even in `saveXlsx`: their codes spell a literal
+`$` while the ids mean the locale's currency, so they are written as custom
+formats, and a workbook that showed złoty or euro through id 5 shows dollars
+after a round trip. Ids 37-40 and 47 are custom too: this table follows
+ECMA-376 while Excel defines these ids differently (MS-OI29500 §18.8.30:
+ECMA `#,##0 ;(#,##0)` vs Excel `#,##0_);(#,##0)`, ECMA `mmss.0` vs Excel
+`mm:ss.0`), so mapping the code back to the id would change the rendering.
+
+A code the opened file also declares as a custom `<numFmt>` is written
+custom everywhere, even for the cells that used the built-in id: the
+save cannot tell which of the two each cell meant, so a file holding id 14
+and a custom `m/d/yyyy` loses the locale behaviour on those id-14 cells.
+
 ## ODS
 
 ODS reads and writes the same narrow model, so **ODS → ODS is lossless**.
