@@ -281,7 +281,7 @@ describe("toMarkdown", () => {
 
     it("aligned separators keep their width without padding", () => {
       const md = toMarkdown(grid, { alignment, padding: false })
-      expect(md.split("\n")).toEqual(["|a  |b  |c  |", "|---|:-:|--:|", "|1  | 2 |  3|"])
+      expect(md.split("\n")).toEqual(["|a  | b |  c|", "|---|:-:|--:|", "|1  | 2 |  3|"])
     })
   })
 })
