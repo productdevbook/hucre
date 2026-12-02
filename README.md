@@ -364,6 +364,12 @@ for await (const row of streamXlsxRows(res.body!)) {
   console.log(row.index, row.values)
 }
 
+// Ask for each cell's type too — the same `Cell.type` readXlsx reports, so an
+// error cell and the text "#N/A" can be told apart.
+for await (const row of streamXlsxRows(buffer, { cellTypes: true })) {
+  console.log(row.values[0], row.types![0], row.formulaResultTypes![0])
+}
+
 // Cap the number of rows yielded (preview / sampling). The underlying
 // ZIP/SAX stream is cancelled once the cap is reached, so very large
 // sheets stay cheap.
@@ -1425,6 +1431,17 @@ Cell text is escaped so it renders as itself: a cell reading
 `escapeInline: false` when the cells hold Markdown you want rendered — a
 column of `**bold**` labels, say. Pipes and newlines are escaped either
 way, because losing those loses the table.
+
+For compact output — fewer tokens when the table feeds an LLM — pass
+`padding: false` to drop the spaces around cells and `alignDelimiters: false`
+to stop padding cells and the separator row to the column width:
+
+```ts
+toMarkdown(sheet, { padding: false, alignDelimiters: false })
+// |name|supplier|
+// |-|-|
+// |Apples|Orchard, Ltd.|
+```
 
 ### Reading HTML tables
 

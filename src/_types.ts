@@ -2269,6 +2269,18 @@ export interface StreamRow {
   sheetIndex?: number
   /** Cell values for this row */
   values: CellValue[]
+  /**
+   * `Cell.type` of each entry in {@link values}, as `readXlsx` reports
+   * it for the same cell; `"empty"` where the row has no cell. Present
+   * only when `streamXlsxRows` is given `cellTypes: true`.
+   */
+  types?: CellType[]
+  /**
+   * `Cell.formulaResultType` of each entry in {@link values}: `"error"`
+   * where a formula's cached result is an error token rather than text.
+   * Present only when `types` is.
+   */
+  formulaResultTypes?: Array<"error" | undefined>
 }
 
 // ── Input/Output Types ─────────────────────────────────────────────
