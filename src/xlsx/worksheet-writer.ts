@@ -218,8 +218,9 @@ export function serializeColumns(
 /**
  * The default cell style of a column, for a cell with no style of its own and
  * no row format. An entry of `columns` decides its column; otherwise the
- * first range covering it does. Looked up by interval and cached, not
- * expanded per column. See #651.
+ * first range covering it does. `columns` is read on every call, so an edit to
+ * it shows; only the range result is cached, by interval and not expanded per
+ * column. See #651.
  */
 export function columnStyleLookup(
   columns: ColumnDef[] | undefined,
@@ -228,13 +229,12 @@ export function columnStyleLookup(
   if (!ranges || ranges.length === 0) return (col) => columnCellStyle(columns?.[col])
   const cache = new Map<number, CellStyle | undefined>()
   return (col) => {
-    if (cache.has(col)) return cache.get(col)
     const def = columns?.[col]
-    const style = def
-      ? columnCellStyle(def)
-      : ranges.find((r) => r.start <= col && col <= r.end)?.style
-    cache.set(col, style)
-    return style
+    if (def) return columnCellStyle(def)
+    if (!cache.has(col)) {
+      cache.set(col, ranges.find((r) => r.start <= col && col <= r.end)?.style)
+    }
+    return cache.get(col)
   }
 }
 
