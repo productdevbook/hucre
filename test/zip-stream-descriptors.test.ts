@@ -8,6 +8,7 @@
 import { describe, expect, it } from "vitest"
 import { ZipError } from "../src/errors"
 import { crc32 } from "../src/zip/deflate"
+import { DeflateBoundaryScanner } from "../src/zip/deflate-boundary"
 import { zipStream } from "../src/zip/stream-writer"
 import { DataDescriptorUnresolved, ZipStreamReader } from "../src/zip/stream-reader"
 
@@ -282,9 +283,44 @@ describe("a wrong boundary fails loudly", () => {
     await expect(read).rejects.toThrow(DataDescriptorUnresolved)
     await expect(read).rejects.toMatchObject({ cause: expect.any(ZipError) })
 
+    // Streamed, the DEFLATE boundary scanner follows the RFC 1951 block
+    // framing rather than looking for a descriptor, so the forged bytes
+    // inside the stored block are never mistaken for the end of the body.
     const streamed = new ZipStreamReader(toStream(bytes))
     const e = (await streamed.nextEntry())!
-    await expect(drain(streamed.entryStream(e))).rejects.toThrow(ZipError)
+    expect(await drain(streamed.entryStream(e))).toEqual(payload)
+    expect(await streamed.nextEntry()).toBeNull()
+  })
+
+  it("streams a bit-3 entry with no descriptor and still advances to the next entry", async () => {
+    const bytes = await written({ "a.xml": "<a>" + "alpha ".repeat(100) + "</a>", "b.xml": "<b/>" })
+    const noDesc = withoutDescriptors(bytes)
+    const zr = new ZipStreamReader(toStream(noDesc, 5))
+    const first = (await zr.nextEntry())!
+    expect(first.name).toBe("a.xml")
+    expect(dec.decode(await drain(zr.entryStream(first)))).toBe(
+      "<a>" + "alpha ".repeat(100) + "</a>",
+    )
+    const second = (await zr.nextEntry())!
+    expect(second.name).toBe("b.xml")
+    expect(dec.decode(await drain(zr.entryStream(second)))).toBe("<b/>")
+    expect(await zr.nextEntry()).toBeNull()
+  })
+
+  it("rejects truncated or malformed DEFLATE in a streamed bit-3 entry", async () => {
+    const payload = enc.encode("hello world ".repeat(50))
+    const full = await drain(
+      new Blob([payload]).stream().pipeThrough(new CompressionStream("deflate-raw")),
+    )
+    const truncated = descriptorEntry("s.xml", full.subarray(0, full.length - 4), {
+      crc: 0,
+      usize: payload.length,
+    })
+    // Cut off before the descriptor so the stream ends mid-DEFLATE.
+    const cut = truncated.subarray(0, truncated.indexOf(0x50, 10))
+    const zr = new ZipStreamReader(toStream(cut))
+    const e = (await zr.nextEntry())!
+    await expect(drain(zr.entryStream(e))).rejects.toThrow(ZipError)
   })
 
   it("reports a missing descriptor as DataDescriptorUnresolved, for the caller to fall back on", async () => {
@@ -293,6 +329,73 @@ describe("a wrong boundary fails loudly", () => {
     const zr = new ZipStreamReader(toStream(withoutDescriptors(bytes)))
     const e = (await zr.nextEntry())!
     await expect(zr.readEntryBytes(e)).rejects.toThrow(DataDescriptorUnresolved)
+  })
+})
+
+describe("DeflateBoundaryScanner finds the exact RFC 1951 end byte", () => {
+  async function deflateRaw(data: Uint8Array): Promise<Uint8Array> {
+    return drain(
+      new Blob([data as Uint8Array<ArrayBuffer>])
+        .stream()
+        .pipeThrough(new CompressionStream("deflate-raw")),
+    )
+  }
+
+  function scanInChunks(bytes: Uint8Array, chunkSize: number): number | null {
+    const scanner = new DeflateBoundaryScanner()
+    let total = 0
+    for (let at = 0; at < bytes.length; at += chunkSize) {
+      const slice = bytes.subarray(at, Math.min(at + chunkSize, bytes.length))
+      const end = scanner.feed(slice)
+      if (end !== null) return total + end
+      total += slice.length
+    }
+    return null
+  }
+
+  it("matches exact end across empty, fixed, dynamic, stored, and multi-block streams at 1-byte granularity", async () => {
+    const trailer = new Uint8Array([0x50, 0x4b, 0x01, 0x02, 0xff, 0xfe, 0x00, 0x01])
+    // Multi-block: non-final stored block followed by final fixed-Huffman block (empty EOB).
+    const p1 = enc.encode("stored block")
+    const multiBlock = new Uint8Array([
+      0x00, // BFINAL=0, BTYPE=00
+      p1.length & 0xff,
+      p1.length >>> 8,
+      ~p1.length & 0xff,
+      (~p1.length >>> 8) & 0xff,
+      ...p1,
+      0x03, // BFINAL=1, BTYPE=01, EOB=0000000
+      0x00,
+    ])
+    // Dynamic Huffman with >9-bit codes (skewed byte frequencies over 256 symbols).
+    const skewed: number[] = []
+    for (let sym = 0; sym < 256; sym++) {
+      const count = sym < 10 ? 400 : sym < 40 ? 40 : 1
+      for (let k = 0; k < count; k++) skewed.push(sym)
+    }
+    const cases: Uint8Array[] = [
+      await deflateRaw(new Uint8Array(0)),
+      await deflateRaw(enc.encode("short")),
+      await deflateRaw(enc.encode("alpha beta gamma ".repeat(500))),
+      await deflateRaw(new Uint8Array(skewed)),
+      storedDeflate(enc.encode("verbatim payload")),
+      multiBlock,
+    ]
+    for (const body of cases) {
+      const withTrailer = new Uint8Array([...body, ...trailer])
+      for (const chunkSize of [1, 2, 3, 7, 64, withTrailer.length]) {
+        expect(scanInChunks(withTrailer, chunkSize)).toBe(body.length)
+      }
+    }
+  })
+
+  it("rejects invalid DEFLATE framing", () => {
+    // BTYPE = 3 (reserved)
+    expect(() => new DeflateBoundaryScanner().feed(new Uint8Array([0x07]))).toThrow(ZipError)
+    // Stored block with mismatched NLEN
+    expect(() =>
+      new DeflateBoundaryScanner().feed(new Uint8Array([0x01, 0x05, 0x00, 0x00, 0x00])),
+    ).toThrow(ZipError)
   })
 })
 

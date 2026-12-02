@@ -21,6 +21,7 @@
 // random-access {@link ZipReader}.
 
 import { crc32, inflate } from "./deflate"
+import { DeflateBoundaryScanner } from "./deflate-boundary"
 import { concat, inflateRawStream } from "./inflate-stream"
 import { decompressionCap, inputTooLarge, positiveOr, storedOverCeiling } from "./bounds"
 import {
@@ -126,6 +127,13 @@ export class ZipStreamReader {
   private pendingBody = 0
   /** The current entry's extent is found by scanning for its descriptor. */
   private pendingDescriptor = false
+  /**
+   * Compressed byte count of a just-streamed descriptor entry whose trailing
+   * data descriptor (if one was written) has not yet been skipped. Consumed
+   * lazily on the next `nextEntry()` call so streaming one worksheet never
+   * has to read past its DEFLATE stream.
+   */
+  private trailingDescriptorBodyBytes: number | null = null
   private bodyConsumed = true
   /** Bytes held in {@link fallbackLog}. */
   private logged = 0
@@ -205,6 +213,10 @@ export class ZipStreamReader {
   async nextEntry(): Promise<ZipStreamEntry | null> {
     if (!this.bodyConsumed) {
       throw new ZipError("ZipStreamReader: previous entry body not consumed")
+    }
+    if (this.trailingDescriptorBodyBytes !== null) {
+      await this.consumeTrailingDescriptor(this.trailingDescriptorBodyBytes)
+      this.trailingDescriptorBodyBytes = null
     }
     const sigBytes = await this.readExact(4)
     if (!sigBytes) return null
@@ -366,7 +378,12 @@ export class ZipStreamReader {
   }
 
   private descriptorBodyStream(): ReadableStream<Uint8Array> {
-    const body = this.bodyUntilDescriptor()
+    // Use the RFC 1951 DEFLATE boundary rather than guessing from a trailing
+    // descriptor: a streamed worksheet has already released the fallback log
+    // and may already have yielded rows, so an omitted descriptor (sizes only
+    // in the central directory) or a forged descriptor inside the payload
+    // must not fail mid-stream.
+    const body = this.bodyByDeflateEnd()
     return new ReadableStream<Uint8Array>({
       async pull(controller) {
         try {
@@ -381,6 +398,64 @@ export class ZipStreamReader {
         await body.return(undefined)
       },
     })
+  }
+
+  /**
+   * Yield a bit-3 DEFLATE entry's compressed body up to its RFC 1951 end.
+   * Any trailing data descriptor is left in `leftover` and skipped only if
+   * the caller moves on to {@link nextEntry}.
+   */
+  private async *bodyByDeflateEnd(): AsyncGenerator<Uint8Array, void, undefined> {
+    const scanner = new DeflateBoundaryScanner()
+    let emitted = 0
+    for (;;) {
+      if (this.leftover.length === 0) {
+        if (!(await this.pullIntoLeftover())) {
+          this.bodyConsumed = true
+          throw new ZipError("ZipStreamReader: truncated DEFLATE entry body")
+        }
+      }
+      const buf = this.leftover
+      const endOffset = scanner.feed(buf)
+      if (endOffset !== null) {
+        this.leftover = buf.subarray(endOffset)
+        this.bodyConsumed = true
+        this.trailingDescriptorBodyBytes = emitted + endOffset
+        if (endOffset > 0) yield buf.subarray(0, endOffset)
+        return
+      }
+      this.leftover = EMPTY
+      emitted += buf.length
+      yield buf
+    }
+  }
+
+  /**
+   * Skip an optional data descriptor left at the start of `leftover` after
+   * {@link bodyByDeflateEnd} finished. Leaves `leftover` untouched if the
+   * next header or central directory immediately follows (no descriptor).
+   */
+  private async consumeTrailingDescriptor(bodyBytes: number): Promise<void> {
+    while (this.leftover.length < 28) {
+      if (!(await this.pullIntoLeftover())) break
+    }
+    const buf = this.leftover
+    const forms: Array<[number, boolean, boolean]> = [
+      [16, true, false],
+      [24, true, true],
+      [12, false, false],
+      [20, false, true],
+    ]
+    for (const [length, signed, zip64] of forms) {
+      if (length + 4 > buf.length) continue
+      if (!isEntryBoundary(buf, length)) continue
+      if (signed && readU32(buf, 0) !== SIG_DATA_DESCRIPTOR) continue
+      const at = signed ? 4 : 0
+      const compressedSize = zip64 ? readU64(buf, at + 4) : readU32(buf, at + 4)
+      if (compressedSize !== bodyBytes) continue
+      this.leftover = buf.subarray(length)
+      return
+    }
   }
 
   /**

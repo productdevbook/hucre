@@ -588,6 +588,33 @@ describe("a ReadableStream with data descriptors streams when metadata comes fir
     expect(finishedCancelled).toBe(true)
     expect(fullStream.locked).toBe(false)
   })
+
+  it("streams a bit-3 worksheet with no data descriptor and correct central directory sizes", async () => {
+    // Metadata parts are sized (bit 3 clear), so prepareStreaming reaches
+    // sheet1.xml. sheet1.xml has bit 3 set, no trailing data descriptor,
+    // and valid central-directory sizes — the exact layout that used to
+    // fall back on main, and with descriptor-guessing yielded rows then
+    // failed with no way to recover.
+    const small = workbookParts(500)
+    const writer = new ZipWriter()
+    for (const path of METADATA_FIRST) writer.add(path, enc.encode(small[path]!))
+    const base = await writer.build()
+    const sheet = directory(base).find((e) => e.fileName === "xl/worksheets/sheet1.xml")!
+
+    for (const zeroLocalSizes of [true, false]) {
+      const bytes = base.slice()
+      const view = new DataView(bytes.buffer)
+      view.setUint16(sheet.localHeaderOffset + 6, view.getUint16(sheet.localHeaderOffset + 6, true) | 0x08, true)
+      if (zeroLocalSizes) {
+        view.setUint32(sheet.localHeaderOffset + 14, 0, true)
+        view.setUint32(sheet.localHeaderOffset + 18, 0, true)
+        view.setUint32(sheet.localHeaderOffset + 22, 0, true)
+      }
+      const expected = await collect(streamXlsxRows(bytes))
+      expect(expected).toHaveLength(500)
+      expect(await collect(streamXlsxRows(pulledStream(bytes).stream))).toEqual(expected)
+    }
+  })
 })
 
 /**
