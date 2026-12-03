@@ -12,6 +12,8 @@
   <a href="https://npmjs.com/package/hucre"><img src="https://img.shields.io/npm/dm/hucre?style=flat&colorA=18181B&colorB=34d399" alt="npm downloads"></a>
   <a href="https://bundlephobia.com/result?p=hucre"><img src="https://img.shields.io/bundlephobia/minzip/hucre?style=flat&colorA=18181B&colorB=34d399" alt="bundle size"></a>
   <a href="https://github.com/productdevbook/hucre/blob/main/LICENSE"><img src="https://img.shields.io/github/license/productdevbook/hucre?style=flat&colorA=18181B&colorB=34d399" alt="license"></a>
+  <br><br>
+  <a href="https://namespace.so/github-actions/?utm_source=oss&utm_campaign=productdevbook_hucre"><img alt="CI powered by Namespace" src="https://namespace.so/oss/badge.svg" height="28" /></a>
 </p>
 
 > [!NOTE]
