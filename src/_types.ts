@@ -1851,15 +1851,24 @@ export interface ReadOptions {
   range?: string
   /**
    * Maximum number of bytes buffered from a `ReadableStream` input.
-   * Default: 1 GiB ({@link MAX_INPUT_BYTES}). A stream that exceeds it
+   * Default: 1 GiB ({@link MAX_INPUT_BYTES}). A read that would buffer more
    * fails with a `ParseError` instead of growing until the process runs
    * out of memory. Ignored for `Uint8Array` / `ArrayBuffer` input, which
    * the caller has already allocated.
    *
+   * It bounds what is buffered, not what is consumed. The buffered readers
+   * hold the whole stream, so for them the two are the same. In
+   * `streamXlsxRows`, a stream whose metadata parts come before the sheet
+   * can run past the limit and still yield rows: past it, the bytes kept
+   * for a fallback are dropped, and only a fallback that then needs them
+   * fails. A metadata part read whole, and a worksheet buffered for want of
+   * a native inflater, are held to the limit on their own.
+   *
    * For a {@link RandomAccessInput} it bounds the cumulative compressed
    * bytes read from the source — not the source's size and not live
    * retained bytes: the EOF tail read (up to 65,577 bytes to locate the
-   * central directory), the central directory, and the compressed metadata
+   * central directory), a ZIP64 end record outside that tail, the central
+   * directory, and the compressed metadata
    * parts read whole, or the whole file when it has to be read whole (an
    * encrypted workbook, a directory the random-access reader declines, or
    * a small source whose full size fits within `maxInputBytes`). It counts

@@ -356,7 +356,9 @@ for await (const row of streamXlsxRows(buffer)) {
   console.log(row.index, row.values)
 }
 
-// A file on disk, read in place — memory does not grow with the file.
+// A file on disk, read in place: the file is never loaded whole up front.
+// What stays in memory is the ZIP directory, the shared strings and the
+// styles, which grow with the workbook but not with the sheet's rows.
 // `randomAccessFromBlob` takes any Blob or File; on Node, fs.openAsBlob
 // (stable since Node 24) gives a file-backed one, so hucre itself needs
 // no Node API.
@@ -577,20 +579,20 @@ shape works — a Node `FileHandle`:
 import { open } from "node:fs/promises"
 
 const handle = await open("big.xlsx")
-const source = {
-  size: (await handle.stat()).size,
-  async read(offset: number, length: number) {
-    const buf = new Uint8Array(length)
-    let done = 0
-    while (done < length) {
-      const { bytesRead } = await handle.read(buf, done, length - done, offset + done)
-      if (bytesRead === 0) break // short: hucre rejects it rather than guess
-      done += bytesRead
-    }
-    return buf.subarray(0, done)
-  },
-}
 try {
+  const source = {
+    size: (await handle.stat()).size,
+    async read(offset: number, length: number) {
+      const buf = new Uint8Array(length)
+      let done = 0
+      while (done < length) {
+        const { bytesRead } = await handle.read(buf, done, length - done, offset + done)
+        if (bytesRead === 0) break // short: hucre rejects it rather than guess
+        done += bytesRead
+      }
+      return buf.subarray(0, done)
+    },
+  }
   for await (const row of streamXlsxRows(source)) console.log(row.values)
 } finally {
   await handle.close()
@@ -632,10 +634,10 @@ stream is buffered whole. Give those files to `streamXlsxRows` as a
 
 The bytes kept for that fallback stop at `maxInputBytes`. Past it the
 fallback log is dropped and the walk goes on, so a metadata-first stream
-can exceed `maxInputBytes` and still stream (though any single metadata
-part read whole is still bounded by `maxInputBytes`). The `maxInputBytes`
-error occurs only if the reader subsequently needs that dropped fallback
-log.
+can exceed `maxInputBytes` and still stream. Dropping the log fails the
+read only if a fallback is needed afterwards. Two other things are held to
+`maxInputBytes` on their own: a metadata part read whole, and, without
+`DecompressionStream("deflate-raw")`, the worksheet's compressed bytes.
 
 There is no spill to disk: the library has no file system to spill to.
 On a runtime without `DecompressionStream("deflate-raw")` the worksheet's
