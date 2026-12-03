@@ -1060,6 +1060,12 @@ export async function* streamXlsxRows(
   input: Uint8Array | ArrayBuffer | ReadableStream<Uint8Array> | RandomAccessInput,
   options?: StreamXlsxOptions,
 ): AsyncGenerator<StreamRow, void, undefined> {
+  // Checked before any input is touched. A forward stream hands its reader
+  // to the worksheet parser, and only that parser's cleanup releases it, so
+  // a bad range found after the handoff would leave the caller's stream
+  // locked.
+  const range = options?.range ? parseRangeFilter(options.range) : undefined
+
   // Normalize input to Uint8Array for ZIP central directory parsing.
   let data: Uint8Array
   if (input instanceof Uint8Array) {
@@ -1069,7 +1075,7 @@ export async function* streamXlsxRows(
   } else if (isRandomAccessInput(input)) {
     const plan = await planRandomAccess(input, options)
     if (plan.mode === "stream") {
-      yield* streamResolved(plan.zip.extractStream(plan.meta.wsPath), plan.meta, options)
+      yield* streamResolved(plan.zip.extractStream(plan.meta.wsPath), plan.meta, range, options)
       return
     }
     if (plan.mode === "empty") return
@@ -1081,7 +1087,7 @@ export async function* streamXlsxRows(
     // when the archive's structure rules out single-pass streaming.
     const prep = await prepareStreaming(input, options)
     if (prep.mode === "stream") {
-      yield* streamResolved(prep.wsStream, prep.meta, options, prep.close)
+      yield* streamResolved(prep.wsStream, prep.meta, range, options, prep.close)
       return
     }
     data = prep.data
@@ -1113,7 +1119,7 @@ export async function* streamXlsxRows(
   }
 
   const resolved = await resolveFromPackage(zip, options)
-  if (resolved) yield* streamResolved(zip.extractStream(resolved.wsPath), resolved, options)
+  if (resolved) yield* streamResolved(zip.extractStream(resolved.wsPath), resolved, range, options)
 }
 
 /**
@@ -1239,10 +1245,10 @@ async function resolveFromPackage(
 function streamResolved(
   wsStream: ReadableStream<Uint8Array>,
   meta: ResolvedMeta,
+  rangeFilter: RangeFilter | undefined,
   options?: StreamXlsxOptions,
   onClose?: () => Promise<void>,
 ): AsyncGenerator<StreamRow, void, undefined> {
-  const rangeFilter = options?.range ? parseRangeFilter(options.range) : undefined
   const maxRowsLimit =
     typeof options?.maxRows === "number" && options.maxRows > 0 ? options.maxRows : 0
   return parseWorksheetRowsStreaming(

@@ -598,6 +598,21 @@ describe("a ReadableStream with data descriptors streams when metadata comes fir
     expect(fullStream.locked).toBe(false)
   })
 
+  it("rejects a bad range without leaving the caller's stream locked", async () => {
+    // A metadata-first stream reaches the handoff, and the reader it hands
+    // over is released only by the parser's cleanup. A range found bad
+    // after the handoff threw before that parser existed.
+    const small = workbookParts(50)
+    const writer = new ZipWriter()
+    for (const path of METADATA_FIRST) writer.add(path, enc.encode(small[path]!))
+    const bytes = await writer.build()
+    const { stream } = pulledStream(bytes)
+    await expect(collect(streamXlsxRows(stream, { range: "A1:B2:C3" }))).rejects.toThrow(
+      /Invalid range reference/,
+    )
+    expect(stream.locked).toBe(false)
+  })
+
   it("streams a bit-3 worksheet with no data descriptor and correct central directory sizes", async () => {
     // Metadata parts are sized (bit 3 clear), so prepareStreaming reaches
     // sheet1.xml. sheet1.xml has bit 3 set, no trailing data descriptor,
