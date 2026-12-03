@@ -1769,7 +1769,8 @@ export type SheetFilter = (info: SheetFilterInfo, index: number) => boolean
  * | `maxRows`    | yes  | no  | no   | no  |
  * | `range`      | yes  | no  | no   | no  |
  *
- * `maxInputBytes` applies wherever the input is a `ReadableStream`.
+ * `maxInputBytes` applies wherever the input is a `ReadableStream`, and to
+ * what `streamXlsxRows` holds from a `RandomAccessInput`.
  *
  * `headerRow` and `schema` used to live here and were honoured by no
  * reader at all; they were removed before v1 rather than frozen. Header
@@ -1850,10 +1851,33 @@ export interface ReadOptions {
   range?: string
   /**
    * Maximum number of bytes buffered from a `ReadableStream` input.
-   * Default: 1 GiB ({@link MAX_INPUT_BYTES}). A stream that exceeds it
+   * Default: 1 GiB ({@link MAX_INPUT_BYTES}). A read that would buffer more
    * fails with a `ParseError` instead of growing until the process runs
    * out of memory. Ignored for `Uint8Array` / `ArrayBuffer` input, which
    * the caller has already allocated.
+   *
+   * It bounds what is buffered, not what is consumed. The buffered readers
+   * hold the whole stream, so for them the two are the same. In
+   * `streamXlsxRows`, a stream whose metadata parts come before the sheet
+   * can run past the limit and still yield rows: past it, the bytes kept
+   * for a fallback are dropped, and only a fallback that then needs them
+   * fails. A metadata part read whole, and a worksheet buffered for want of
+   * a native inflater, are held to the limit on their own.
+   *
+   * For a {@link RandomAccessInput} it bounds the cumulative compressed
+   * bytes read from the source — not the source's size and not live
+   * retained bytes: the EOF tail read (up to 65,577 bytes to locate the
+   * central directory), a ZIP64 end record outside that tail, the central
+   * directory, and the compressed metadata
+   * parts read whole, or the whole file when it has to be read whole (an
+   * encrypted workbook, a directory the random-access reader declines, or
+   * a small source whose full size fits within `maxInputBytes`). It counts
+   * compressed bytes, so it is not a memory limit: what the metadata parts
+   * decompress and parse to is not counted. The streamed worksheet is not
+   * counted when `DecompressionStream("deflate-raw")` is available; without
+   * it, the worksheet's compressed bytes are buffered and inflated whole
+   * and count toward `maxInputBytes` (on both `RandomAccessInput` and
+   * `ReadableStream`).
    */
   maxInputBytes?: number
   /**
@@ -1913,6 +1937,9 @@ export interface ReadOptions {
    * size and expands past it fails with a `ZipError` rather than being
    * allowed to allocate. Raising it is the one on this list where a
    * caller should be sure the input is trusted.
+   *
+   * A stored (uncompressed) entry is held to it at its own size. Zero, a
+   * negative number or `NaN` means the default, as for `maxInputBytes`.
    *
    * Honoured wherever the container is a ZIP: `readXlsx`, `readOds`.
    */
@@ -2353,6 +2380,43 @@ export interface StreamRow {
 // ── Input/Output Types ─────────────────────────────────────────────
 
 export type ReadInput = Uint8Array | ArrayBuffer | ReadableStream<Uint8Array>
+
+/**
+ * A byte source that can be read at any offset — a file handle, a
+ * `Blob`, an HTTP resource that honours `Range`.
+ *
+ * `streamXlsxRows` accepts one and reads the archive the way a ZIP is
+ * meant to be read: the directory from the end, then only the parts it
+ * needs, the worksheet a bounded window at a time when incremental raw
+ * DEFLATE (`DecompressionStream("deflate-raw")`) is available. A
+ * `ReadableStream` has to be walked front to back and can stream only
+ * when every part the sheet depends on comes before it, which Excel's
+ * own files do not do. With this the order of the parts, data descriptors
+ * and ZIP64 stop mattering; memory still reflects the directory and
+ * parsed metadata (such as shared strings), and without native raw
+ * DEFLATE the compressed worksheet is buffered under `maxInputBytes`.
+ *
+ * Kept apart from {@link ReadInput} on purpose: the buffered readers
+ * have no use for random access and would only read it whole, so they do
+ * not accept it. Use {@link randomAccessFromBlob} for a `Blob` or `File`
+ * (including Node's `fs.openAsBlob`).
+ *
+ * The contract:
+ * - `size` is the total length in bytes. hucre never asks past it.
+ * - `read(offset, length)` resolves with exactly `length` bytes starting
+ *   at `offset`. Anything else — a short read, or a server that ignored
+ *   `Range` and sent the whole file — fails with a `ParseError` rather
+ *   than being guessed at.
+ * - The bytes are hucre's to read until the next call: a source may
+ *   reuse one buffer for every read, and hucre copies what it keeps.
+ * - hucre never closes the source; that stays with whoever opened it.
+ */
+export interface RandomAccessInput {
+  /** Total length of the source in bytes. */
+  readonly size: number
+  /** Resolve with exactly `length` bytes starting at `offset`. */
+  read(offset: number, length: number): Promise<Uint8Array>
+}
 export type WriteOutput = Uint8Array
 
 // ── Incremental writers ────────────────────────────────────────────
