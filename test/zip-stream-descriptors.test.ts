@@ -327,6 +327,84 @@ describe("a wrong boundary fails loudly", () => {
     expect(await skipped.nextEntry()).toBeNull()
   })
 
+  it("reads a ZIP64 descriptor as 64-bit when the local header has a ZIP64 extra", async () => {
+    // The 32-bit signed form ends 8 bytes into the 64-bit one. If the
+    // uncompressed size's low word spells PK\x03\x04, that form "matches"
+    // too, and taking it put the walk inside the descriptor.
+    const payload = enc.encode("zip64 ".repeat(20))
+    const body = storedDeflate(payload)
+    const name = enc.encode("a.xml")
+    const extra = [0x01, 0x00, 16, 0x00, ...Array.from({ length: 16 }, () => 0)]
+    const header = [
+      ...u32(0x04034b50),
+      45,
+      0,
+      0x08,
+      0, // flags: bit 3
+      8,
+      0, // DEFLATE
+      0,
+      0,
+      0,
+      0,
+      ...u32(0),
+      ...u32(0xffffffff),
+      ...u32(0xffffffff),
+      name.length,
+      0,
+      extra.length,
+      0,
+    ]
+    const descriptor = [
+      ...u32(0x08074b50),
+      ...u32(crc32(payload)),
+      ...u32(body.length),
+      ...u32(0),
+      ...u32(0x04034b50), // uncompressed size, low word: a header signature
+      ...u32(0),
+    ]
+    const first = [...header, ...name, ...extra, ...body, ...descriptor]
+    const second = descriptorEntry("b.xml", storedDeflate(enc.encode("<b/>")), {
+      crc: crc32(enc.encode("<b/>")),
+      usize: 4,
+    })
+    const bytes = new Uint8Array([...first, ...second])
+
+    const zr = new ZipStreamReader(toStream(bytes))
+    const a = (await zr.nextEntry())!
+    expect(dec.decode(await drain(zr.entryStream(a)))).toBe("zip64 ".repeat(20))
+    const b = (await zr.nextEntry())!
+    expect(b.name).toBe("b.xml")
+    expect(dec.decode(await drain(zr.entryStream(b)))).toBe("<b/>")
+  })
+
+  it("needs all four signature bytes to take a boundary after a streamed entry", async () => {
+    // An unsigned ZIP64 descriptor with no ZIP64 extra in the header, so
+    // both widths are tried. The 12-byte form ends where the uncompressed
+    // size's low word is ??\x4b\x03\x04: one byte short of a signature.
+    const payload = enc.encode("unsigned ".repeat(20))
+    const body = storedDeflate(payload)
+    const full = descriptorEntry("a.xml", body, { crc: crc32(payload), usize: payload.length })
+    const headerAndBody = full.subarray(0, 30 + "a.xml".length + body.length)
+    const descriptor = [
+      ...u32(crc32(payload)),
+      ...u32(body.length),
+      ...u32(0),
+      ...u32(0x04034b00),
+      ...u32(0),
+    ]
+    const second = descriptorEntry("b.xml", storedDeflate(enc.encode("<b/>")), {
+      crc: crc32(enc.encode("<b/>")),
+      usize: 4,
+    })
+    const bytes = new Uint8Array([...headerAndBody, ...descriptor, ...second])
+
+    const zr = new ZipStreamReader(toStream(bytes))
+    const a = (await zr.nextEntry())!
+    expect(dec.decode(await drain(zr.entryStream(a)))).toBe("unsigned ".repeat(20))
+    expect((await zr.nextEntry())?.name).toBe("b.xml")
+  })
+
   it("reports a skipped bit-3 entry that is not valid DEFLATE as DataDescriptorUnresolved", async () => {
     // BTYPE=11 is reserved. The buffered reader never inflates a part it
     // does not need, so the walk failing here must leave it the fallback.

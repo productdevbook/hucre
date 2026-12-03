@@ -137,6 +137,12 @@ export class ZipStreamReader {
    * has to read past its DEFLATE stream.
    */
   private trailingDescriptorBodyBytes: number | null = null
+  private trailingDescriptorZip64 = false
+  /**
+   * The current entry's local header has a ZIP64 extra field, so its data
+   * descriptor, if any, has 64-bit sizes (APPNOTE 4.3.9.2).
+   */
+  private pendingZip64Descriptor = false
   private bodyConsumed = true
   /** Bytes held in {@link fallbackLog}. */
   private logged = 0
@@ -218,7 +224,10 @@ export class ZipStreamReader {
       throw new ZipError("ZipStreamReader: previous entry body not consumed")
     }
     if (this.trailingDescriptorBodyBytes !== null) {
-      await this.consumeTrailingDescriptor(this.trailingDescriptorBodyBytes)
+      await this.consumeTrailingDescriptor(
+        this.trailingDescriptorBodyBytes,
+        this.trailingDescriptorZip64,
+      )
       this.trailingDescriptorBodyBytes = null
     }
     const sigBytes = await this.readExact(4)
@@ -283,6 +292,7 @@ export class ZipStreamReader {
     }
     this.pendingBody = sized ? compressedSize : 0
     this.pendingDescriptor = dataDescriptor && streamable
+    this.pendingZip64Descriptor = hasExtraTag(extra, 0x0001)
     this.bodyConsumed = false
 
     return {
@@ -464,6 +474,7 @@ export class ZipStreamReader {
         this.leftover = buf.subarray(endOffset)
         this.bodyConsumed = true
         this.trailingDescriptorBodyBytes = emitted + endOffset
+        this.trailingDescriptorZip64 = this.pendingZip64Descriptor
         if (endOffset > 0) yield buf.subarray(0, endOffset)
         return
       }
@@ -482,7 +493,7 @@ export class ZipStreamReader {
    * {@link bodyByDeflateEnd} finished. Leaves `leftover` untouched if the
    * next header or central directory immediately follows (no descriptor).
    */
-  private async consumeTrailingDescriptor(bodyBytes: number): Promise<void> {
+  private async consumeTrailingDescriptor(bodyBytes: number, zip64Only: boolean): Promise<void> {
     while (this.leftover.length < 28) {
       if (!(await this.pullIntoLeftover())) break
     }
@@ -494,6 +505,13 @@ export class ZipStreamReader {
       [20, false, true],
     ]
     for (const [length, signed, zip64] of forms) {
+      // With a ZIP64 extra in the local header the descriptor is the 64-bit
+      // form. Trying the 32-bit one first could match inside it: its
+      // compressed size is the same low word, and the uncompressed size's
+      // low word can spell a header signature, leaving the walk 8 bytes
+      // short of the next header. Without the extra both widths are tried,
+      // because some writers use the 64-bit form regardless.
+      if (zip64Only && !zip64) continue
       if (length + 4 > buf.length) continue
       if (!isEntryBoundary(buf, length)) continue
       if (signed && readU32(buf, 0) !== SIG_DATA_DESCRIPTOR) continue
@@ -649,6 +667,14 @@ export class ZipStreamReader {
         chunks.push(value)
       }
     }
+    // The source is read to its end, and an ended stream is still locked
+    // until the reader lets go. The caller has what it needs; release it
+    // here, so every fallback hands the stream back, not just a failed one.
+    try {
+      this.reader.releaseLock()
+    } catch {
+      // already released
+    }
     return concat(chunks)
   }
 
@@ -676,6 +702,7 @@ export class ZipStreamReader {
 /** `PK\x03\x04` (next entry) or `PK\x01\x02` (central directory) at `j`. */
 function isEntryBoundary(b: Uint8Array, j: number): boolean {
   return (
+    b[j] === 0x50 &&
     b[j + 1] === 0x4b &&
     ((b[j + 2] === 0x03 && b[j + 3] === 0x04) || (b[j + 2] === 0x01 && b[j + 3] === 0x02))
   )
@@ -731,4 +758,13 @@ function readU64(b: Uint8Array, off: number): number {
   const hi = readU32(b, off + 4)
   if (hi >= 0x200000) return -1
   return hi * 0x100000000 + readU32(b, off)
+}
+
+/** Whether a ZIP extra field holds a record with this header ID. */
+function hasExtraTag(extra: Uint8Array, tag: number): boolean {
+  for (let at = 0; at + 4 <= extra.length;) {
+    if (readU16(extra, at) === tag) return true
+    at += 4 + readU16(extra, at + 2)
+  }
+  return false
 }
