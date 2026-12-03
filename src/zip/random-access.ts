@@ -137,6 +137,7 @@ export class RandomAccessZip {
     const eocd = readEocd(tail, tailStart)
 
     let bounds: DirectoryBounds = eocd
+    let zip64RecordBytes = 0
     if (eocd.needsZip64) {
       const locatorStart = eocd.eocdOffset - ZIP64_LOCATOR_BYTES - tailStart
       if (locatorStart < 0) {
@@ -148,7 +149,17 @@ export class RandomAccessZip {
       if (recordOffset + ZIP64_EOCD_BYTES > size) {
         throw new ZipError("ZIP64 End of Central Directory record extends beyond file")
       }
-      bounds = readZip64Eocd(await readRange(source, recordOffset, ZIP64_EOCD_BYTES))
+      // The record usually sits just before the locator, inside the tail
+      // already read. Only a record outside it costs a read, and that read
+      // is charged like any other.
+      const inTail = recordOffset - tailStart
+      if (inTail >= 0 && inTail + ZIP64_EOCD_BYTES <= tailLength) {
+        bounds = readZip64Eocd(tail.subarray(inTail, inTail + ZIP64_EOCD_BYTES))
+      } else {
+        zip64RecordBytes = ZIP64_EOCD_BYTES
+        checkBudget(tailLength + zip64RecordBytes, maxBufferedBytes)
+        bounds = readZip64Eocd(await readRange(source, recordOffset, ZIP64_EOCD_BYTES))
+      }
     }
 
     const { centralDirOffset, centralDirSize, entryCount } = bounds
@@ -169,7 +180,7 @@ export class RandomAccessZip {
         `Central Directory claims ${entryCount} entries but is only ${centralDirSize} bytes`,
       )
     }
-    const buffered = tailLength + centralDirSize
+    const buffered = tailLength + zip64RecordBytes + centralDirSize
     checkBudget(buffered, maxBufferedBytes)
 
     const dir = await readRange(source, centralDirOffset, centralDirSize)
@@ -375,7 +386,11 @@ export async function readRange(
   offset: number,
   length: number,
 ): Promise<Uint8Array> {
-  if (length <= RANDOM_ACCESS_WINDOW_BYTES) return (await readExact(source, offset, length)).slice()
+  // `new Uint8Array(view)` copies. `.slice()` would not on a Node
+  // `Buffer`, whose `slice` returns a view of the same memory.
+  if (length <= RANDOM_ACCESS_WINDOW_BYTES) {
+    return new Uint8Array(await readExact(source, offset, length))
+  }
   const out = new Uint8Array(length)
   for (let at = 0; at < length; at += RANDOM_ACCESS_WINDOW_BYTES) {
     const take = Math.min(RANDOM_ACCESS_WINDOW_BYTES, length - at)

@@ -765,6 +765,65 @@ describe("RandomAccessZip — the read contract", () => {
     expect(dec.decode(a)).toBe("hello")
   })
 
+  it("keeps what it returns when the reused buffer's slice is a view, as Node's Buffer's is", async () => {
+    // `Buffer` is a `Uint8Array` whose `slice` returns a view, not a copy,
+    // so copying with `.slice()` copied nothing. This file is held to Web
+    // APIs (tsconfig "types": []), so the subclass stands in for Buffer.
+    class ViewSlice extends Uint8Array {
+      override slice(start?: number, end?: number): Uint8Array<ArrayBuffer> {
+        return this.subarray(start, end)
+      }
+    }
+    const z = new ZipWriter()
+    for (const [p, d] of Object.entries(sampleParts())) z.add(p, d, { compress: false })
+    const bytes = await z.build()
+    const scratch = new ViewSlice(RANDOM_ACCESS_WINDOW_BYTES)
+    const source: RandomAccessInput = {
+      size: bytes.length,
+      async read(offset, length) {
+        scratch.set(bytes.subarray(offset, offset + length))
+        return scratch.subarray(0, length)
+      },
+    }
+    const zip = await RandomAccessZip.open(source)
+    const a = await zip.extract("a.txt")
+    await zip.extract("dir/b.xml")
+    expect(dec.decode(a)).toBe("hello")
+  })
+
+  it("takes the ZIP64 end record from the tail it already read, when it is there", async () => {
+    const bytes = await viaStreamWriter(sampleParts(), true)
+    const source = counting(bytes)
+    const zip = await RandomAccessZip.open(source)
+    // The tail, then the directory: no separate read of the 56-byte record.
+    expect(source.reads).toHaveLength(2)
+    expect(source.reads.some(([, n]) => n === 56)).toBe(false)
+    expect(zip.has("a.txt")).toBe(true)
+  })
+
+  it("charges a ZIP64 end record read outside the tail to maxBufferedBytes", async () => {
+    // The record sits far before the tail; only the locator is near the end.
+    const HUGE = 2 ** 40
+    const tail = zip64Tail(HUGE, { count: 0, cdSize: 0, cdOffset: 0 })
+    const record = tail.slice(0, 56)
+    new DataView(tail.buffer).setBigUint64(56 + 8, 1000n, true)
+    const tailRead = 65_557 + 20
+    const planted: Array<[number, Uint8Array]> = [
+      [1000, record],
+      [HUGE - tail.length, tail],
+    ]
+    // With room for the record it opens, reading it separately...
+    const roomy = sparse(HUGE, planted)
+    await RandomAccessZip.open(roomy, { maxBufferedBytes: tailRead + 56 })
+    expect(roomy.reads).toContainEqual([1000, 56])
+    // ...and without it, it is refused before that read.
+    const tight = sparse(HUGE, planted)
+    await expect(RandomAccessZip.open(tight, { maxBufferedBytes: tailRead })).rejects.toThrow(
+      /Raise `maxInputBytes`/,
+    )
+    expect(tight.reads).toHaveLength(1)
+  })
+
   it("refuses a tail larger than maxBufferedBytes before reading it", async () => {
     const src = sparse(100_000, [])
     await expect(RandomAccessZip.open(src, { maxBufferedBytes: 1000 })).rejects.toThrow(
