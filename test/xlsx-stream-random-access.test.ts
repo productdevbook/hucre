@@ -601,6 +601,18 @@ describe("a ReadableStream with data descriptors streams when metadata comes fir
     expect(fullStream.locked).toBe(false)
   })
 
+  it("hands the stream back after a successful fallback", async () => {
+    // Reading a stream to its end does not release its lock. Every
+    // fallback drains the input, so each must let go of it too.
+    const small = workbookParts(50)
+    const writer = new ZipWriter()
+    for (const path of SHEETS_FIRST) writer.add(path, enc.encode(small[path]!))
+    const bytes = await writer.build()
+    const { stream } = pulledStream(bytes)
+    expect(await collect(streamXlsxRows(stream))).toEqual(await collect(streamXlsxRows(bytes)))
+    expect(stream.locked).toBe(false)
+  })
+
   it("rejects a bad range without leaving the caller's stream locked", async () => {
     // A metadata-first stream reaches the handoff, and the reader it hands
     // over is released only by the parser's cleanup. A range found bad
@@ -707,6 +719,34 @@ describe('a runtime without DecompressionStream("deflate-raw")', () => {
       const fresh = await import("../src/xlsx/stream-reader")
       expect(await collect(fresh.streamXlsxRows(counting(bytes)))).toEqual(expected)
       expect(await collect(fresh.streamXlsxRows(pulledStream(bytes).stream))).toEqual(expected)
+    } finally {
+      vi.unstubAllGlobals()
+      vi.resetModules()
+    }
+  })
+
+  it("reads whole a random-access file that fits maxInputBytes but whose buffered sheet would not", async () => {
+    // With the cap at the file's size, the directory and metadata fit, but
+    // the 64 KiB tail read overlaps the sheet, so tail + sheet passes the
+    // cap. A Uint8Array of the same file reads under the same cap; so must
+    // this.
+    const parts = workbookParts(20_000)
+    parts["xl/worksheets/sheet2.xml"] = sheetXml(1, 2) // keep the decoy small
+    const bytes = await zipParts(parts, SHEETS_FIRST)
+    const sheet = directory(bytes).find((e) => e.fileName === "xl/worksheets/sheet1.xml")!
+    expect(65_577 + sheet.compressedSize).toBeGreaterThan(bytes.length)
+    const expected = await collect(streamXlsxRows(bytes))
+    class NoRaw {
+      constructor(format: string) {
+        throw new TypeError(`unsupported format ${format}`)
+      }
+    }
+    vi.stubGlobal("DecompressionStream", NoRaw)
+    try {
+      vi.resetModules()
+      const fresh = await import("../src/xlsx/stream-reader")
+      const opts = { maxInputBytes: bytes.length }
+      expect(await collect(fresh.streamXlsxRows(counting(bytes), opts))).toEqual(expected)
     } finally {
       vi.unstubAllGlobals()
       vi.resetModules()

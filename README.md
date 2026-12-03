@@ -566,7 +566,7 @@ depends on which:
 | `RandomAccessInput` (file, `Blob`, HTTP) | the ZIP directory, the parsed metadata parts (shared strings, styles), and one 1 MiB window of the sheet (when native DEFLATE is present) |
 | `ReadableStream`, metadata before sheet  | the bytes before the sheet up to `maxInputBytes` (kept in case it has to fall back), the parsed metadata parts, then one chunk at a time  |
 | `ReadableStream`, any other layout       | **the whole file**, under `maxInputBytes`, and then as for a `Uint8Array`                                                                 |
-| `Uint8Array` / `ArrayBuffer`             | the file you passed in; the sheet is still decompressed and parsed as a stream, not held                                                  |
+| `Uint8Array` / `ArrayBuffer`             | the file you passed in; the sheet is decompressed and parsed as a stream (without native DEFLATE, inflated whole first)                   |
 
 A `RandomAccessInput` is `{ size, read(offset, length) }`: `read` must
 resolve with exactly `length` bytes, it may reuse one buffer for every

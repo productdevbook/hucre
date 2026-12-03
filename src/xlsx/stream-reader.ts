@@ -998,6 +998,10 @@ async function planRandomAccess(
   }
   if (!meta) return { mode: "empty" }
   if (!zip.canExtract(meta.wsPath)) return { mode: "whole" }
+  // Without the native inflater the sheet's compressed body is buffered and
+  // charged too. When that would pass the cap but the file itself does not,
+  // reading it whole is what a Uint8Array of the same file would get.
+  if (!zip.streamFitsBudget(meta.wsPath) && size <= cap) return { mode: "whole" }
   return { mode: "stream", zip, meta }
 }
 

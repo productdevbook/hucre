@@ -15,7 +15,10 @@
 // through the inflater a bounded window at a time. Part order, data
 // descriptors and ZIP64 then make no difference, and what is held is the
 // directory, the metadata parts and one window — not a function of the
-// file's size.
+// file's size. That last part needs the native raw-DEFLATE inflater.
+// Without it the worksheet's compressed body is buffered whole and
+// inflated in one go, so memory grows with the worksheet; that body is
+// charged to `maxBufferedBytes` like a part read whole.
 //
 // Every size here comes from the archive, which is untrusted, and the
 // source's `size` comes from the caller, which bounds nothing on a sparse
@@ -210,6 +213,19 @@ export class RandomAccessZip {
    * is clear. The caller reads the file whole for these, so the outcome,
    * error message included, is the buffered reader's.
    */
+  /**
+   * Whether {@link extractStream} on `path` stays within `maxBufferedBytes`.
+   * Only a DEFLATE entry on a runtime without the native inflater can fail
+   * it: that body is buffered whole and charged. Asked before streaming, so
+   * a caller can still choose to read the file whole instead of getting an
+   * errored stream.
+   */
+  streamFitsBudget(path: string): boolean {
+    const e = this.entryMap.get(path)
+    if (!e || e.compressionMethod === 0 || canInflateRaw()) return true
+    return this.buffered + e.compressedSize <= this.maxBufferedBytes
+  }
+
   canExtract(path: string): boolean {
     const e = this.entryMap.get(path)
     if (!e) return false
