@@ -56,8 +56,11 @@ function counting(bytes: Uint8Array): CountingSource {
   }
 }
 
-/** A ReadableStream over `bytes` that serves 64 KiB on demand and counts what it served. */
-function pulledStream(bytes: Uint8Array): { stream: ReadableStream<Uint8Array>; pulled(): number } {
+/** A ReadableStream over `bytes` that serves `chunk` bytes on demand and counts what it served. */
+function pulledStream(
+  bytes: Uint8Array,
+  chunk = 65536,
+): { stream: ReadableStream<Uint8Array>; pulled(): number } {
   let offset = 0
   const stream = new ReadableStream<Uint8Array>(
     {
@@ -66,7 +69,7 @@ function pulledStream(bytes: Uint8Array): { stream: ReadableStream<Uint8Array>; 
           controller.close()
           return
         }
-        const end = Math.min(offset + 65536, bytes.length)
+        const end = Math.min(offset + chunk, bytes.length)
         controller.enqueue(bytes.slice(offset, end))
         offset = end
       },
@@ -640,7 +643,16 @@ describe("a ReadableStream with data descriptors streams when metadata comes fir
       }
       const expected = await collect(streamXlsxRows(bytes))
       expect(expected).toHaveLength(500)
-      expect(await collect(streamXlsxRows(pulledStream(bytes).stream))).toEqual(expected)
+      // Equal rows alone would pass on main, which buffered this file whole.
+      // Small chunks make "streamed" observable: the first row arrives
+      // before the central directory, which ends the file, is pulled.
+      const { stream, pulled } = pulledStream(bytes, 1024)
+      const gen = streamXlsxRows(stream)
+      const first = await gen.next()
+      expect(first.value).toEqual(expected[0])
+      expect(pulled()).toBeLessThan(readEocd(bytes, 0).centralDirOffset)
+      const rest = await collect(gen)
+      expect([first.value, ...rest]).toEqual(expected)
     }
   })
 })
@@ -934,7 +946,10 @@ describe("random access keeps the readers' limits", () => {
     })
     const src = counting(noSize)
     expect(await collect(streamXlsxRows(src))).toEqual(expected)
-    expect(src.reads.some(([o, n]) => o === 0 && n === noSize.length)).toBe(true)
+    // A file this small fits the EOCD tail window, so the tail read is
+    // already [0, size]. The whole-file read is a second one.
+    expect(noSize.length).toBeLessThan(65_557)
+    expect(src.reads.filter(([o, n]) => o === 0 && n === noSize.length)).toHaveLength(2)
 
     // An unsupported method: the buffered reader's error, word for word.
     const method = patchDirectoryEntry(bytes, "xl/styles.xml", (v, at) =>
