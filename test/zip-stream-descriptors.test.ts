@@ -317,6 +317,23 @@ describe("a wrong boundary fails loudly", () => {
     const e = (await streamed.nextEntry())!
     expect(await drain(streamed.entryStream(e))).toEqual(payload)
     expect(await streamed.nextEntry()).toBeNull()
+
+    // Skipped, nothing inflates the body to catch the forgery, so the skip
+    // has to find the end the way a streamed body does. Cut at the forged
+    // descriptor, the walk would read a "local header" out of the payload.
+    const skipped = new ZipStreamReader(toStream(bytes))
+    await skipped.nextEntry()
+    await skipped.skipEntry()
+    expect(await skipped.nextEntry()).toBeNull()
+  })
+
+  it("reports a skipped bit-3 entry that is not valid DEFLATE as DataDescriptorUnresolved", async () => {
+    // BTYPE=11 is reserved. The buffered reader never inflates a part it
+    // does not need, so the walk failing here must leave it the fallback.
+    const bytes = descriptorEntry("junk.bin", new Uint8Array([0x07, 0, 0, 0]), { crc: 0, usize: 0 })
+    const zr = new ZipStreamReader(toStream(bytes))
+    await zr.nextEntry()
+    await expect(zr.skipEntry()).rejects.toThrow(DataDescriptorUnresolved)
   })
 
   it("streams a bit-3 entry with no descriptor and still advances to the next entry", async () => {

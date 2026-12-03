@@ -13,8 +13,10 @@
 // An entry's extent comes from one of two places. Normally the local
 // header states the compressed size (ZIP64 entries state it in the local
 // extra field). With general-purpose bit 3 set it does not, and the sizes
-// follow the body in a data descriptor; such a DEFLATE entry's end is
-// found by scanning for that descriptor (see `bodyUntilDescriptor`). A
+// follow the body in a data descriptor. Such a DEFLATE entry's end is
+// found from the DEFLATE stream itself when it is streamed or skipped (see
+// `bodyByDeflateEnd`), and by scanning for the descriptor when it is read
+// whole, where the CRC checks the guess (see `bodyUntilDescriptor`). A
 // STORE entry with bit 3, or one whose descriptor cannot be found, makes
 // the entry unstreamable: the caller recovers the bytes consumed so far
 // via {@link ZipStreamReader.drainToBuffer} and falls back to the
@@ -298,8 +300,24 @@ export class ZipStreamReader {
   async skipEntry(): Promise<void> {
     if (this.bodyConsumed) return
     if (this.pendingDescriptor) {
-      for await (const _ of this.bodyUntilDescriptor()) {
-        // discarded
+      // Found by the DEFLATE stream's own end, as a streamed body is, not by
+      // the descriptor scan: a skipped body is never inflated, so nothing
+      // would catch a descriptor-shaped run inside it, and the walk would
+      // read the next header from the middle of the payload. A body that is
+      // not valid DEFLATE is the walk failing, not the archive, so it is
+      // Unresolved and the caller can still fall back to the directory.
+      try {
+        for await (const _ of this.bodyByDeflateEnd()) {
+          // discarded
+        }
+      } catch (err) {
+        if (err instanceof ZipError && !(err instanceof DataDescriptorUnresolved)) {
+          throw new DataDescriptorUnresolved(
+            `ZipStreamReader: cannot find the end of a skipped entry: ${err.message}`,
+            { cause: err },
+          )
+        }
+        throw err
       }
       return
     }
