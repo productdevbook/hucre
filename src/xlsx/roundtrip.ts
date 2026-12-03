@@ -164,9 +164,9 @@ const REGENERATED_SHEET_PREFIXES = [
  * Read an XLSX file and return a Workbook with preserved raw data
  * for round-trip writing.
  *
- * With `dates: "serial"`, pass `readStyles: true` as well. `saveXlsx`
- * writes a serial back as a plain number, so its date format survives
- * only when the cell's style was read. See #600.
+ * Styles are read unless `readStyles: false` is passed: `saveXlsx`
+ * rebuilds `xl/styles.xml` from the cells, so a style that was not read
+ * is lost on save, number and date formats included (#600).
  */
 export async function openXlsx(
   input: Uint8Array | ArrayBuffer,
@@ -185,7 +185,7 @@ export async function openXlsx(
   }
 
   // 1. Parse the workbook normally
-  const workbook = await readXlsx(data, options)
+  const workbook = await readXlsx(data, { readStyles: true, ...options })
 
   // 2. Extract ALL raw ZIP entries
   const zip = new ZipReader(data, options?.maxDecompressedBytes)
