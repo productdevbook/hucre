@@ -9,6 +9,12 @@
 // descriptor — the same layout `archiver`/`zip-stream` produce, which
 // Excel, LibreOffice, and the platform unzip tools all accept.
 //
+// The exception is a STORED entry whose bytes are given up front: its
+// sizes and CRC go in the local header and it has no descriptor. ODF
+// requires this of `mimetype` (LibreOffice refuses the package
+// otherwise), and a reader scanning local headers cannot find the end
+// of a stored entry that leaves its size to a trailing descriptor.
+//
 // Nothing is buffered beyond the current chunk plus one central
 // directory record per entry, so peak memory is O(entries), not
 // O(archive size).
@@ -157,6 +163,7 @@ async function* tapChunks(
 
 interface CentralRecord {
   pathBytes: Uint8Array
+  flags: number
   method: number
   crc: number
   compressedSize: number
@@ -179,25 +186,35 @@ function writeZip64LocalExtra(view: DataView, offset: number): void {
   view.setBigUint64(offset + 12, 0n, true) // Compressed size
 }
 
-function buildLocalHeader(pathBytes: Uint8Array, method: number, zip64: boolean): Uint8Array {
-  const extraSize = zip64 ? ZIP64_LOCAL_EXTRA_SIZE : 0
+/**
+ * With `known`, the sizes and CRC are written here and bit 3 stays clear.
+ * Such an entry is never over 4 GiB, so it needs no ZIP64 extra field.
+ */
+function buildLocalHeader(
+  pathBytes: Uint8Array,
+  method: number,
+  zip64: boolean,
+  known?: { crc: number; size: number },
+): Uint8Array {
+  const extraSize = zip64 && !known ? ZIP64_LOCAL_EXTRA_SIZE : 0
   const buf = new Uint8Array(30 + pathBytes.length + extraSize)
   const view = new DataView(buf.buffer)
 
   view.setUint32(0, SIG_LOCAL_FILE, true)
   view.setUint16(4, zip64 ? VERSION_ZIP64 : VERSION_CLASSIC, true)
-  view.setUint16(6, FLAG_DATA_DESCRIPTOR, true)
+  view.setUint16(6, known ? 0 : FLAG_DATA_DESCRIPTOR, true)
   view.setUint16(8, method, true)
   view.setUint16(10, 0, true) // Mod time
   view.setUint16(12, 0x0021, true) // Mod date (1980-01-01)
-  view.setUint32(14, 0, true) // CRC — in the data descriptor
-  view.setUint32(18, 0, true) // Compressed size — in the data descriptor
-  view.setUint32(22, 0, true) // Uncompressed size — in the data descriptor
+  // Without `known`, CRC and sizes are in the data descriptor.
+  view.setUint32(14, known?.crc ?? 0, true)
+  view.setUint32(18, known?.size ?? 0, true)
+  view.setUint32(22, known?.size ?? 0, true)
   view.setUint16(26, pathBytes.length, true)
   view.setUint16(28, extraSize, true)
 
   buf.set(pathBytes, 30)
-  if (zip64) writeZip64LocalExtra(view, 30 + pathBytes.length)
+  if (extraSize) writeZip64LocalExtra(view, 30 + pathBytes.length)
   return buf
 }
 
@@ -250,7 +267,7 @@ function buildCentralDirectory(
     view.setUint32(offset, SIG_CENTRAL_DIR, true)
     view.setUint16(offset + 4, version, true) // Version made by
     view.setUint16(offset + 6, version, true) // Version needed
-    view.setUint16(offset + 8, FLAG_DATA_DESCRIPTOR, true)
+    view.setUint16(offset + 8, rec.flags, true)
     view.setUint16(offset + 10, rec.method, true)
     view.setUint16(offset + 12, 0, true) // Mod time
     view.setUint16(offset + 14, 0x0021, true) // Mod date (1980-01-01)
@@ -357,6 +374,30 @@ export async function* zipStreamChunks(
     const method = entry.compress !== false && canDeflate ? METHOD_DEFLATE : METHOD_STORE
     const localOffset = offset
 
+    if (
+      method === METHOD_STORE &&
+      entry.data instanceof Uint8Array &&
+      entry.data.length < MAX_UINT32
+    ) {
+      const data = entry.data
+      const crc = crc32Final(crc32Update(CRC32_INIT, data))
+      const header = buildLocalHeader(pathBytes, method, zip64, { crc, size: data.length })
+      offset += header.length + data.length
+      yield header
+      yield data
+      if (!zip64) assertFits(offset, "archive size", entry.path)
+      records.push({
+        pathBytes,
+        flags: 0,
+        method,
+        crc,
+        compressedSize: data.length,
+        uncompressedSize: data.length,
+        localOffset,
+      })
+      continue
+    }
+
     const header = buildLocalHeader(pathBytes, method, zip64)
     offset += header.length
     yield header
@@ -396,6 +437,7 @@ export async function* zipStreamChunks(
 
     records.push({
       pathBytes,
+      flags: FLAG_DATA_DESCRIPTOR,
       method,
       crc: crc32Final(crcState),
       compressedSize,
