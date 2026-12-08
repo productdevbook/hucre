@@ -53,7 +53,7 @@ import { EncryptedFileError, InvalidArgumentError } from "../errors"
 import { decryptAgile, encryptAgile } from "./crypto/agile"
 import { assignBackgroundImagePaths } from "./background-image"
 import { writeComments } from "./comments-writer"
-import { openedValues, recordOpenedValues } from "../_opened-values"
+import { openedValues, recordOpenedValues, rowValueAt, sameValue } from "../_opened-values"
 import type { CommentsResult } from "./comments-writer"
 import { writeTable } from "./table-writer"
 import { buildNamedRanges, computeTableRange } from "./derived-ranges"
@@ -266,16 +266,6 @@ function recordOpened(sheets: Sheet[]): void {
     if (!sheet.cells) continue
     for (const [key, cell] of sheet.cells) recordOpenedValues(cell, rowValueAt(sheet.rows, key))
   }
-}
-
-function sameValue(a: CellValue | undefined, b: CellValue | undefined): boolean {
-  if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime()
-  return Object.is(a, b)
-}
-
-function rowValueAt(rows: CellValue[][], key: string): CellValue | undefined {
-  const comma = key.indexOf(",")
-  return rows[Number(key.slice(0, comma))]?.[Number(key.slice(comma + 1))]
 }
 
 function cellTypeOf(value: CellValue): CellType {

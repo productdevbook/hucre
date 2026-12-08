@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import { readXlsx } from "../src/xlsx/reader"
 import { writeXlsx } from "../src/xlsx/writer"
 import { openXlsx, saveXlsx } from "../src/xlsx/roundtrip"
-import { cloneSheet, copyRange } from "../src/sheet-ops"
+import { cloneSheet, copyRange, replaceCells } from "../src/sheet-ops"
 
 // The README round trip passes no options. saveXlsx rebuilds styles.xml
 // from the cells, so openXlsx has to read styles by default or every
@@ -144,5 +144,25 @@ describe("openXlsx -> edit -> saveXlsx on styled cells", () => {
     const back = await readXlsx(await saveXlsx(wb))
 
     expect((back.sheets[0].rows[0][0] as Date).getUTCFullYear()).toBe(2026)
+  })
+
+  it("writes a row edit to a copy of a cell that replaceCells changed first", async () => {
+    const wb = await openXlsx(await styledInput())
+    replaceCells(wb.sheets[0], "Title", "Before copy")
+    copyRange(wb.sheets[0], "A1", "C1")
+    wb.sheets[0].rows[0][2] = "After copy"
+    const back = await readXlsx(await saveXlsx(wb))
+
+    expect(back.sheets[0].rows[0][2]).toBe("After copy")
+  })
+
+  it("lets a copied entry that was edited alone win, as its source does", async () => {
+    const wb = await openXlsx(await styledInput())
+    wb.sheets[0].cells!.get("0,0")!.value = "From cells"
+    copyRange(wb.sheets[0], "A1", "C1")
+    const back = await readXlsx(await saveXlsx(wb))
+
+    expect(back.sheets[0].rows[0][0]).toBe("From cells")
+    expect(back.sheets[0].rows[0][2]).toBe("From cells")
   })
 })
