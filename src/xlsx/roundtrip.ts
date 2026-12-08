@@ -185,7 +185,7 @@ export async function openXlsx(
   }
 
   // 1. Parse the workbook normally
-  const workbook = await readXlsx(data, { readStyles: true, ...options })
+  const workbook = await readXlsx(data, { ...options, readStyles: options?.readStyles ?? true })
 
   // 2. Extract ALL raw ZIP entries
   const zip = new ZipReader(data, options?.maxDecompressedBytes)
