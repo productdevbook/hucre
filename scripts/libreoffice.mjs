@@ -102,7 +102,9 @@ try {
       join(work, "csv"),
       ...paths,
     ],
-    { stdio: "inherit" },
+    // LibreOffice writes numbers with the locale's decimal separator,
+    // whatever the CSV filter options say: 1234.5 is "1234,5" under de_DE.
+    { stdio: "inherit", env: { ...process.env, LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8" } },
   )
   if (lo.error) throw lo.error
 
