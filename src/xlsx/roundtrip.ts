@@ -269,10 +269,20 @@ function openedValuesOf(
   for (const sheet of sheets) {
     if (!sheet.cells) continue
     for (const [key, cell] of sheet.cells) {
-      opened.set(cell, [rowValueAt(sheet.rows, key), cell.value])
+      opened.set(cell, [snapshot(rowValueAt(sheet.rows, key)), snapshot(cell.value)])
     }
   }
   return opened
+}
+
+/** A `Date` is mutable, so the record keeps a copy rather than the object. */
+function snapshot<T extends CellValue | undefined>(value: T): T {
+  return (value instanceof Date ? new Date(value.getTime()) : value) as T
+}
+
+function sameValue(a: CellValue | undefined, b: CellValue | undefined): boolean {
+  if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime()
+  return Object.is(a, b)
 }
 
 function rowValueAt(rows: CellValue[][], key: string): CellValue | undefined {
@@ -290,11 +300,15 @@ function cellTypeOf(value: CellValue): CellType {
 /**
  * A styled cell has a `cells` entry carrying a copy of its value, and the
  * writer lets `cells` win over `rows`. So an edit made through `rows` —
- * the README's `rows[0][0] = "Updated!"` — was written over by the copy
- * read at open time. A cell whose row value changed since `openXlsx`
- * while its entry did not takes the row's value; when both changed, the
- * entry still wins. A formula cell is left alone: its row value is the
- * cached result, not something the formula should be replaced with.
+ * the README's `rows[0][0] = "Updated!"` — was written over by that copy.
+ *
+ * Where the two disagree, the row value is written when the row is what
+ * changed: for an entry read by `openXlsx`, when its row value moved and
+ * the entry's did not (both moved: the entry wins). An entry made after
+ * opening — `copyRange` and `cloneSheet` write the same value to both —
+ * has no record, so a non-null row value that differs from it is taken as
+ * the later edit. A formula cell is left alone: its row value is the
+ * cached result, not something to replace the formula with.
  */
 function cellsWithRowEdits(
   sheet: Sheet,
@@ -304,13 +318,15 @@ function cellsWithRowEdits(
   if (!cells) return cells
   let out: Map<string, Cell> | undefined
   for (const [key, cell] of cells) {
-    const at = opened.get(cell)
-    if (!at || cell.formula !== undefined) continue
+    if (cell.formula !== undefined) continue
     const value = rowValueAt(sheet.rows, key)
-    if (Object.is(value, at[0]) || !Object.is(cell.value, at[1])) continue
+    if (value === undefined || sameValue(value, cell.value)) continue
+    const at = opened.get(cell)
+    const rowEdited = at ? !sameValue(value, at[0]) && sameValue(cell.value, at[1]) : value !== null
+    if (!rowEdited) continue
     out ??= new Map(cells)
     const { richText: _richText, ...rest } = cell
-    out.set(key, { ...rest, value: value ?? null, type: cellTypeOf(value ?? null) })
+    out.set(key, { ...rest, value, type: cellTypeOf(value) })
   }
   return out ?? cells
 }
