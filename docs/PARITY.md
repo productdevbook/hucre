@@ -244,7 +244,9 @@ cannot tell from never-written cells. They no longer extend the sheet, and
 the row they sit in is not allocated either. Fixed in #492.
 
 With `readStyles: true` nothing changes — there the styles _are_ the
-information, and the full box is what the caller asked for.
+information, and the full box is what the caller asked for. `openXlsx`
+reads styles by default, so its sheets keep the full box too: `saveXlsx`
+writes the formats back from those cells.
 
 Only the **trailing** box shrinks. Interior positions are untouched: a
 value at D1 still sits at index 3 behind three nulls, and an empty row
@@ -768,8 +770,9 @@ rounding of every conversion: a date-formatted cell then comes back as the
 number the file holds, typed `"number"`, and the format stays on its
 style. A `t="d"` ISO cell is converted to a serial too, so the whole
 workbook reads one way. Through `openXlsx` → `saveXlsx` the date format
-comes back only with `readStyles: true` — the serial is written as a plain
-number, and without the read style it has no format to carry. See #600.
+comes back because `openXlsx` reads styles by default; with
+`readStyles: false` the serial is written as a plain number, and without
+the read style it has no format to carry. See #600.
 
 **A `Date` you build with local components is converted as an instant.**
 `dateToSerial(new Date(2024, 0, 15))` in UTC+3 is 45305.875, not 45306,

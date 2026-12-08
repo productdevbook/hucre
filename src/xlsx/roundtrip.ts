@@ -3,7 +3,17 @@
 // images, macros, shapes, or other features that hucre doesn't natively
 // understand.
 
-import type { Sheet, Workbook, ReadOptions, WriteSheet, Chart, SheetChart } from "../_types"
+import type {
+  Cell,
+  CellType,
+  CellValue,
+  Sheet,
+  Workbook,
+  ReadOptions,
+  WriteSheet,
+  Chart,
+  SheetChart,
+} from "../_types"
 import { readXlsx } from "./reader"
 import { ZipReader } from "../zip/reader"
 import { ZipWriter } from "../zip/writer"
@@ -21,7 +31,12 @@ import { parseSax } from "../xml/parser"
 import { createStylesCollector } from "./styles-writer"
 import { parseStyles } from "./styles"
 import { BUILTIN_NUM_FMTS, BUILTIN_NUM_FMT_IDS } from "./builtin-num-fmts"
-import { createSharedStrings, writeSharedStringsXml, writeWorksheetXml } from "./worksheet-writer"
+import {
+  EXCEL_ERRORS,
+  createSharedStrings,
+  writeSharedStringsXml,
+  writeWorksheetXml,
+} from "./worksheet-writer"
 import {
   FEATURE_PROPERTY_BAG_PART_PATH,
   FPB_PART_PATH,
@@ -38,6 +53,7 @@ import { EncryptedFileError, InvalidArgumentError } from "../errors"
 import { decryptAgile, encryptAgile } from "./crypto/agile"
 import { assignBackgroundImagePaths } from "./background-image"
 import { writeComments } from "./comments-writer"
+import { openedValues, recordOpenedValues, rowValueAt, sameValue } from "../_opened-values"
 import type { CommentsResult } from "./comments-writer"
 import { writeTable } from "./table-writer"
 import { buildNamedRanges, computeTableRange } from "./derived-ranges"
@@ -164,9 +180,9 @@ const REGENERATED_SHEET_PREFIXES = [
  * Read an XLSX file and return a Workbook with preserved raw data
  * for round-trip writing.
  *
- * With `dates: "serial"`, pass `readStyles: true` as well. `saveXlsx`
- * writes a serial back as a plain number, so its date format survives
- * only when the cell's style was read. See #600.
+ * Styles are read unless `readStyles: false` is passed: `saveXlsx`
+ * rebuilds `xl/styles.xml` from the cells, so a style that was not read
+ * is lost on save, number and date formats included (#600).
  */
 export async function openXlsx(
   input: Uint8Array | ArrayBuffer,
@@ -185,7 +201,7 @@ export async function openXlsx(
   }
 
   // 1. Parse the workbook normally
-  const workbook = await readXlsx(data, options)
+  const workbook = await readXlsx(data, { ...options, readStyles: options?.readStyles ?? true })
 
   // 2. Extract ALL raw ZIP entries
   const zip = new ZipReader(data, options?.maxDecompressedBytes)
@@ -212,6 +228,7 @@ export async function openXlsx(
     contentTypes,
     rootRels,
   }
+  recordOpened(workbook.sheets)
   Object.defineProperty(rtWorkbook, ROUNDTRIP_STATE, {
     value: state,
     enumerable: false,
@@ -244,6 +261,47 @@ function builtinNumFmtIdsOf(stylesXml: Uint8Array | undefined): Map<string, numb
   return ids
 }
 
+function recordOpened(sheets: Sheet[]): void {
+  for (const sheet of sheets) {
+    if (!sheet.cells) continue
+    for (const [key, cell] of sheet.cells) recordOpenedValues(cell, rowValueAt(sheet.rows, key))
+  }
+}
+
+function cellTypeOf(value: CellValue): CellType {
+  if (value === null) return "empty"
+  if (value instanceof Date) return "date"
+  if (typeof value === "string") return EXCEL_ERRORS.has(value) ? "error" : "string"
+  return typeof value === "number" ? "number" : "boolean"
+}
+
+/**
+ * A styled cell has a `cells` entry carrying a copy of its value, and the
+ * writer lets `cells` win over `rows`. So an edit made through `rows` —
+ * the README's `rows[0][0] = "Updated!"` — was written over by that copy.
+ * An entry `openXlsx` read, or a copy of one, takes its row value when
+ * the row value changed and the entry's did not; when both changed, or
+ * the entry was built by the caller, the entry wins as it always has. A
+ * formula cell is left alone: its row value is the cached result, not
+ * something to replace the formula with.
+ */
+function cellsWithRowEdits(sheet: Sheet): Map<string, Cell> | undefined {
+  const { cells } = sheet
+  if (!cells) return cells
+  let out: Map<string, Cell> | undefined
+  for (const [key, cell] of cells) {
+    if (cell.formula !== undefined) continue
+    const value = rowValueAt(sheet.rows, key)
+    if (value === undefined || sameValue(value, cell.value)) continue
+    const at = openedValues(cell)
+    if (!at || sameValue(value, at[0]) || !sameValue(cell.value, at[1])) continue
+    out ??= new Map(cells)
+    const { richText: _richText, ...rest } = cell
+    out.set(key, { ...rest, value, type: cellTypeOf(value) })
+  }
+  return out ?? cells
+}
+
 // ── saveXlsx ─────────────────────────────────────────────────────────
 
 /**
@@ -265,7 +323,7 @@ export async function saveXlsx(
     columnRanges: sheet.columnRanges,
     defaultColWidth: sheet.defaultColWidth,
     rows: sheet.rows,
-    cells: sheet.cells,
+    cells: cellsWithRowEdits(sheet),
     merges: sheet.merges,
     dataValidations: sheet.dataValidations,
     conditionalRules: sheet.conditionalRules,

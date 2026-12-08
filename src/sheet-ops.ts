@@ -14,6 +14,7 @@ import { parseCellRef } from "./xlsx/worksheet"
 import { parseRange, toRange, type RangeLike } from "./cell-utils"
 import { rangeRef } from "./xlsx/worksheet-writer"
 import { cloneCellStyle } from "./_style"
+import { carryOpenedValues, rowValueAt } from "./_opened-values"
 import { InvalidArgumentError } from "./errors"
 import { MAX_COL_INDEX, MAX_ROW_INDEX } from "./limits"
 import { shiftFormula, shiftRangeRef, type RefShift } from "./_refs"
@@ -1157,7 +1158,9 @@ export function cloneSheet(sheet: Sheet, newName: string): Sheet {
   if (sheet.cells && sheet.cells.size > 0) {
     const cells = new Map<string, Cell>()
     for (const [key, cell] of sheet.cells) {
-      cells.set(key, cloneCell(cell))
+      const copy = cloneCell(cell)
+      carryOpenedValues(cell, rowValueAt(sheet.rows, key), copy)
+      cells.set(key, copy)
     }
     cloned.cells = cells
   }
@@ -1392,7 +1395,9 @@ export function copyRange(
       if (sheet.cells) {
         const key = `${srcRow},${srcCol}`
         const cell = sheet.cells.get(key)
-        sourceCells[r].push(cell ? cloneCell(cell) : null)
+        const copy = cell ? cloneCell(cell) : null
+        if (cell && copy) carryOpenedValues(cell, sourceValues[r][c], copy)
+        sourceCells[r].push(copy)
       } else {
         sourceCells[r].push(null)
       }
