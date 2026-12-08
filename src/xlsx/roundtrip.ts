@@ -3,7 +3,17 @@
 // images, macros, shapes, or other features that hucre doesn't natively
 // understand.
 
-import type { Sheet, Workbook, ReadOptions, WriteSheet, Chart, SheetChart } from "../_types"
+import type {
+  Cell,
+  CellType,
+  CellValue,
+  Sheet,
+  Workbook,
+  ReadOptions,
+  WriteSheet,
+  Chart,
+  SheetChart,
+} from "../_types"
 import { readXlsx } from "./reader"
 import { ZipReader } from "../zip/reader"
 import { ZipWriter } from "../zip/writer"
@@ -21,7 +31,12 @@ import { parseSax } from "../xml/parser"
 import { createStylesCollector } from "./styles-writer"
 import { parseStyles } from "./styles"
 import { BUILTIN_NUM_FMTS, BUILTIN_NUM_FMT_IDS } from "./builtin-num-fmts"
-import { createSharedStrings, writeSharedStringsXml, writeWorksheetXml } from "./worksheet-writer"
+import {
+  EXCEL_ERRORS,
+  createSharedStrings,
+  writeSharedStringsXml,
+  writeWorksheetXml,
+} from "./worksheet-writer"
 import {
   FEATURE_PROPERTY_BAG_PART_PATH,
   FPB_PART_PATH,
@@ -64,6 +79,8 @@ export interface RoundtripState {
   contentTypes: string
   /** Original root rels XML */
   rootRels: string
+  /** Each read cell's value in `rows` and in its `cells` entry when it was opened */
+  openedValues: WeakMap<Cell, readonly [CellValue | undefined, CellValue]>
 }
 
 /**
@@ -211,6 +228,7 @@ export async function openXlsx(
     modifiedParts: new Set<string>(),
     contentTypes,
     rootRels,
+    openedValues: openedValuesOf(workbook.sheets),
   }
   Object.defineProperty(rtWorkbook, ROUNDTRIP_STATE, {
     value: state,
@@ -244,6 +262,59 @@ function builtinNumFmtIdsOf(stylesXml: Uint8Array | undefined): Map<string, numb
   return ids
 }
 
+function openedValuesOf(
+  sheets: Sheet[],
+): WeakMap<Cell, readonly [CellValue | undefined, CellValue]> {
+  const opened = new WeakMap<Cell, readonly [CellValue | undefined, CellValue]>()
+  for (const sheet of sheets) {
+    if (!sheet.cells) continue
+    for (const [key, cell] of sheet.cells) {
+      opened.set(cell, [rowValueAt(sheet.rows, key), cell.value])
+    }
+  }
+  return opened
+}
+
+function rowValueAt(rows: CellValue[][], key: string): CellValue | undefined {
+  const comma = key.indexOf(",")
+  return rows[Number(key.slice(0, comma))]?.[Number(key.slice(comma + 1))]
+}
+
+function cellTypeOf(value: CellValue): CellType {
+  if (value === null) return "empty"
+  if (value instanceof Date) return "date"
+  if (typeof value === "string") return EXCEL_ERRORS.has(value) ? "error" : "string"
+  return typeof value === "number" ? "number" : "boolean"
+}
+
+/**
+ * A styled cell has a `cells` entry carrying a copy of its value, and the
+ * writer lets `cells` win over `rows`. So an edit made through `rows` —
+ * the README's `rows[0][0] = "Updated!"` — was written over by the copy
+ * read at open time. A cell whose row value changed since `openXlsx`
+ * while its entry did not takes the row's value; when both changed, the
+ * entry still wins. A formula cell is left alone: its row value is the
+ * cached result, not something the formula should be replaced with.
+ */
+function cellsWithRowEdits(
+  sheet: Sheet,
+  opened: WeakMap<Cell, readonly [CellValue | undefined, CellValue]>,
+): Map<string, Cell> | undefined {
+  const { cells } = sheet
+  if (!cells) return cells
+  let out: Map<string, Cell> | undefined
+  for (const [key, cell] of cells) {
+    const at = opened.get(cell)
+    if (!at || cell.formula !== undefined) continue
+    const value = rowValueAt(sheet.rows, key)
+    if (Object.is(value, at[0]) || !Object.is(cell.value, at[1])) continue
+    out ??= new Map(cells)
+    const { richText: _richText, ...rest } = cell
+    out.set(key, { ...rest, value: value ?? null, type: cellTypeOf(value ?? null) })
+  }
+  return out ?? cells
+}
+
 // ── saveXlsx ─────────────────────────────────────────────────────────
 
 /**
@@ -256,7 +327,7 @@ export async function saveXlsx(
   saveOptions?: { encryption?: { password: string; spinCount?: number } },
 ): Promise<Uint8Array> {
   const { sheets, properties, namedRanges, dateSystem, defaultFont, activeSheet } = workbook
-  const { rawEntries } = roundtripState(workbook)
+  const { rawEntries, openedValues } = roundtripState(workbook)
 
   // Convert Sheet[] to WriteSheet[] for the writer infrastructure
   const writeSheets: WriteSheet[] = sheets.map((sheet) => ({
@@ -265,7 +336,7 @@ export async function saveXlsx(
     columnRanges: sheet.columnRanges,
     defaultColWidth: sheet.defaultColWidth,
     rows: sheet.rows,
-    cells: sheet.cells,
+    cells: cellsWithRowEdits(sheet, openedValues),
     merges: sheet.merges,
     dataValidations: sheet.dataValidations,
     conditionalRules: sheet.conditionalRules,

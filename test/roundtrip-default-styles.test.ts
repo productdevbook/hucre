@@ -46,3 +46,52 @@ describe("openXlsx -> saveXlsx with no options", () => {
     expect(cells?.get("0,0")?.style?.font?.bold).toBeUndefined()
   })
 })
+
+describe("openXlsx -> edit -> saveXlsx on styled cells", () => {
+  it("writes an edit made through rows, and keeps the cell's style", async () => {
+    const wb = await openXlsx(await styledInput())
+    wb.sheets[0].rows[0][0] = "Updated!"
+    wb.sheets[0].rows[0][1] = 7
+    const back = await readXlsx(await saveXlsx(wb), { readStyles: true })
+
+    expect(back.sheets[0].rows[0]).toEqual(["Updated!", 7])
+    expect(back.sheets[0].cells!.get("0,0")?.style?.font?.bold).toBe(true)
+    expect(back.sheets[0].cells!.get("0,1")?.style?.numFmt).toBe('#,##0.00 "EUR"')
+  })
+
+  it("writes an edit made through cells", async () => {
+    const wb = await openXlsx(await styledInput())
+    wb.sheets[0].cells!.get("0,0")!.value = "From cells"
+    const back = await readXlsx(await saveXlsx(wb))
+
+    expect(back.sheets[0].rows[0][0]).toBe("From cells")
+  })
+
+  it("lets the cells entry win when both were edited", async () => {
+    const wb = await openXlsx(await styledInput())
+    wb.sheets[0].rows[0][0] = "From rows"
+    wb.sheets[0].cells!.get("0,0")!.value = "From cells"
+    const back = await readXlsx(await saveXlsx(wb))
+
+    expect(back.sheets[0].rows[0][0]).toBe("From cells")
+  })
+
+  it("leaves a formula cell's formula in place", async () => {
+    const input = await writeXlsx({
+      sheets: [
+        {
+          name: "S",
+          rows: [[1, 2, null]],
+          cells: new Map([
+            ["0,2", { value: 3, formula: "A1+B1", style: { font: { bold: true } } }],
+          ]),
+        },
+      ],
+    })
+    const wb = await openXlsx(input)
+    wb.sheets[0].rows[0][2] = 99
+    const back = await readXlsx(await saveXlsx(wb))
+
+    expect(back.sheets[0].cells!.get("0,2")?.formula).toBe("A1+B1")
+  })
+})
