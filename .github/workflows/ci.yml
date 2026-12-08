@@ -92,6 +92,29 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run test
 
+  libreoffice:
+    # Every other test reads hucre's output back with hucre. #687 shipped
+    # writeOdsStream packages that unzip, 7z and hucre's own reader all
+    # accepted and LibreOffice refused, so this opens every writer's
+    # output in the real consumer and compares the cells.
+    runs-on: ubuntu-latest
+    name: libreoffice
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+      - run: bun install --frozen-lockfile
+      - name: Install LibreOffice
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libreoffice-calc-nogui
+      - run: bun run build
+      - run: node scripts/libreoffice.mjs
+
   runtime:
     # Does the *shipped* artifact run where the README says it does?
     #
