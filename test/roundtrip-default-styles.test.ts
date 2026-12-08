@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import { readXlsx } from "../src/xlsx/reader"
 import { writeXlsx } from "../src/xlsx/writer"
 import { openXlsx, saveXlsx } from "../src/xlsx/roundtrip"
-import { copyRange } from "../src/sheet-ops"
+import { cloneSheet, copyRange } from "../src/sheet-ops"
 
 // The README round trip passes no options. saveXlsx rebuilds styles.xml
 // from the cells, so openXlsx has to read styles by default or every
@@ -106,16 +106,24 @@ describe("openXlsx -> edit -> saveXlsx on styled cells", () => {
     expect(back.sheets[0].cells!.get("0,2")?.style?.font?.bold).toBe(true)
   })
 
-  it("keeps a new cells entry over an empty row slot", async () => {
+  it("keeps an entry the caller builds, over the row's value", async () => {
     const wb = await openXlsx(await styledInput())
-    wb.sheets[0].cells!.set("1,0", {
-      value: "Total",
-      type: "string",
-      style: { font: { bold: true } },
-    })
+    wb.sheets[0].cells!.set("0,0", { value: "New", type: "string" })
+    wb.sheets[0].cells!.set("1,0", { value: "Total", type: "string" })
     const back = await readXlsx(await saveXlsx(wb))
 
+    expect(back.sheets[0].rows[0][0]).toBe("New")
     expect(back.sheets[0].rows[1]?.[0]).toBe("Total")
+  })
+
+  it("writes a row edit to a styled cell of a cloned sheet", async () => {
+    const wb = await openXlsx(await styledInput())
+    const copy = cloneSheet(wb.sheets[0], "Copy")
+    wb.sheets.push(copy)
+    copy.rows[0][0] = "Edited clone"
+    const back = await readXlsx(await saveXlsx(wb))
+
+    expect(back.sheets[1].rows[0][0]).toBe("Edited clone")
   })
 
   it("compares a date by its time, so an entry's date changed in place still wins", async () => {

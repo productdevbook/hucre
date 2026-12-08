@@ -53,6 +53,7 @@ import { EncryptedFileError, InvalidArgumentError } from "../errors"
 import { decryptAgile, encryptAgile } from "./crypto/agile"
 import { assignBackgroundImagePaths } from "./background-image"
 import { writeComments } from "./comments-writer"
+import { openedValues, recordOpenedValues } from "../_opened-values"
 import type { CommentsResult } from "./comments-writer"
 import { writeTable } from "./table-writer"
 import { buildNamedRanges, computeTableRange } from "./derived-ranges"
@@ -79,8 +80,6 @@ export interface RoundtripState {
   contentTypes: string
   /** Original root rels XML */
   rootRels: string
-  /** Each read cell's value in `rows` and in its `cells` entry when it was opened */
-  openedValues: WeakMap<Cell, readonly [CellValue | undefined, CellValue]>
 }
 
 /**
@@ -228,8 +227,8 @@ export async function openXlsx(
     modifiedParts: new Set<string>(),
     contentTypes,
     rootRels,
-    openedValues: openedValuesOf(workbook.sheets),
   }
+  recordOpened(workbook.sheets)
   Object.defineProperty(rtWorkbook, ROUNDTRIP_STATE, {
     value: state,
     enumerable: false,
@@ -262,22 +261,11 @@ function builtinNumFmtIdsOf(stylesXml: Uint8Array | undefined): Map<string, numb
   return ids
 }
 
-function openedValuesOf(
-  sheets: Sheet[],
-): WeakMap<Cell, readonly [CellValue | undefined, CellValue]> {
-  const opened = new WeakMap<Cell, readonly [CellValue | undefined, CellValue]>()
+function recordOpened(sheets: Sheet[]): void {
   for (const sheet of sheets) {
     if (!sheet.cells) continue
-    for (const [key, cell] of sheet.cells) {
-      opened.set(cell, [snapshot(rowValueAt(sheet.rows, key)), snapshot(cell.value)])
-    }
+    for (const [key, cell] of sheet.cells) recordOpenedValues(cell, rowValueAt(sheet.rows, key))
   }
-  return opened
-}
-
-/** A `Date` is mutable, so the record keeps a copy rather than the object. */
-function snapshot<T extends CellValue | undefined>(value: T): T {
-  return (value instanceof Date ? new Date(value.getTime()) : value) as T
 }
 
 function sameValue(a: CellValue | undefined, b: CellValue | undefined): boolean {
@@ -301,19 +289,13 @@ function cellTypeOf(value: CellValue): CellType {
  * A styled cell has a `cells` entry carrying a copy of its value, and the
  * writer lets `cells` win over `rows`. So an edit made through `rows` —
  * the README's `rows[0][0] = "Updated!"` — was written over by that copy.
- *
- * Where the two disagree, the row value is written when the row is what
- * changed: for an entry read by `openXlsx`, when its row value moved and
- * the entry's did not (both moved: the entry wins). An entry made after
- * opening — `copyRange` and `cloneSheet` write the same value to both —
- * has no record, so a non-null row value that differs from it is taken as
- * the later edit. A formula cell is left alone: its row value is the
- * cached result, not something to replace the formula with.
+ * An entry `openXlsx` read, or a copy of one, takes its row value when
+ * the row value changed and the entry's did not; when both changed, or
+ * the entry was built by the caller, the entry wins as it always has. A
+ * formula cell is left alone: its row value is the cached result, not
+ * something to replace the formula with.
  */
-function cellsWithRowEdits(
-  sheet: Sheet,
-  opened: WeakMap<Cell, readonly [CellValue | undefined, CellValue]>,
-): Map<string, Cell> | undefined {
+function cellsWithRowEdits(sheet: Sheet): Map<string, Cell> | undefined {
   const { cells } = sheet
   if (!cells) return cells
   let out: Map<string, Cell> | undefined
@@ -321,9 +303,8 @@ function cellsWithRowEdits(
     if (cell.formula !== undefined) continue
     const value = rowValueAt(sheet.rows, key)
     if (value === undefined || sameValue(value, cell.value)) continue
-    const at = opened.get(cell)
-    const rowEdited = at ? !sameValue(value, at[0]) && sameValue(cell.value, at[1]) : value !== null
-    if (!rowEdited) continue
+    const at = openedValues(cell)
+    if (!at || sameValue(value, at[0]) || !sameValue(cell.value, at[1])) continue
     out ??= new Map(cells)
     const { richText: _richText, ...rest } = cell
     out.set(key, { ...rest, value, type: cellTypeOf(value) })
@@ -343,7 +324,7 @@ export async function saveXlsx(
   saveOptions?: { encryption?: { password: string; spinCount?: number } },
 ): Promise<Uint8Array> {
   const { sheets, properties, namedRanges, dateSystem, defaultFont, activeSheet } = workbook
-  const { rawEntries, openedValues } = roundtripState(workbook)
+  const { rawEntries } = roundtripState(workbook)
 
   // Convert Sheet[] to WriteSheet[] for the writer infrastructure
   const writeSheets: WriteSheet[] = sheets.map((sheet) => ({
@@ -352,7 +333,7 @@ export async function saveXlsx(
     columnRanges: sheet.columnRanges,
     defaultColWidth: sheet.defaultColWidth,
     rows: sheet.rows,
-    cells: cellsWithRowEdits(sheet, openedValues),
+    cells: cellsWithRowEdits(sheet),
     merges: sheet.merges,
     dataValidations: sheet.dataValidations,
     conditionalRules: sheet.conditionalRules,
