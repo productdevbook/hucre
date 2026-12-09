@@ -343,6 +343,7 @@ Process large files row-by-row without loading everything into memory:
 
 ```ts
 import {
+  randomAccessFromBlob,
   streamXlsRows,
   streamXlsxRows,
   writeXlsxStream,
@@ -355,13 +356,19 @@ for await (const row of streamXlsxRows(buffer)) {
   console.log(row.index, row.values)
 }
 
-// True streaming from a ReadableStream — the ZIP is parsed front-to-back
-// from local file headers, so the whole archive is never buffered. Only
-// the small metadata parts (content types, rels, workbook, shared strings,
-// styles) are read up front; the target worksheet is piped straight into
-// the SAX parser. (Falls back to buffering only for archives whose layout
-// rules out single-pass streaming — e.g. ZIP data descriptors, or shared
-// strings stored after the worksheet.)
+// A file on disk, read in place: the file is never loaded whole up front.
+// What stays in memory is the ZIP directory, the shared strings and the
+// styles, which grow with the workbook but not with the sheet's rows.
+// `randomAccessFromBlob` takes any Blob or File; on Node, fs.openAsBlob
+// (stable since Node 24) gives a file-backed one, so hucre itself needs
+// no Node API.
+import { openAsBlob } from "node:fs"
+for await (const row of streamXlsxRows(randomAccessFromBlob(await openAsBlob("big.xlsx")))) {
+  console.log(row.index, row.values)
+}
+
+// A ReadableStream is walked front to back, so it streams only when the
+// parts the sheet needs come before it — see the table below.
 const res = await fetch("https://example.com/huge.xlsx")
 for await (const row of streamXlsxRows(res.body!)) {
   console.log(row.index, row.values)
@@ -548,6 +555,95 @@ writing to a sink that discards the bytes (Node 24):
 |   300,000 |                       41 MB |                       328 MB |
 | 1,000,000 |                       67 MB |                     1,037 MB |
 | 3,000,000 |                       70 MB |                   not viable |
+
+#### Which input actually streams
+
+`streamXlsxRows` takes four kinds of input, and what it holds in memory
+depends on which:
+
+| input                                    | what is held                                                                                                                              |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `RandomAccessInput` (file, `Blob`, HTTP) | the ZIP directory, the parsed metadata parts (shared strings, styles), and one 1 MiB window of the sheet (when native DEFLATE is present) |
+| `ReadableStream`, metadata before sheet  | the bytes before the sheet up to `maxInputBytes` (kept in case it has to fall back), the parsed metadata parts, then one chunk at a time  |
+| `ReadableStream`, any other layout       | **the whole file**, under `maxInputBytes`, and then as for a `Uint8Array`                                                                 |
+| `Uint8Array` / `ArrayBuffer`             | the file you passed in; the sheet is decompressed and parsed as a stream (without native DEFLATE, inflated whole first)                   |
+
+A `RandomAccessInput` is `{ size, read(offset, length) }`: `read` must
+resolve with exactly `length` bytes, it may reuse one buffer for every
+read (hucre copies what it keeps), and hucre never closes the source.
+It reads the directory from the end of the file, so the order of the
+parts, data descriptors and ZIP64 make no difference. Anything with that
+shape works — a Node `FileHandle`:
+
+```ts
+import { open } from "node:fs/promises"
+
+const handle = await open("big.xlsx")
+try {
+  const source = {
+    size: (await handle.stat()).size,
+    async read(offset: number, length: number) {
+      const buf = new Uint8Array(length)
+      let done = 0
+      while (done < length) {
+        const { bytesRead } = await handle.read(buf, done, length - done, offset + done)
+        if (bytesRead === 0) break // short: hucre rejects it rather than guess
+        done += bytesRead
+      }
+      return buf.subarray(0, done)
+    },
+  }
+  for await (const row of streamXlsxRows(source)) console.log(row.values)
+} finally {
+  await handle.close()
+}
+```
+
+or an HTTP resource with `Range` requests, where `read` fetches
+`bytes=${offset}-${offset + length - 1}`.
+
+For this input `maxInputBytes` bounds the cumulative compressed bytes read
+from the source for the EOF tail (up to ~64 KiB, where the directory's
+location is), the directory, and the metadata parts — not the file's size
+and not live retained bytes. It is not a memory limit, because what those
+parts decompress and parse to (such as shared strings) is not counted. If
+the whole file fits within `maxInputBytes` and the directory open exceeds
+that cumulative budget, `streamXlsxRows` falls back to reading it whole.
+The file is also read whole, under that limit, in three cases: an
+encrypted workbook, which has to be decrypted whole; a ZIP directory it
+cannot parse; and a part stored with a compression method other than STORE
+or DEFLATE, or one whose directory entry gives no compressed size.
+The last two go to the buffered reader so that the result, or the error,
+is the one a `Uint8Array` would get.
+
+A `ReadableStream` cannot seek, so the walk can stream the sheet only
+once it has passed every part the sheet depends on: `[Content_Types].xml`,
+`_rels/.rels`, the workbook and its `.rels`, `sharedStrings.xml` and
+`styles.xml`. **Excel, openpyxl, ExcelJS's streaming writer and hucre's
+own `writeXlsxStream` all write the sheet before some of those**, and so
+do large battery-cycler and instrument exports — for all of them a
+stream is buffered whole. Give those files to `streamXlsxRows` as a
+`RandomAccessInput` instead. A stream is also buffered when:
+
+- the sheet is not stored as `xl/worksheets/sheetN.xml`;
+- an entry is STORE-compressed with a data descriptor (a DEFLATE entry
+  with one streams: parts read whole are checked against their descriptor,
+  and the streamed worksheet stops at the end of its DEFLATE stream), or
+  the descriptor of a part before the sheet cannot be found;
+- the workbook is encrypted, or the requested sheet does not exist.
+
+The bytes kept for that fallback stop at `maxInputBytes`. Past it the
+fallback log is dropped and the walk goes on, so a metadata-first stream
+can exceed `maxInputBytes` and still stream. Dropping the log fails the
+read only if a fallback is needed afterwards. Two other things are held to
+`maxInputBytes` on their own: a metadata part read whole, and, without
+`DecompressionStream("deflate-raw")`, the worksheet's compressed bytes.
+
+There is no spill to disk: the library has no file system to spill to.
+On a runtime without `DecompressionStream("deflate-raw")` the worksheet's
+compressed bytes are buffered and inflated in one go, whatever the input,
+and on both `RandomAccessInput` and `ReadableStream` they count toward
+`maxInputBytes`.
 
 #### What the streaming _reader_ costs
 
