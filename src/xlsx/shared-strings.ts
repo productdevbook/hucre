@@ -93,71 +93,70 @@ function parseRunProperties(rPr: XmlElement): FontStyle {
 
   for (const child of rPr.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
-
-    switch (local) {
-      case "b":
-        font.bold = child.attrs["val"] !== "0" && child.attrs["val"] !== "false"
-        break
-      case "i":
-        font.italic = child.attrs["val"] !== "0" && child.attrs["val"] !== "false"
-        break
-      case "u": {
-        const val = child.attrs["val"]
-        if (val === "double") font.underline = "double"
-        else if (val === "singleAccounting") font.underline = "singleAccounting"
-        else if (val === "doubleAccounting") font.underline = "doubleAccounting"
-        else font.underline = true
-        break
-      }
-      case "strike":
-        font.strikethrough = child.attrs["val"] !== "0" && child.attrs["val"] !== "false"
-        break
-      case "sz":
-        if (child.attrs["val"]) font.size = Number(child.attrs["val"])
-        break
-      case "rFont":
-        if (child.attrs["val"]) font.name = child.attrs["val"]
-        break
-      case "color":
-        font.color = {}
-        if (child.attrs["rgb"]) {
-          // Strip the alpha channel positionally, matching styles.ts and
-          // the inline-string path in worksheet.ts. A `replace(/^FF/, "")`
-          // here mangled anything that merely started with FF: the 6-digit
-          // "FF0000" became "0000", and a non-opaque "80FF0000" kept its
-          // alpha, violating Color.rgb's "hex RGB without '#'". The same
-          // run parsed differently depending on whether it lived in
-          // sharedStrings.xml or an inline <is>.
-          const raw = child.attrs["rgb"]
-          font.color.rgb = raw.length === 8 ? raw.slice(2) : raw
-        }
-        if (child.attrs["theme"]) font.color.theme = Number(child.attrs["theme"])
-        if (child.attrs["tint"]) font.color.tint = Number(child.attrs["tint"])
-        if (child.attrs["indexed"]) font.color.indexed = Number(child.attrs["indexed"])
-        break
-      case "vertAlign":
-        if (child.attrs["val"] === "superscript" || child.attrs["val"] === "subscript") {
-          font.vertAlign = child.attrs["val"]
-        }
-        break
-      case "family":
-        if (child.attrs["val"]) font.family = Number(child.attrs["val"])
-        break
-      case "charset":
-        if (child.attrs["val"]) font.charset = Number(child.attrs["val"])
-        break
-      case "scheme":
-        if (
-          child.attrs["val"] === "major" ||
-          child.attrs["val"] === "minor" ||
-          child.attrs["val"] === "none"
-        ) {
-          font.scheme = child.attrs["val"]
-        }
-        break
-    }
+    applyRunFontProp(font, child.local || child.tag, child.attrs)
   }
 
   return font
+}
+
+/** Apply a run property using the same rules for shared strings and comments. */
+export function applyRunFontProp(
+  font: FontStyle,
+  local: string,
+  attrs: Record<string, string>,
+): void {
+  const val = attrs["val"]
+
+  switch (local) {
+    case "b":
+      font.bold = val !== "0" && val !== "false"
+      break
+    case "i":
+      font.italic = val !== "0" && val !== "false"
+      break
+    case "u":
+      // ST_UnderlineValues "none" is an explicit off, like b/i/strike val="0".
+      font.underline =
+        val === "double" || val === "singleAccounting" || val === "doubleAccounting"
+          ? val
+          : val !== "none"
+      break
+    case "strike":
+      font.strikethrough = val !== "0" && val !== "false"
+      break
+    case "sz":
+      if (val) font.size = Number(val)
+      break
+    case "rFont":
+      if (val) font.name = val
+      break
+    case "color": {
+      const { rgb, theme, tint, indexed } = attrs
+      font.color = {}
+      // Strip the alpha channel positionally, matching styles.ts and
+      // the inline-string path in worksheet.ts. A `replace(/^FF/, "")`
+      // here mangled anything that merely started with FF: the 6-digit
+      // "FF0000" became "0000", and a non-opaque "80FF0000" kept its
+      // alpha, violating Color.rgb's "hex RGB without '#'". The same
+      // run parsed differently depending on whether it lived in
+      // sharedStrings.xml or an inline <is>.
+      if (rgb) font.color.rgb = rgb.length === 8 ? rgb.slice(2) : rgb
+      if (theme) font.color.theme = Number(theme)
+      if (tint) font.color.tint = Number(tint)
+      if (indexed) font.color.indexed = Number(indexed)
+      break
+    }
+    case "vertAlign":
+      if (val === "superscript" || val === "subscript") font.vertAlign = val
+      break
+    case "family":
+      if (val) font.family = Number(val)
+      break
+    case "charset":
+      if (val) font.charset = Number(val)
+      break
+    case "scheme":
+      if (val === "major" || val === "minor" || val === "none") font.scheme = val
+      break
+  }
 }

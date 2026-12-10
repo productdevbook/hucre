@@ -1900,7 +1900,7 @@ function serializeColorAttrs(color: Color): Record<string, string | number> {
 // ── Rich Text Serialization ──────────────────────────────────────────
 
 /** Serialize an array of RichTextRun into the `<r>` elements of an `<is>` or a shared `<si>` */
-function serializeRichTextRuns(runs: RichTextRun[]): string[] {
+export function serializeRichTextRuns(runs: RichTextRun[]): string[] {
   const elements: string[] = []
 
   for (const run of runs) {
