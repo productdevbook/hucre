@@ -192,11 +192,11 @@ describe("parseSharedStrings — <rPr> underline", () => {
     expect(runFont('<u val="doubleAccounting"/>')?.underline).toBe("doubleAccounting")
   })
 
-  it('reads val="none" as underlined — a known lossy fallback', () => {
-    // <u val="none"/> is legal and means "not underlined", but the parser
-    // funnels every unrecognised token into `true`. Documented here so the
-    // behaviour is a deliberate choice rather than an accident.
-    expect(runFont('<u val="none"/>')?.underline).toBe(true)
+  it('reads val="none" as not underlined', () => {
+    // <u val="none"/> explicitly cancels underline, like b/i/strike val="0".
+    // Comments share this parser, so reading it as `true` underlined plain
+    // comment text on an openXlsx/saveXlsx round trip.
+    expect(runFont('<u val="none"/>')?.underline).toBe(false)
   })
 })
 

@@ -115,11 +115,11 @@ export function applyRunFontProp(
       font.italic = val !== "0" && val !== "false"
       break
     case "u":
-      if (val === "double" || val === "singleAccounting" || val === "doubleAccounting") {
-        font.underline = val
-      } else {
-        font.underline = true
-      }
+      // ST_UnderlineValues "none" is an explicit off, like b/i/strike val="0".
+      font.underline =
+        val === "double" || val === "singleAccounting" || val === "doubleAccounting"
+          ? val
+          : val !== "none"
       break
     case "strike":
       font.strikethrough = val !== "0" && val !== "false"

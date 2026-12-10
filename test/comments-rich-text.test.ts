@@ -113,6 +113,17 @@ describe("parseComments rich text", () => {
     })
   })
 
+  it('reads u val="none" as no underline and other underline values as underlined', () => {
+    const underline = (u: string) =>
+      parseComment(`<r><rPr>${u}</rPr><t>plain</t></r>`)?.richText?.[0].font?.underline
+    expect(underline('<u val="none"/>')).toBe(false)
+    expect(underline("<u/>")).toBe(true)
+    expect(underline('<u val="single"/>')).toBe(true)
+    expect(underline('<u val="double"/>')).toBe("double")
+    expect(underline('<u val="singleAccounting"/>')).toBe("singleAccounting")
+    expect(underline('<u val="doubleAccounting"/>')).toBe("doubleAccounting")
+  })
+
   it("keeps plain text and a single unformatted run plain", () => {
     const plain = { author: "Alice", text: "Plain" }
     expect(parseComment("<t>Plain</t>")).toStrictEqual(plain)
@@ -255,6 +266,23 @@ describe("openXlsx and saveXlsx comment rich text", () => {
     const workbook = await readXlsx(saved)
     expect(workbook.sheets[0].cells?.get("0,0")?.comment).toStrictEqual(styledComment)
     expect(workbook.sheets[0].cells?.get("1,0")?.comment).toStrictEqual(alertComment)
+  })
+
+  it('does not turn u val="none" into an underline on save', async () => {
+    const original = new ZipReader(await workbookWithComments(alertComment))
+    const input = new ZipWriter()
+    for (const path of original.entries()) {
+      if (path !== commentsPath) input.add(path, await original.extract(path))
+    }
+    const runs = '<r><rPr><b/><u val="none"/></rPr><t>bold only</t></r><r><t> rest</t></r>'
+    input.add(commentsPath, new TextEncoder().encode(commentsXml(commentXml(runs))))
+
+    const saved = await saveXlsx(await openXlsx(await input.build()))
+    expect(await extractComments(saved)).not.toContain("<u")
+    const workbook = await readXlsx(saved)
+    const font = workbook.sheets[0].cells?.get("0,0")?.comment?.richText?.[0].font
+    expect(font?.bold).toBe(true)
+    expect(font?.underline).toBeFalsy()
   })
 
   it("keeps an edit to comment.text when the opened comment had runs", async () => {
