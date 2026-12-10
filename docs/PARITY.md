@@ -737,7 +737,7 @@ writes 81 for tooltip text.
 — in XLSX.** OOXML uses `_xHHHH_` to encode characters XML cannot hold,
 and hucre decodes it on read. Excel disambiguates by escaping the
 underscore that opens a literal one as `_x005F_`, and so does hucre, for
-shared strings, inline strings and rich-text runs. Only an underscore
+shared strings, inline strings, rich-text runs and comments. Only an underscore
 that starts a `_xHHHH_` sequence is touched, so `snake_case_name`, `_x`
 and `x_0041_` are written exactly as given, and the text reads back
 unchanged (#666). It was once left unescaped for fear of mangling

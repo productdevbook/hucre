@@ -1,16 +1,25 @@
 // ── Comments & VML Writer ─────────────────────────────────────────────
 // Generates xl/commentsN.xml and xl/drawings/vmlDrawingN.vml for XLSX.
 
-import type { Cell } from "../_types"
-import { xmlDocument, xmlElement, xmlEscape } from "../xml/writer"
-import { cellRef } from "./worksheet-writer"
+import type { Cell, RichTextRun } from "../_types"
+import { xmlDocument, xmlElement, xmlEscapeText, xmlTextElement } from "../xml/writer"
+import { cellRef, serializeRichTextRuns } from "./worksheet-writer"
 
 // ── Types ────────────────────────────────────────────────────────────
+
+interface CommentEntry {
+  ref: string
+  row: number
+  col: number
+  author: string
+  text: string
+  richText?: RichTextRun[]
+}
 
 export interface CommentsResult {
   commentsXml: string
   vmlXml: string
-  comments: Array<{ ref: string; row: number; col: number; author: string; text: string }>
+  comments: CommentEntry[]
 }
 
 // ── Constants ────────────────────────────────────────────────────────
@@ -28,13 +37,7 @@ export function writeComments(
   sheetIndex: number,
 ): CommentsResult | null {
   // Collect comments from cells
-  const commentEntries: Array<{
-    ref: string
-    row: number
-    col: number
-    author: string
-    text: string
-  }> = []
+  const commentEntries: CommentEntry[] = []
 
   for (const [key, cell] of cells) {
     if (!cell.comment) continue
@@ -44,9 +47,16 @@ export function writeComments(
     const col = parseInt(colStr, 10)
     const ref = cellRef(row, col)
     const author = cell.comment.author ?? ""
-    const text = cell.comment.text
-
-    commentEntries.push({ ref, row, col, author, text })
+    const { text, richText } = cell.comment
+    const entry: CommentEntry = { ref, row, col, author, text }
+    const runsText = richText?.length ? richText.map((run) => run.text).join("") : undefined
+    // Excel splits most notes into runs, so openXlsx fills richText. A caller
+    // who edits or clears only comment.text must not get the old runs back:
+    // keep richText only when its runs still spell comment.text verbatim.
+    if (runsText !== undefined && text === runsText) {
+      entry.richText = richText
+    }
+    commentEntries.push(entry)
   }
 
   if (commentEntries.length === 0) return null
@@ -73,14 +83,12 @@ export function writeComments(
 
 // ── Comments XML Builder ─────────────────────────────────────────────
 
-function buildCommentsXml(
-  entries: Array<{ ref: string; author: string; text: string }>,
-  authorMap: Map<string, number>,
-): string {
+function buildCommentsXml(entries: CommentEntry[], authorMap: Map<string, number>): string {
   // Build <authors> section
   const authorElements: string[] = []
   for (const [authorName] of authorMap) {
-    authorElements.push(xmlElement("author", undefined, xmlEscape(authorName)))
+    // Authors share OOXML string escaping but use their own element without xml:space.
+    authorElements.push(xmlElement("author", undefined, xmlEscapeText(authorName)))
   }
   const authorsXml = xmlElement("authors", undefined, authorElements)
 
@@ -88,9 +96,10 @@ function buildCommentsXml(
   const commentElements: string[] = []
   for (const entry of entries) {
     const authorId = authorMap.get(entry.author) ?? 0
-    const textXml = xmlElement("text", undefined, [
-      xmlElement("r", undefined, [xmlElement("t", undefined, xmlEscape(entry.text))]),
-    ])
+    const textRuns = entry.richText
+      ? serializeRichTextRuns(entry.richText)
+      : [xmlElement("r", undefined, [xmlTextElement(entry.text)])]
+    const textXml = xmlElement("text", undefined, textRuns)
     commentElements.push(xmlElement("comment", { ref: entry.ref, authorId }, [textXml]))
   }
   const commentListXml = xmlElement("commentList", undefined, commentElements)
