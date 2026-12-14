@@ -241,10 +241,10 @@ export function r1c1ToA1(formula: string, currentRow: number, currentCol: number
  * Replaces all A1 references in the formula string.
  */
 export function a1ToR1C1(formula: string, currentRow?: number, currentCol?: number): string {
-  // Match A1 patterns: $A$1, A1, $A1, A$1, AA100 — but skip refs inside
+  // Match A1 patterns: $A$1, A1, $A1, A$1, AA100, either case of letters (#698) — but skip refs inside
   // function names ("LOG10") and string literals ("AB1").
   return replaceA1Refs(formula, (ref) => {
-    const m = /(\$?)([A-Z]{1,3})(\$?)(\d+)/.exec(ref)!
+    const m = /(\$?)([A-Za-z]{1,3})(\$?)(\d+)/.exec(ref)!
     const colDollar = m[1]
     const colLetters = m[2]
     const rowDollar = m[3]

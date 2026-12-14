@@ -71,12 +71,14 @@ function shiftRef(ref: string, rowDelta: number, colDelta: number): string | und
  * The boundary rules are `A1_REF_TOKEN`'s — a capture rather than a
  * lookbehind, because Safari < 16.4 throws on lookbehind at module load
  * (#591); a preceding identifier character or apostrophe rejects the
- * match, and so does a following one. A cell reference never matches:
- * its digits sit before the `:`.
+ * match, and so does a following one. A following `!` or `.` rejects
+ * it as well: `A:B!A1` is a 3-D span of sheets named A and B, not a
+ * whole-column range, and neither separator ever follows a real one
+ * (#698). A cell reference never matches: its digits sit before the `:`.
  */
 const WHOLE_COLUMN_TOKEN =
-  /(^|[^A-Za-z0-9_$'])(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})(?![A-Za-z0-9_(])/g
-const WHOLE_ROW_TOKEN = /(^|[^A-Za-z0-9_$'])(\$?)(\d+):(\$?)(\d+)(?![A-Za-z0-9_(])/g
+  /(^|[^A-Za-z0-9_$'])(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})(?![A-Za-z0-9_(!.])/g
+const WHOLE_ROW_TOKEN = /(^|[^A-Za-z0-9_$'])(\$?)(\d+):(\$?)(\d+)(?![A-Za-z0-9_(!.])/g
 
 /**
  * `letterToCol` reads both cases; this writes the same case back, so a

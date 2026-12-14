@@ -176,4 +176,13 @@ describe("resolveSharedFormula", () => {
 
     expect(resolveSharedFormula(sheets[0]!, 1, 1)).toBeUndefined()
   })
+
+  it("never shifts a 3-D sheet span that looks like a whole-column range", async () => {
+    // Sheets named A and B: `A:B` is a span of sheets, so a fill-across
+    // must move only the reference after the `!` (#698).
+    const data = `<row r="1"><c r="D1"><f t="shared" ref="D1:E1" si="0">SUM(A:B!A1)</f></c><c r="E1"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 0, 4)).toBe("SUM(A:B!B1)")
+  })
 })
