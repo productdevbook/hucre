@@ -123,6 +123,17 @@ describe("resolveSharedFormula", () => {
     expect(resolveSharedFormula(sheets[0]!, 1, 1)).toBeUndefined()
   })
 
+  it("returns undefined when the master's ref has more than two components", async () => {
+    // `B1:B2:Z99` is not a range the format can have written; dropping
+    // the third component would guess at the group's shape (#698).
+    const data =
+      `<row r="1"><c r="B1"><f t="shared" ref="B1:B2:Z99" si="0">A1*2</f></c></row>` +
+      `<row r="2"><c r="B2"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 1, 1)).toBeUndefined()
+  })
+
   it("returns undefined for a cell that is not a text-less follower", async () => {
     const data =
       `<row r="1"><c r="B1"><f t="shared" ref="B1:B3" si="0">A1*2</f></c><c r="C1"><f>A1+1</f></c></row>` +
@@ -246,5 +257,37 @@ describe("resolveSharedFormula", () => {
     const { sheets } = await readXlsx(await workbook(data))
 
     expect(resolveSharedFormula(sheets[0]!, 1, 1)).toBe('"T[A1]"&B2')
+  })
+
+  it("never shifts a reference-shaped word inside a quoted sheet name", async () => {
+    // The sheet is named "Data Q1"; a space inside the quotes can hide a
+    // reference-shaped word, and only the reference after the `!` shifts (#698).
+    const data =
+      `<row r="1"><c r="B1"><f t="shared" ref="B1:B2" si="0">'Data Q1'!A1</f></c></row>` +
+      `<row r="2"><c r="B2"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 1, 1)).toBe("'Data Q1'!A2")
+  })
+
+  it("never shifts a whole-range-shaped word inside a quoted sheet name", async () => {
+    // The sheet is named "Data A:A"; a fill-across moves the reference
+    // after the `!` only (#698).
+    const data = `<row r="1"><c r="B1"><f t="shared" ref="B1:C1" si="0">'Data A:A'!A1</f></c><c r="C1"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 0, 2)).toBe("'Data A:A'!B1")
+  })
+
+  it("translates unqualified bracket forms as plain code", async () => {
+    // A stored formula always carries its table name, so an unqualified
+    // bracket is not a structured reference a writer produces; its
+    // contents translate like any other code.
+    const data =
+      `<row r="1"><c r="B1"><f t="shared" ref="B1:B2" si="0">[@A1]+B1</f></c></row>` +
+      `<row r="2"><c r="B2"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 1, 1)).toBe("[@A2]+B2")
   })
 })

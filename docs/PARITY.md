@@ -115,11 +115,15 @@ the same text-less form, so a round trip preserves the group exactly.
 The text a person sees in Excel is a translation of the master's formula
 to the follower's position, which needs no formula engine:
 `resolveSharedFormula(sheet, row, col)` shifts the master's relative
-references and returns that text. String literals and structured
-references (`Table1[A1]` — the brackets name a column, and a column can be
-headed "A1") pass through untouched. It returns `undefined` — never a
-guess — when the pairing cannot be established (no master carries the
-follower's `si`, two do, the master carries no `ref` of its own, the
+references and returns that text. String literals, quoted sheet names
+(`'Data Q1'` — a space inside the quotes can hide a reference-shaped
+word) and structured references pass through untouched; a structured
+reference in a stored formula always carries its table name (`Table1[A1]`
+names a column, and a column can be headed "A1"), while unqualified
+bracket forms (`[@A1]`) are not a shape a writer produces and translate
+as plain code. It returns `undefined` — never a guess — when the pairing
+cannot be established (no master carries the follower's `si`, two do, the
+master carries no `ref` of its own, the master's `ref` is malformed, the
 follower lies outside the group's range, or the translation leaves the
 sheet), which is how a consumer tells a corrupt group from a healthy
 follower.

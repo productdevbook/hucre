@@ -31,8 +31,12 @@
 // follower.
 //
 // Structured references pass through verbatim, the way string literals
-// do: `Table1[A1]` names a column, and the brackets are no place to be
-// shifting references.
+// and quoted sheet names do: `Table1[A1]` names a column — and a space
+// inside a quoted sheet name can hide a reference-shaped word, so
+// `'Data Q1'` is no place to be shifting references either. A stored
+// formula always carries its table name; an unqualified bracket
+// (`[@A1]`) is not a shape a writer produces and translates as plain
+// code, like any other non-Excel input.
 
 import type { Cell, Sheet } from "../_types"
 import { colToLetter, isInRange, letterToCol, parseRange, replaceA1Refs } from "../cell-utils"
@@ -169,18 +173,21 @@ interface FormulaPart {
 }
 
 /**
- * Split a formula into {@link FormulaPart}s. String literals are the
- * same tokens the translation passes split on. A structured reference
- * — `TableName[...]`, nested brackets included — is found in the code
- * spans between them by scanning to its matching `]`: the brackets name
- * columns and items, not cells, and a column can be headed `A1` or a
- * column range spelled `A:B`, so a fill must not shift either. A `[` that
- * never closes is not a reference Excel can have written; the code
- * after it stays translatable.
+ * Split a formula into {@link FormulaPart}s. String literals and quoted
+ * sheet names are verbatim spans — a single quote in Excel formula text
+ * only ever quotes a sheet name, so a space inside the quotes can hide
+ * a reference-shaped word (`'Data Q1'`), and the `!`/`.` after the name
+ * stays translatable. A structured reference — `TableName[...]`, nested
+ * brackets included — is found in the code spans between them by
+ * scanning to its matching `]`: the brackets name columns and items,
+ * not cells, and a column can be headed `A1` or a column range spelled
+ * `A:B`, so a fill must not shift either. A `[` that never closes is not
+ * a reference Excel can have written; the code after it stays
+ * translatable.
  */
 function splitFormulaParts(formula: string): FormulaPart[] {
   const parts: FormulaPart[] = []
-  const spans = formula.split(/("(?:[^"]|"")*")/)
+  const spans = formula.split(/("(?:[^"]|"")*"|'(?:[^']|'')*'(?=[.!]))/)
   for (let i = 0; i < spans.length; i++) {
     if (i % 2 === 1) {
       parts.push({ text: spans[i]!, verbatim: true })
@@ -269,6 +276,10 @@ export function resolveSharedFormula(sheet: Sheet, row: number, col: number): st
   // shapes — the reader's leniency stays, but the pairing cannot be
   // established.
   if (!master.formulaRef) return undefined
+  // A ref has at most two components; a third (`B1:B2:Z99`) is not a
+  // range the format can have written, and dropping it would guess at
+  // the group's shape.
+  if (master.formulaRef.split(":").length > 2) return undefined
   const range = parseRange(master.formulaRef)
   if (!isInRange(row, col, range)) return undefined
 
