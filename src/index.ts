@@ -12,6 +12,7 @@ export { link } from "./xlsx/hyperlink"
 export { openXlsx, saveXlsx } from "./xlsx/roundtrip"
 export type { RoundtripWorkbook } from "./xlsx/roundtrip"
 export { hashSheetPassword } from "./xlsx/password"
+export { resolveSharedFormula } from "./xlsx/shared-formula"
 export { calculateColumnWidth, measureValueWidth, calculateRowHeight } from "./xlsx/auto-size"
 // ── Low-level OOXML part parsers ───────────────────────────────────
 //

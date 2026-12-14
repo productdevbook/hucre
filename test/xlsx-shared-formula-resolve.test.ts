@@ -1,0 +1,124 @@
+import { describe, expect, it } from "vitest"
+import { ZipWriter } from "../src/zip/writer"
+import { readXlsx } from "../src/xlsx/reader"
+import { resolveSharedFormula } from "../src/xlsx/shared-formula"
+
+// A shared-formula follower carries no text of its own; the text a
+// person sees in Excel is the master's formula translated to the
+// follower's position. These hold `resolveSharedFormula` to that
+// translation, and to `undefined` — never a guess — for every
+// corrupt-group shape.
+
+const enc = new TextEncoder()
+const NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+const R = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+const REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+async function workbook(sheetData: string): Promise<Uint8Array> {
+  const zip = new ZipWriter()
+  const parts: Record<string, string> = {
+    "[Content_Types].xml":
+      `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+      `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
+      `<Default Extension="xml" ContentType="application/xml"/></Types>`,
+    "_rels/.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+    "xl/workbook.xml": `<?xml version="1.0"?><workbook ${NS} ${R}><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+    "xl/_rels/workbook.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
+    "xl/worksheets/sheet1.xml": `<?xml version="1.0"?><worksheet ${NS} ${R}><sheetData>${sheetData}</sheetData></worksheet>`,
+  }
+  for (const [path, content] of Object.entries(parts)) zip.add(path, enc.encode(content))
+  return zip.build()
+}
+
+// The shape a customer workbook actually had: a fill-down group whose
+// master mixes a relative column with absolute anchors.
+const FILL_DOWN =
+  `<row r="36"><c r="C36"><v>5</v></c><c r="E36"><f t="shared" ref="E36:E44" si="0">C36/($C$21+($C$33*2))</f><v>0.23</v></c></row>` +
+  `<row r="37"><c r="E37"><f t="shared" si="0"/><v>0.2</v></c></row>` +
+  `<row r="38"><c r="E38"><f t="shared" si="0"/></c></row>`
+
+describe("resolveSharedFormula", () => {
+  it("translates a fill-down group to the follower's position", async () => {
+    const { sheets } = await readXlsx(await workbook(FILL_DOWN))
+    const sheet = sheets[0]!
+
+    // The master needs no resolving — its text is already in cell.formula.
+    expect(resolveSharedFormula(sheet, 36, 4)).toBe("C37/($C$21+($C$33*2))") // one down: C shifts, $C$ stays
+    expect(resolveSharedFormula(sheet, 37, 4)).toBe("C38/($C$21+($C$33*2))") // and the next one, cached value or not
+  })
+
+  it("keeps absolutes and shifts both ends of a range", async () => {
+    const data =
+      `<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="shared" ref="B1:B3" si="0">SUM($A$1:B1)</f><v>1</v></c></row>` +
+      `<row r="2"><c r="B2"><f t="shared" si="0"/></c></row>` +
+      `<row r="3"><c r="B3"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 2, 1)).toBe("SUM($A$1:B3)")
+  })
+
+  it("shifts sheet-qualified refs, quoted or not, and leaves the qualifier alone", async () => {
+    const data =
+      `<row r="1"><c r="C1"><f t="shared" ref="C1:C2" si="0">'My Sheet'!A1+Sheet2!A1</f></c></row>` +
+      `<row r="2"><c r="C2"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 1, 2)).toBe("'My Sheet'!A2+Sheet2!A2")
+  })
+
+  it("leaves function names and string literals alone", async () => {
+    const data =
+      `<row r="1"><c r="D1"><f t="shared" ref="D1:D2" si="0">LOG10(A1)&amp;"A1"&amp;ATAN2(A1,A1)</f></c></row>` +
+      `<row r="2"><c r="D2"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 1, 3)).toBe('LOG10(A2)&"A1"&ATAN2(A2,A2)')
+  })
+
+  it("returns undefined when no master carries the follower's si", async () => {
+    const data = `<row r="1"><c r="B1"><f t="shared" si="7"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 0, 1)).toBeUndefined()
+  })
+
+  it("returns undefined when two masters share one si", async () => {
+    const data =
+      `<row r="1"><c r="B1"><f t="shared" ref="B1:B2" si="0">A1*2</f></c><c r="C1"><f t="shared" ref="C1:C2" si="0">A1*3</f></c></row>` +
+      `<row r="2"><c r="B2"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 1, 1)).toBeUndefined()
+  })
+
+  it("returns undefined when the follower lies outside the master's ref", async () => {
+    const data =
+      `<row r="1"><c r="B1"><f t="shared" ref="B1:B2" si="0">A1*2</f></c></row>` +
+      `<row r="3"><c r="B3"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 2, 1)).toBeUndefined()
+  })
+
+  it("returns undefined when the translation leaves the sheet", async () => {
+    // A master at B5 whose formula names A1, with a follower three rows
+    // above it: A1 would have to shift to A-2, so the group cannot exist.
+    const data =
+      `<row r="5"><c r="B5"><f t="shared" ref="B2:B5" si="0">A1</f></c></row>` +
+      `<row r="2"><c r="B2"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 1, 1)).toBeUndefined()
+  })
+
+  it("returns undefined for a cell that is not a text-less follower", async () => {
+    const data =
+      `<row r="1"><c r="B1"><f t="shared" ref="B1:B3" si="0">A1*2</f></c><c r="C1"><f>A1+1</f></c></row>` +
+      `<row r="2"><c r="B2"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 0, 1)).toBeUndefined() // the master: its text is already in formula
+    expect(resolveSharedFormula(sheets[0]!, 0, 2)).toBeUndefined() // an explicit formula, not a follower
+    expect(resolveSharedFormula(sheets[0]!, 5, 5)).toBeUndefined() // no cell there
+  })
+})

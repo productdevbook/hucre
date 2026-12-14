@@ -104,6 +104,23 @@ and does not survive being opened in Excel.** Set it when something other
 than Excel will read the file — a second tool, a diff, hucre itself — and
 do not rely on it as the number a person will see.
 
+### A shared-formula follower's text is derived, not stored
+
+A formula filled down or across is one group: the first cell carries the
+text and the group's range, and every other cell carries only
+`<f t="shared" si="N"/>`. Reading keeps the follower — with `formula: ""`
+— because that is what the file stores, and writing a follower back emits
+the same text-less form, so a round trip preserves the group exactly.
+
+The text a person sees in Excel is a translation of the master's formula
+to the follower's position, which needs no formula engine:
+`resolveSharedFormula(sheet, row, col)` shifts the master's relative
+references and returns that text. It returns `undefined` — never a guess
+— when the pairing cannot be established (no master carries the
+follower's `si`, two do, the follower lies outside the group's range, or
+the translation leaves the sheet), which is how a consumer tells a
+corrupt group from a healthy follower.
+
 ### Numbers are written at full precision, not Excel's 15 digits
 
 `1e21` is written `1e+21` and `0.1 + 0.2` is written
