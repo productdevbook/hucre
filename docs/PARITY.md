@@ -117,11 +117,11 @@ to the follower's position, which needs no formula engine:
 `resolveSharedFormula(sheet, row, col)` shifts the master's relative
 references and returns that text. String literals, quoted sheet names
 (`'Data Q1'` — a space inside the quotes can hide a reference-shaped
-word) and structured references pass through untouched; a structured
-reference in a stored formula always carries its table name (`Table1[A1]`
-names a column, and a column can be headed "A1"), while unqualified
-bracket forms (`[@A1]`) are not a shape a writer produces and translate
-as plain code. It returns `undefined` — never a guess — when the pairing
+word) and structured references pass through untouched — `Table1[A1]`
+names a column, and a column can be headed "A1", escapes included: a
+doubled apostrophe and a `'` before a bracket are part of the header. An
+unqualified bracket form translates as plain code, because without its
+table there is no column it could name. It returns `undefined` — never a guess — when the pairing
 cannot be established (no master carries the follower's `si`, two do, the
 master carries no `ref` of its own, the master's `ref` is malformed, the
 follower lies outside the group's range, or the translation leaves the

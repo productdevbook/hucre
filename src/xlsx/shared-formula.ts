@@ -31,12 +31,12 @@
 // follower.
 //
 // Structured references pass through verbatim, the way string literals
-// and quoted sheet names do: `Table1[A1]` names a column — and a space
-// inside a quoted sheet name can hide a reference-shaped word, so
-// `'Data Q1'` is no place to be shifting references either. A stored
-// formula always carries its table name; an unqualified bracket
-// (`[@A1]`) is not a shape a writer produces and translates as plain
-// code, like any other non-Excel input.
+// and quoted sheet names do: `Table1[A1]` names a column — escapes and
+// all, a doubled apostrophe and a `'` before a bracket being part of
+// the header — and a space inside a quoted sheet name can hide a
+// reference-shaped word, so `'Data Q1'` is no place to be shifting
+// references either. An unqualified bracket (`[@A1]`) translates as
+// plain code: without its table there is no column it could name.
 
 import type { Cell, Sheet } from "../_types"
 import { colToLetter, isInRange, letterToCol, parseRange, replaceA1Refs } from "../cell-utils"
@@ -90,13 +90,19 @@ const WHOLE_COLUMN_TOKEN =
 const WHOLE_ROW_TOKEN = /(^|[^A-Za-z0-9_$'])(\$?)(\d+):(\$?)(\d+)(?![A-Za-z0-9_(!.])/g
 
 /**
- * A structured reference's opening — a table name and its `[`. The name
- * is an identifier (the same class the other tokens reject as a
- * boundary), and the leading prefix group rejects a preceding one, so
- * only a name that stands on its own starts a span. `(` after the name
- * would be a function call and never matches; the bracket is required.
+ * A table name followed by its opening bracket, matched stickily at a
+ * known position. The name is an identifier (the same class the other
+ * tokens reject as a boundary); a `(` after the name would be a
+ * function call and never matches, because the bracket is required.
  */
-const STRUCTURED_REF_START = /(^|[^A-Za-z0-9_$'.!])([A-Za-z_\\][A-Za-z0-9_.\\]*\[)/g
+const NAME_BRACKET = /[A-Za-z_\\][A-Za-z0-9_.\\]*\[/y
+
+/**
+ * The character classes that make the previous one an identifier or a
+ * qualifier: a name directly after one of these is part of it, or of a
+ * sheet reference, and does not start a span.
+ */
+const PRE_NAME = /[A-Za-z0-9_$'.!]/
 
 /**
  * `letterToCol` reads both cases; this writes the same case back, so a
@@ -168,64 +174,132 @@ function shiftWholeRefs(
  */
 interface FormulaPart {
   text: string
-  /** A string literal or a structured reference — never translated. */
+  /** A string literal, a structured reference or a quoted sheet name — never translated. */
   verbatim: boolean
 }
 
 /**
- * Split a formula into {@link FormulaPart}s. String literals and quoted
- * sheet names are verbatim spans — a single quote in Excel formula text
- * only ever quotes a sheet name, so a space inside the quotes can hide
- * a reference-shaped word (`'Data Q1'`), and the `!`/`.` after the name
- * stays translatable. A structured reference — `TableName[...]`, nested
- * brackets included — is found in the code spans between them by
- * scanning to its matching `]`: the brackets name columns and items,
- * not cells, and a column can be headed `A1` or a column range spelled
- * `A:B`, so a fill must not shift either. A `[` that never closes is not
- * a reference Excel can have written; the code after it stays
- * translatable.
+ * Split a formula into {@link FormulaPart}s by scanning it in context:
+ * a string literal, a structured reference or a quoted sheet name is
+ * taken whole and verbatim, and only the code between them translates.
+ * Scanning in context is the point — the patterns interact. A doubled
+ * apostrophe inside a column name (`O''.A1`, the writer's own escape
+ * for a column headed "O'.A1") would read as a quoted sheet name to a
+ * blind split; an escaped bracket (`A1']B1]`, a column headed "A1]B1")
+ * would end the span early.
+ *
+ * A structured reference's brackets are matched by depth, with every
+ * apostrophe escape — a doubled apostrophe, a `'` before a bracket —
+ * counted as content, not structure. The brackets name columns and
+ * items, not cells, and a column can be headed `A1` or a column range
+ * spelled `A:B`, so a fill must not shift either. A `[` that never
+ * closes is not a reference Excel can have written; the code after it
+ * stays translatable. A single quote in Excel formula text only ever
+ * quotes a sheet name — a space inside can hide a reference-shaped word
+ * (`'Data Q1'`) — and the `!`/`.` after the name stays translatable; a
+ * quote that closes on anything else is a stray and stays plain.
  */
 function splitFormulaParts(formula: string): FormulaPart[] {
   const parts: FormulaPart[] = []
-  const spans = formula.split(/("(?:[^"]|"")*"|'(?:[^']|'')*'(?=[.!]))/)
-  for (let i = 0; i < spans.length; i++) {
-    if (i % 2 === 1) {
-      parts.push({ text: spans[i]!, verbatim: true })
-      continue
+  let plain = ""
+  const pushPlain = () => {
+    if (plain) {
+      parts.push({ text: plain, verbatim: false })
+      plain = ""
     }
-    const code = spans[i]!
-    let plain = ""
-    let at = 0
-    STRUCTURED_REF_START.lastIndex = 0
-    for (let m = STRUCTURED_REF_START.exec(code); m; m = STRUCTURED_REF_START.exec(code)) {
-      const nameStart = m.index + m[1]!.length
-      let depth = 0
-      let close = -1
-      for (let j = nameStart + m[2]!.length - 1; j < code.length; j++) {
-        if (code[j] === "[") depth++
-        else if (code[j] === "]") {
-          depth--
-          if (depth === 0) {
-            close = j
-            break
+  }
+  let i = 0
+  while (i < formula.length) {
+    // String literal: `"` … `"` with `""` doubling.
+    if (formula[i] === '"') {
+      let j = i + 1
+      let closed = false
+      while (j < formula.length) {
+        if (formula[j] === '"') {
+          if (formula[j + 1] === '"') {
+            j += 2
+            continue
           }
+          closed = true
+          break
         }
+        j++
       }
-      if (close < 0) {
-        // Unbalanced: not a span — keep scanning after the bracket.
-        STRUCTURED_REF_START.lastIndex = m.index + m[0].length
+      if (closed) {
+        pushPlain()
+        parts.push({ text: formula.slice(i, j + 1), verbatim: true })
+        i = j + 1
         continue
       }
-      plain += code.slice(at, nameStart)
-      if (plain) parts.push({ text: plain, verbatim: false })
-      plain = ""
-      parts.push({ text: code.slice(nameStart, close + 1), verbatim: true })
-      at = close + 1
-      STRUCTURED_REF_START.lastIndex = at
+      // Unterminated: not a literal; the quote stays plain code.
+      plain += formula[i]
+      i++
+      continue
     }
-    plain += code.slice(at)
-    if (plain) parts.push({ text: plain, verbatim: false })
+
+    // Structured reference: a name that stands on its own, then a
+    // bracketed span closed by depth, apostrophe escapes included.
+    NAME_BRACKET.lastIndex = i
+    if (NAME_BRACKET.test(formula) && (i === 0 || !PRE_NAME.test(formula[i - 1]!))) {
+      let depth = 1
+      let j = NAME_BRACKET.lastIndex
+      while (j < formula.length) {
+        if (formula[j] === "'") {
+          // An escape: the next character is content, not structure.
+          j += 2
+          continue
+        }
+        if (formula[j] === "[") depth++
+        else if (formula[j] === "]") {
+          depth--
+          if (depth === 0) break
+        }
+        j++
+      }
+      if (j < formula.length) {
+        pushPlain()
+        parts.push({ text: formula.slice(i, j + 1), verbatim: true })
+        i = j + 1
+        continue
+      }
+      // Unbalanced: not a span — the name and bracket stay plain, and
+      // the scan continues inside them.
+      plain += formula[i]
+      i++
+      continue
+    }
+
+    // Quoted sheet name: `'…'` before `!` or the dot-dialect separator.
+    if (formula[i] === "'") {
+      let j = i + 1
+      let closed = false
+      while (j < formula.length) {
+        if (formula[j] === "'") {
+          if (formula[j + 1] === "'") {
+            j += 2
+            continue
+          }
+          closed = true
+          break
+        }
+        j++
+      }
+      if (closed && (formula[j + 1] === "!" || formula[j + 1] === ".")) {
+        pushPlain()
+        parts.push({ text: formula.slice(i, j + 1), verbatim: true })
+        i = j + 1
+        continue
+      }
+      // A stray or unterminated quote stays plain code.
+      plain += formula[i]
+      i++
+      continue
+    }
+
+    plain += formula[i]
+    i++
   }
+  pushPlain()
   return parts
 }
 
@@ -280,6 +354,16 @@ export function resolveSharedFormula(sheet: Sheet, row: number, col: number): st
   // range the format can have written, and dropping it would guess at
   // the group's shape.
   if (master.formulaRef.split(":").length > 2) return undefined
+  // Each endpoint must name a cell the sheet can hold: `XFE2` is past
+  // the last column and row 1048577 past the last row, and row 0 does
+  // not exist — reading it as -1 would widen the group below the
+  // sheet. None is a range the format can have written.
+  for (const endpoint of master.formulaRef.split(":")) {
+    const parts = REF_PARTS.exec(endpoint)
+    if (!parts) return undefined
+    const endRow = Number(parts[4])
+    if (endRow < 1 || endRow - 1 > MAX_ROW || letterToCol(parts[2]!) > MAX_COL) return undefined
+  }
   const range = parseRange(master.formulaRef)
   if (!isInRange(row, col, range)) return undefined
 

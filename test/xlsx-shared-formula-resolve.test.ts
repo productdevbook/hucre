@@ -290,4 +290,59 @@ describe("resolveSharedFormula", () => {
 
     expect(resolveSharedFormula(sheets[0]!, 1, 1)).toBe("[@A2]+B2")
   })
+
+  it("keeps an escaped closing bracket inside a structured reference", async () => {
+    // `A1']B1]` is a column headed "A1]B1" — the `'` escapes the bracket,
+    // which is therefore not the span's end (#698).
+    const data =
+      `<row r="1"><c r="B1"><f t="shared" ref="B1:B2" si="0">SUM(Table1[A1']B1])</f></c></row>` +
+      `<row r="2"><c r="B2"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 1, 1)).toBe("SUM(Table1[A1']B1])")
+  })
+
+  it("keeps a doubled apostrophe in a column name intact", async () => {
+    // The writer itself doubles apostrophes in column names, so
+    // `O''.A1` is a column headed "O'.A1" — the header stays, the
+    // standalone reference shifts (#698).
+    const data =
+      `<row r="1"><c r="B1"><f t="shared" ref="B1:B2" si="0">SUM(Table1[O''.A1])+A1</f></c></row>` +
+      `<row r="2"><c r="B2"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 1, 1)).toBe("SUM(Table1[O''.A1])+A2")
+  })
+
+  it("returns undefined when the master's ref names a column off the sheet", async () => {
+    // XFE is past the last column; a range the sheet cannot hold is not
+    // one the format can have written (#698).
+    const data =
+      `<row r="1"><c r="B1"><f t="shared" ref="B1:XFE2" si="0">A1*2</f></c></row>` +
+      `<row r="2"><c r="B2"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 1, 1)).toBeUndefined()
+  })
+
+  it("returns undefined when the master's ref names a row off the sheet", async () => {
+    // 1048577 is past the last row (#698).
+    const data =
+      `<row r="1"><c r="B1"><f t="shared" ref="B1:B1048577" si="0">A1*2</f></c></row>` +
+      `<row r="2"><c r="B2"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 1, 1)).toBeUndefined()
+  })
+
+  it("returns undefined when the master's ref names a nonexistent row zero", async () => {
+    // Row 0 does not exist; reading it as row -1 would widen the range
+    // below the sheet (#698).
+    const data =
+      `<row r="1"><c r="B1"><f t="shared" ref="B0:B2" si="0">A1*2</f></c></row>` +
+      `<row r="2"><c r="B2"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 1, 1)).toBeUndefined()
+  })
 })
