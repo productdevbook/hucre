@@ -179,6 +179,7 @@ describe("hucre/xlsx", () => {
         "colToLetter",
         "cellRef",
         "rangeRef",
+        "resolveSharedFormula",
         "link",
         "hashSheetPassword",
       ],

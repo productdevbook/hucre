@@ -3,6 +3,7 @@
 
 export { readXlsx } from "./xlsx/reader"
 export { writeXlsx } from "./xlsx/writer"
+export { resolveSharedFormula } from "./xlsx/shared-formula"
 export { readXlsb } from "./xlsx/xlsb/reader"
 export { readXls } from "./xls/reader"
 export { streamXlsRows } from "./xls/stream-reader"
