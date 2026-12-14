@@ -121,4 +121,59 @@ describe("resolveSharedFormula", () => {
     expect(resolveSharedFormula(sheets[0]!, 0, 2)).toBeUndefined() // an explicit formula, not a follower
     expect(resolveSharedFormula(sheets[0]!, 5, 5)).toBeUndefined() // no cell there
   })
+
+  it("shifts lowercase references, preserving their case", async () => {
+    const data =
+      `<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="shared" ref="B1:B2" si="0">a1*2</f><v>2</v></c></row>` +
+      `<row r="2"><c r="B2"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 1, 1)).toBe("a2*2")
+  })
+
+  it("never shifts a quoted sheet name that looks like a reference", async () => {
+    const data =
+      `<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="shared" ref="B1:B2" si="0">'A1'!A1</f></c></row>` +
+      `<row r="2"><c r="B2"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    // The sheet is named "A1"; only the reference after the ! shifts.
+    expect(resolveSharedFormula(sheets[0]!, 1, 1)).toBe("'A1'!A2")
+  })
+
+  it("shifts whole-row references on fill-down and leaves whole-column ones alone", async () => {
+    const data =
+      `<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="shared" ref="B1:B2" si="0">SUM(A:A)+SUM(1:1)</f></c></row>` +
+      `<row r="2"><c r="B2"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 1, 1)).toBe("SUM(A:A)+SUM(2:2)")
+  })
+
+  it("shifts whole-column references on fill-across and leaves whole-row ones alone", async () => {
+    const data = `<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="shared" ref="B1:C1" si="0">SUM(A:A)+SUM(1:1)</f></c><c r="C1"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 0, 2)).toBe("SUM(B:B)+SUM(1:1)")
+  })
+
+  it("keeps absolute whole ranges where they are", async () => {
+    const data =
+      `<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="shared" ref="B1:B2" si="0">SUM($A:$A)+SUM($1:$1)</f></c></row>` +
+      `<row r="2"><c r="B2"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 1, 1)).toBe("SUM($A:$A)+SUM($1:$1)")
+  })
+
+  it("returns undefined when a whole-row shift leaves the sheet", async () => {
+    // A master at B5 whose formula sums rows 1:2, with a follower three
+    // rows above it: the rows would shift to 1-3, so the group cannot exist.
+    const data =
+      `<row r="5"><c r="B5"><f t="shared" ref="B2:B5" si="0">SUM(1:2)</f></c></row>` +
+      `<row r="2"><c r="B2"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 1, 1)).toBeUndefined()
+  })
 })

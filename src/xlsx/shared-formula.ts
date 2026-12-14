@@ -12,8 +12,11 @@
 // The text is derivable without a formula engine: the master's formula
 // is stored relative to the master cell, so a follower's formula is the
 // master's with every relative reference shifted by the distance
-// between the two cells. `resolveSharedFormula` does that translation
-// and nothing else. It deliberately does not change the model: the
+// between the two cells. Whole-column and whole-row references carry
+// only one of the two axes — a fill-down shifts `1:1` and leaves `A:A`,
+// a fill-across the reverse — and a reference spelled lowercase stays
+// lowercase (#698). `resolveSharedFormula` does that translation and
+// nothing else. It deliberately does not change the model: the
 // writer emits a follower as a text-less `<f t="shared" si/>`, so a
 // reader that filled the text in would make every read→write round
 // trip emit followers carrying text Excel never wrote.
@@ -29,8 +32,12 @@
 import type { Cell, Sheet } from "../_types"
 import { colToLetter, isInRange, letterToCol, parseRange, replaceA1Refs } from "../cell-utils"
 
-/** One A1 reference as matched inside a formula: `$A$1`, `B$2`, `C3`. */
-const REF_PARTS = /^(\$?)([A-Z]{1,3})(\$?)([0-9]+)$/
+/**
+ * One A1 reference as handed to the shift: `$A$1`, `B$2`, `C3` — either
+ * case of letters, since a hand-authored file can spell a reference `a1`
+ * the same as `A1` (#698).
+ */
+const REF_PARTS = /^(\$?)([A-Za-z]{1,3})(\$?)([0-9]+)$/
 
 /** The sheet is 1048576 rows by 16384 columns; a ref outside it is not a ref. */
 const MAX_ROW = 1_048_575
@@ -38,8 +45,9 @@ const MAX_COL = 16_383
 
 /**
  * Shift one A1 reference by a cell distance. Absolute (`$`) parts stay
- * where they were; a shift that leaves the sheet returns `undefined`,
- * because the group the file describes cannot exist.
+ * where they were, a lowercase reference keeps its spelling, and a shift
+ * that leaves the sheet returns `undefined`, because the group the file
+ * describes cannot exist.
  */
 function shiftRef(ref: string, rowDelta: number, colDelta: number): string | undefined {
   const parts = REF_PARTS.exec(ref)
@@ -50,7 +58,88 @@ function shiftRef(ref: string, rowDelta: number, colDelta: number): string | und
   const nextCol = colAbs ? col : col + colDelta
   const nextRow = rowAbs ? row : row + rowDelta
   if (nextCol < 0 || nextCol > MAX_COL || nextRow < 0 || nextRow > MAX_ROW) return undefined
-  return `${colAbs}${colToLetter(nextCol)}${rowAbs}${nextRow + 1}`
+  const letters =
+    colLetters === colLetters.toLowerCase()
+      ? colToLetter(nextCol).toLowerCase()
+      : colToLetter(nextCol)
+  return `${colAbs}${letters}${rowAbs}${nextRow + 1}`
+}
+
+/**
+ * A whole-column (`A:A`, `$A:$A`, either end absolute on its own) or
+ * whole-row (`1:1`, `$1:$1`) reference, as matched inside a formula.
+ * The boundary rules are `A1_REF_TOKEN`'s — a capture rather than a
+ * lookbehind, because Safari < 16.4 throws on lookbehind at module load
+ * (#591); a preceding identifier character or apostrophe rejects the
+ * match, and so does a following one. A cell reference never matches:
+ * its digits sit before the `:`.
+ */
+const WHOLE_COLUMN_TOKEN =
+  /(^|[^A-Za-z0-9_$'])(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})(?![A-Za-z0-9_(])/g
+const WHOLE_ROW_TOKEN = /(^|[^A-Za-z0-9_$'])(\$?)(\d+):(\$?)(\d+)(?![A-Za-z0-9_(])/g
+
+/**
+ * `letterToCol` reads both cases; this writes the same case back, so a
+ * hand-authored `a:a` stays lowercase (#698).
+ */
+function shiftColEnd(abs: string, letters: string, colDelta: number): string | undefined {
+  if (abs) return `${abs}${letters}`
+  const next = letterToCol(letters) + colDelta
+  if (next < 0 || next > MAX_COL) return undefined
+  return letters === letters.toLowerCase()
+    ? `${abs}${colToLetter(next).toLowerCase()}`
+    : `${abs}${colToLetter(next)}`
+}
+
+/** Whole-row references are 1-based, like the row numbers they name. */
+function shiftRowEnd(abs: string, digits: string, rowDelta: number): string | undefined {
+  if (abs) return `${abs}${digits}`
+  const next = Number(digits) - 1 + rowDelta
+  if (next < 0 || next > MAX_ROW) return undefined
+  return `${abs}${next + 1}`
+}
+
+/**
+ * Shift the whole-column and whole-row references in a formula by the
+ * fill distance: a whole-column reference moves only when the group
+ * moves across columns, a whole-row one only when it moves down rows,
+ * and an absolute end stays put. String literals are split out first,
+ * the way `replaceA1Refs` does it. Returns the shifted text and whether
+ * any shift left the sheet, which fails the whole translation.
+ */
+function shiftWholeRefs(
+  formula: string,
+  rowDelta: number,
+  colDelta: number,
+): { text: string; offSheet: boolean } {
+  let offSheet = false
+  const parts = formula.split(/("(?:[^"]|"")*")/)
+  for (let i = 0; i < parts.length; i += 2) {
+    parts[i] = parts[i]!.replace(
+      WHOLE_COLUMN_TOKEN,
+      (_m, pre: string, abs1: string, a: string, abs2: string, b: string) => {
+        const first = shiftColEnd(abs1, a, colDelta)
+        const second = shiftColEnd(abs2, b, colDelta)
+        if (!first || !second) {
+          offSheet = true
+          return `${pre}${abs1}${a}:${abs2}${b}`
+        }
+        return `${pre}${first}:${second}`
+      },
+    ).replace(
+      WHOLE_ROW_TOKEN,
+      (_m, pre: string, abs1: string, a: string, abs2: string, b: string) => {
+        const first = shiftRowEnd(abs1, a, rowDelta)
+        const second = shiftRowEnd(abs2, b, rowDelta)
+        if (!first || !second) {
+          offSheet = true
+          return `${pre}${abs1}${a}:${abs2}${b}`
+        }
+        return `${pre}${first}:${second}`
+      },
+    )
+  }
+  return { text: parts.join(""), offSheet }
 }
 
 /**
@@ -102,14 +191,16 @@ export function resolveSharedFormula(sheet: Sheet, row: number, col: number): st
   }
 
   // Relative references shift by the distance between the cells;
-  // absolute ones stay. `replaceA1Refs` leaves string literals, function
-  // names (LOG10, ATAN2) and embedded identifiers alone, and a reference
-  // whose shift leaves the sheet fails the whole translation rather
-  // than emitting a ref Excel cannot have.
+  // absolute ones stay. Whole-column and whole-row references shift on
+  // their own axis only. `replaceA1Refs` leaves string literals,
+  // function names (LOG10, ATAN2) and embedded identifiers alone, and
+  // any reference whose shift leaves the sheet fails the whole
+  // translation rather than emitting a ref Excel cannot have.
   const rowDelta = row - masterRow
   const colDelta = col - masterCol
-  let offSheet = false
-  const translated = replaceA1Refs(master.formula, (ref) => {
+  const whole = shiftWholeRefs(master.formula, rowDelta, colDelta)
+  let offSheet = whole.offSheet
+  const translated = replaceA1Refs(whole.text, (ref) => {
     const shifted = shiftRef(ref, rowDelta, colDelta)
     if (shifted === undefined) offSheet = true
     return shifted ?? ref
