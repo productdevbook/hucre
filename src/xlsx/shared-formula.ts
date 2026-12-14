@@ -24,10 +24,15 @@
 // The return is the follower's formula text, or `undefined` — never a
 // guess — when the pairing cannot be established: no master carries the
 // follower's `si` on the sheet, more than one does (a hostile file), the
-// follower lies outside the master's `ref`, or the translation leaves
-// the sheet (Excel has no such cell). Those are the corrupt-group
+// master carries no `ref` of its own (the format puts the group's range
+// there), the follower lies outside that `ref`, or the translation
+// leaves the sheet (Excel has no such cell). Those are the corrupt-group
 // shapes, and the `undefined` is how a consumer tells one from a healthy
 // follower.
+//
+// Structured references pass through verbatim, the way string literals
+// do: `Table1[A1]` names a column, and the brackets are no place to be
+// shifting references.
 
 import type { Cell, Sheet } from "../_types"
 import { colToLetter, isInRange, letterToCol, parseRange, replaceA1Refs } from "../cell-utils"
@@ -79,6 +84,15 @@ function shiftRef(ref: string, rowDelta: number, colDelta: number): string | und
 const WHOLE_COLUMN_TOKEN =
   /(^|[^A-Za-z0-9_$'])(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})(?![A-Za-z0-9_(!.])/g
 const WHOLE_ROW_TOKEN = /(^|[^A-Za-z0-9_$'])(\$?)(\d+):(\$?)(\d+)(?![A-Za-z0-9_(!.])/g
+
+/**
+ * A structured reference's opening — a table name and its `[`. The name
+ * is an identifier (the same class the other tokens reject as a
+ * boundary), and the leading prefix group rejects a preceding one, so
+ * only a name that stands on its own starts a span. `(` after the name
+ * would be a function call and never matches; the bracket is required.
+ */
+const STRUCTURED_REF_START = /(^|[^A-Za-z0-9_$'.!])([A-Za-z_\\][A-Za-z0-9_.\\]*\[)/g
 
 /**
  * `letterToCol` reads both cases; this writes the same case back, so a
@@ -145,6 +159,70 @@ function shiftWholeRefs(
 }
 
 /**
+ * One stretch of a master's formula: translatable code, or a stretch the
+ * translation must return verbatim.
+ */
+interface FormulaPart {
+  text: string
+  /** A string literal or a structured reference — never translated. */
+  verbatim: boolean
+}
+
+/**
+ * Split a formula into {@link FormulaPart}s. String literals are the
+ * same tokens the translation passes split on. A structured reference
+ * — `TableName[...]`, nested brackets included — is found in the code
+ * spans between them by scanning to its matching `]`: the brackets name
+ * columns and items, not cells, and a column can be headed `A1` or a
+ * column range spelled `A:B`, so a fill must not shift either. A `[` that
+ * never closes is not a reference Excel can have written; the code
+ * after it stays translatable.
+ */
+function splitFormulaParts(formula: string): FormulaPart[] {
+  const parts: FormulaPart[] = []
+  const spans = formula.split(/("(?:[^"]|"")*")/)
+  for (let i = 0; i < spans.length; i++) {
+    if (i % 2 === 1) {
+      parts.push({ text: spans[i]!, verbatim: true })
+      continue
+    }
+    const code = spans[i]!
+    let plain = ""
+    let at = 0
+    STRUCTURED_REF_START.lastIndex = 0
+    for (let m = STRUCTURED_REF_START.exec(code); m; m = STRUCTURED_REF_START.exec(code)) {
+      const nameStart = m.index + m[1]!.length
+      let depth = 0
+      let close = -1
+      for (let j = nameStart + m[2]!.length - 1; j < code.length; j++) {
+        if (code[j] === "[") depth++
+        else if (code[j] === "]") {
+          depth--
+          if (depth === 0) {
+            close = j
+            break
+          }
+        }
+      }
+      if (close < 0) {
+        // Unbalanced: not a span — keep scanning after the bracket.
+        STRUCTURED_REF_START.lastIndex = m.index + m[0].length
+        continue
+      }
+      plain += code.slice(at, nameStart)
+      if (plain) parts.push({ text: plain, verbatim: false })
+      plain = ""
+      parts.push({ text: code.slice(nameStart, close + 1), verbatim: true })
+      at = close + 1
+      STRUCTURED_REF_START.lastIndex = at
+    }
+    plain += code.slice(at)
+    if (plain) parts.push({ text: plain, verbatim: false })
+  }
+  return parts
+}
+
+/**
  * The formula text a spreadsheet shows for a shared-formula follower —
  * its master's formula translated to the follower's position — without
  * evaluating anything.
@@ -184,28 +262,40 @@ export function resolveSharedFormula(sheet: Sheet, row: number, col: number): st
   }
   if (!master?.formula) return undefined
 
-  // The master's `ref` is the group's own statement of its range. Excel
-  // writes it on the master; a follower outside it means the file is
-  // wrong about its own group, which is a corrupt-group shape.
-  if (master.formulaRef) {
-    const range = parseRange(master.formulaRef)
-    if (!isInRange(row, col, range)) return undefined
-  }
+  // The master's `ref` is the group's own statement of its range, and
+  // the format puts it there: a text-carrying shared cell without one
+  // is not a group Excel can have written, and a follower outside it
+  // means the file is wrong about its own group. Both are corrupt-group
+  // shapes — the reader's leniency stays, but the pairing cannot be
+  // established.
+  if (!master.formulaRef) return undefined
+  const range = parseRange(master.formulaRef)
+  if (!isInRange(row, col, range)) return undefined
 
   // Relative references shift by the distance between the cells;
   // absolute ones stay. Whole-column and whole-row references shift on
-  // their own axis only. `replaceA1Refs` leaves string literals,
-  // function names (LOG10, ATAN2) and embedded identifiers alone, and
-  // any reference whose shift leaves the sheet fails the whole
-  // translation rather than emitting a ref Excel cannot have.
+  // their own axis only. String literals and structured references
+  // (`Table1[A1]` — the brackets name columns, not cells) are split out
+  // first, and `replaceA1Refs` leaves function names (LOG10, ATAN2) and
+  // embedded identifiers alone. Any reference whose shift leaves the
+  // sheet fails the whole translation rather than emitting a ref Excel
+  // cannot have.
   const rowDelta = row - masterRow
   const colDelta = col - masterCol
-  const whole = shiftWholeRefs(master.formula, rowDelta, colDelta)
-  let offSheet = whole.offSheet
-  const translated = replaceA1Refs(whole.text, (ref) => {
-    const shifted = shiftRef(ref, rowDelta, colDelta)
-    if (shifted === undefined) offSheet = true
-    return shifted ?? ref
-  })
+  let offSheet = false
+  let translated = ""
+  for (const part of splitFormulaParts(master.formula)) {
+    if (part.verbatim) {
+      translated += part.text
+      continue
+    }
+    const whole = shiftWholeRefs(part.text, rowDelta, colDelta)
+    if (whole.offSheet) offSheet = true
+    translated += replaceA1Refs(whole.text, (ref) => {
+      const shifted = shiftRef(ref, rowDelta, colDelta)
+      if (shifted === undefined) offSheet = true
+      return shifted ?? ref
+    })
+  }
   return offSheet ? undefined : translated
 }

@@ -91,6 +91,18 @@ describe("resolveSharedFormula", () => {
     expect(resolveSharedFormula(sheets[0]!, 1, 1)).toBeUndefined()
   })
 
+  it("returns undefined when the master carries no ref", async () => {
+    // The format puts the group's range on the master; a text-carrying
+    // shared cell without one is not a group Excel can have written, so
+    // the pairing cannot be established (#698).
+    const data =
+      `<row r="1"><c r="B1"><f t="shared" si="0">A1*2</f></c></row>` +
+      `<row r="2"><c r="B2"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 1, 1)).toBeUndefined()
+  })
+
   it("returns undefined when the follower lies outside the master's ref", async () => {
     const data =
       `<row r="1"><c r="B1"><f t="shared" ref="B1:B2" si="0">A1*2</f></c></row>` +
@@ -184,5 +196,55 @@ describe("resolveSharedFormula", () => {
     const { sheets } = await readXlsx(await workbook(data))
 
     expect(resolveSharedFormula(sheets[0]!, 0, 4)).toBe("SUM(A:B!B1)")
+  })
+
+  it("leaves a structured reference's column headers alone", async () => {
+    // The brackets of a structured reference name columns, not cells: a
+    // column can be headed "A1", and only the standalone reference
+    // shifts (#698).
+    const data =
+      `<row r="1"><c r="B1"><f t="shared" ref="B1:B2" si="0">SUM(Table1[A1])+A1</f></c></row>` +
+      `<row r="2"><c r="B2"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 1, 1)).toBe("SUM(Table1[A1])+A2")
+  })
+
+  it("leaves colon-containing column ranges alone in the whole-range pass", async () => {
+    // `Table1[A:B]` is a range of columns named A and B; a fill-across
+    // shifts the standalone reference only (#698).
+    const data = `<row r="1"><c r="B1"><f t="shared" ref="B1:C1" si="0">SUM(Table1[A:B])+B1</f></c><c r="C1"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 0, 2)).toBe("SUM(Table1[A:B])+C1")
+  })
+
+  it("protects an escaped, ref-shaped column name inside nested brackets", async () => {
+    // A column headed "A1" is escaped with its own brackets — still
+    // inside the span, still not a cell reference (#698).
+    const data = `<row r="1"><c r="B1"><f t="shared" ref="B1:C1" si="0">SUM(Table1[[A1]:[B]])+B1</f></c><c r="C1"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 0, 2)).toBe("SUM(Table1[[A1]:[B]])+C1")
+  })
+
+  it("keeps translating after a bracket that never closes", async () => {
+    // A `[` without its `]` is not a structured reference Excel can have
+    // written; the code around it still translates.
+    const data =
+      `<row r="1"><c r="B1"><f t="shared" ref="B1:B2" si="0">Table1[A1+B1</f></c></row>` +
+      `<row r="2"><c r="B2"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 1, 1)).toBe("Table1[A2+B2")
+  })
+
+  it("keeps brackets inside string literals as literals", async () => {
+    const data =
+      `<row r="1"><c r="B1"><f t="shared" ref="B1:B2" si="0">"T[A1]"&amp;B1</f></c></row>` +
+      `<row r="2"><c r="B2"><f t="shared" si="0"/></c></row>`
+    const { sheets } = await readXlsx(await workbook(data))
+
+    expect(resolveSharedFormula(sheets[0]!, 1, 1)).toBe('"T[A1]"&B2')
   })
 })
