@@ -484,10 +484,36 @@ function formatScientific(value: number, fmt: string, locale?: LocaleFormat): st
 
   assertFormatPrecision(decPlaces)
 
-  const expStr = value.toExponential(decPlaces)
-  const parts = expStr.split(/[eE]/)
-  let mantissa = parts[0]
-  let exp = Number.parseInt(parts[1], 10)
+  // With more than one digit placeholder before the decimal point Excel uses
+  // engineering-style notation: the exponent is a multiple of that count, so
+  // "##0.0E+0" shows 12345 as "12.3E+3", not "1.2E+4" (Microsoft's "Number
+  // format codes" page uses exactly that example).
+  const intPlaceholders = (dotIdx >= 0 ? mantissaFmt.slice(0, dotIdx) : mantissaFmt).replace(
+    /[^#0?]/g,
+    "",
+  ).length
+  let mantissa: string
+  let exp: number
+  if (intPlaceholders > 1 && value !== 0 && Number.isFinite(value)) {
+    const abs = Math.abs(value)
+    // log10 is not exact at powers of ten (log10(1000) is 2.9999999999999996)
+    let magnitude = Math.floor(Math.log10(abs))
+    if (10 ** (magnitude + 1) <= abs) magnitude++
+    else if (10 ** magnitude > abs) magnitude--
+    exp = Math.floor(magnitude / intPlaceholders) * intPlaceholders
+    mantissa = (value / 10 ** exp).toFixed(decPlaces)
+    // Rounding can carry the mantissa up to 10^intPlaceholders (999.96 under
+    // "##0.0E+0"): move to the next multiple then.
+    if (Math.abs(Number(mantissa)) >= 10 ** intPlaceholders) {
+      exp += intPlaceholders
+      mantissa = (value / 10 ** exp).toFixed(decPlaces)
+    }
+  } else {
+    const expStr = value.toExponential(decPlaces)
+    const parts = expStr.split(/[eE]/)
+    mantissa = parts[0]
+    exp = Number.parseInt(parts[1], 10)
+  }
 
   // Apply locale decimal separator
   if (locale && locale.decimal !== ".") {
