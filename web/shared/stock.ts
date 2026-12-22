@@ -43,12 +43,13 @@ ${rows.map(
 )}]
 `
 
-const totalCode = markup`  [<i>"Total"</i>, { formula: <i>"SUM(B2:B5)"</i> }],\n`
+const totalCode = (rows: readonly StockRow[]) =>
+  markup`  [<i>"Total"</i>, { formula: <i>"SUM(B2:B5)"</i>, formulaResult: ${madeTotal(rows)} }],\n`
 
 const workbookCode = (
   rows: readonly StockRow[],
   name: string,
-) => markup`${rowsCode(rows, totalCode)}const file = await <b>${name}</b>({
+) => markup`${rowsCode(rows, totalCode(rows))}const file = await <b>${name}</b>({
   sheets: [{ name: <i>"Stock"</i>, rows }],
 })`
 

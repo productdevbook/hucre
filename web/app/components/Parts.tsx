@@ -24,7 +24,12 @@ export const Parts = ({ count }: { count: number }) => (
         <span className="slot">
           <Art name={art} />
         </span>
-        <span>{name}</span>
+        <span>
+          {name}
+          <span className="sr" data-state="">
+            , kept
+          </span>
+        </span>
       </li>
     ))}
   </ul>

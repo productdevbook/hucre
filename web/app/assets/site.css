@@ -1430,7 +1430,7 @@ label:has(+ .sr:focus-visible) {
 .samples button:hover {
   background: var(--strip);
 }
-.samples [aria-pressed="true"] {
+.samples button[aria-pressed="true"] {
   background: #fff;
   color: var(--ink);
 }

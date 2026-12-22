@@ -54,6 +54,13 @@ function writableKind(chart: Chart): WriteChartKind | undefined {
   }
 }
 
+interface Draft {
+  title: string
+  color: string
+  kind: WriteChartKind
+  edited: boolean
+}
+
 export function startCharts() {
   const title = find<HTMLInputElement>("#chart-title")
   const color = find<HTMLInputElement>("#chart-color")
@@ -63,11 +70,9 @@ export function startCharts() {
   let workbook: Workbook = { sheets: [] }
   let charts: ChartLocation[] = []
   let index = 0
-  let kind: WriteChartKind = "column"
+  let drafts: Draft[] = []
   let fileName = ""
   let reads = 0
-
-  const chosenColor = () => color.value.slice(1).toUpperCase()
 
   const seriesOf = ({ chart, sheet }: ChartLocation, firstColor?: string): DrawnSeries[] =>
     (chart.series ?? []).map((series, i) => ({
@@ -78,7 +83,8 @@ export function startCharts() {
     }))
 
   const drawCopy = () => {
-    fill(find("#chart-copy"), drawChart(kind, title.value, seriesOf(charts[index], chosenColor())))
+    const { kind, title, color } = drafts[index]
+    fill(find("#chart-copy"), drawChart(kind, title, seriesOf(charts[index], color)))
     for (const button of findAll("button", kinds)) {
       button.setAttribute("aria-pressed", String(button.dataset.value === kind))
     }
@@ -88,10 +94,9 @@ export function startCharts() {
     const location = charts[index]
     const { chart } = location
     const own = writableKind(chart)
-    kind = own ?? "column"
-    title.value = chart.title ?? ""
-    color.value = `#${(hexOf(chart.series?.[0]?.color) ?? palette[0]).toLowerCase()}`
-    fill(find("#chart-source"), drawChart(kind, chart.title ?? "", seriesOf(location)))
+    title.value = drafts[index].title
+    color.value = `#${drafts[index].color.toLowerCase()}`
+    fill(find("#chart-source"), drawChart(own ?? "column", chart.title ?? "", seriesOf(location)))
     status.textContent = own
       ? ""
       : `The writer cannot make a ${chart.kinds.join(", ")} chart. It is drawn here as columns; pick another kind for your copy.`
@@ -103,6 +108,11 @@ export function startCharts() {
           markup`<button type="button" data-index="${i}" aria-pressed="${i === index}">${other.chart.title || `Chart ${i + 1}`}</button>`,
       )}`,
     )
+    drawCopy()
+  }
+
+  const change = (values: Partial<Draft>) => {
+    Object.assign(drafts[index], values, { edited: true })
     drawCopy()
   }
 
@@ -118,6 +128,12 @@ export function startCharts() {
       }
       workbook = opened
       charts = found
+      drafts = found.map(({ chart }) => ({
+        title: chart.title ?? "",
+        color: hexOf(chart.series?.[0]?.color) ?? palette[0],
+        kind: writableKind(chart) ?? "column",
+        edited: false,
+      }))
       index = 0
       fileName = name
       find("#chart-file").textContent = name
@@ -132,16 +148,18 @@ export function startCharts() {
     try {
       const options = toWriteOptions(workbook)
       charts.forEach(({ chart, sheetIndex }, i) => {
-        if (i !== index && !writableKind(chart)) return
+        const { title, color, kind, edited } = drafts[i]
+        const chosen = i === index || edited
+        if (!chosen && !writableKind(chart)) return
         addChart(
           options.sheets[sheetIndex],
           cloneChart(chart, {
             anchor: anchorOf(chart),
-            ...(i === index
+            ...(chosen
               ? {
                   type: kind,
-                  title: title.value || null,
-                  seriesOverrides: [{ color: chosenColor() }],
+                  title: title || null,
+                  seriesOverrides: [{ color }],
                 }
               : {}),
           }),
@@ -156,8 +174,7 @@ export function startCharts() {
   kinds.addEventListener("click", (event) => {
     const button = pressed(event)
     if (!button) return
-    kind = button.dataset.value as WriteChartKind
-    drawCopy()
+    change({ kind: button.dataset.value as WriteChartKind })
   })
   list.addEventListener("click", (event) => {
     const button = pressed(event)
@@ -165,8 +182,8 @@ export function startCharts() {
     index = Number(button.dataset.index)
     show()
   })
-  title.addEventListener("input", drawCopy)
-  color.addEventListener("input", drawCopy)
+  title.addEventListener("input", () => change({ title: title.value }))
+  color.addEventListener("input", () => change({ color: color.value.slice(1).toUpperCase() }))
   const picker = find<HTMLInputElement>("#chart-open")
   picker.addEventListener("change", () => {
     const file = picker.files?.[0]

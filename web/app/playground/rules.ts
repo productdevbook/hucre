@@ -1,9 +1,11 @@
 import {
   type CellValue,
+  colToLetter,
   type SchemaDefinition,
   type Sheet,
   validateWithSchema,
 } from "../../../src/index.ts"
+import { disambiguate } from "../../../src/_objects.ts"
 import { copyText, fill, find } from "#app/scripts/dom"
 import { many, number } from "#shared/format"
 import { markup, when } from "#shared/html"
@@ -16,6 +18,7 @@ interface Rule {
   type: Type
   required: boolean
   min: string
+  column?: number
 }
 
 const isCode = (name: string) => /post|zip|phone|sku|code/i.test(name)
@@ -36,11 +39,22 @@ function guessType(name: string, values: CellValue[]): Type {
   return mostly((value) => typeof value === "boolean") ? "boolean" : "string"
 }
 
-function guessRules([head = [], ...rest]: CellValue[][]): Rule[] {
-  const rows = rest.slice(0, 500)
-  return head.slice(0, 30).flatMap((title, column) => {
-    if (!filled(title)) return []
-    const name = String(title)
+const maxColumns = 30
+
+function titlesOf(all: CellValue[][], header: boolean): string[] {
+  if (header) return (all[0] ?? []).slice(0, maxColumns).map((title) => String(title ?? "").trim())
+  const width = all.reduce((most, row) => Math.max(most, row.length), 0)
+  return Array.from({ length: Math.min(maxColumns, width) }, (_, i) => colToLetter(i))
+}
+
+function guessRules(all: CellValue[][], header: boolean): Rule[] {
+  const rows = all.slice(header ? 1 : 0, 501)
+  const titles = titlesOf(all, header)
+  const names = disambiguate(titles)
+  return titles.flatMap((title, column) => {
+    if (!title) return []
+    const name = names[column]
+    const repeated = titles.indexOf(title) !== titles.lastIndexOf(title)
     const values = rows.map((row) => row[column]).filter(filled) as CellValue[]
     const type = guessType(name, values)
     const positive = values.every((value) => typeof value !== "number" || value >= 0)
@@ -49,18 +63,20 @@ function guessRules([head = [], ...rest]: CellValue[][]): Rule[] {
       type,
       required: values.length >= rows.length * 0.7,
       min: takesMin(type) && positive ? "0" : "",
+      ...(!header || repeated ? { column } : {}),
     }
   })
 }
 
 const toSchema = (rules: Rule[]): SchemaDefinition =>
   Object.fromEntries(
-    rules.map(({ name, type, required, min }) => [
+    rules.map(({ name, type, required, min, column }) => [
       name,
       {
         type,
         ...(required ? { required } : {}),
         ...(min !== "" && takesMin(type) ? { min: Number(min) } : {}),
+        ...(column === undefined ? {} : { columnIndex: column }),
       },
     ]),
   )
@@ -69,9 +85,12 @@ export function startRules() {
   const table = find("#rules")
   let rules: Rule[] = []
   let sheet: Sheet = { name: "", rows: [] }
+  let header = true
 
   const check = () => {
-    const { data, errors } = validateWithSchema(sheet.rows, toSchema(rules))
+    const { data, errors } = validateWithSchema(sheet.rows, toSchema(rules), {
+      headerRow: header ? 0 : -1,
+    })
     const wrong = new Set(errors.map(({ row }) => row)).size
     find("#rules-summary").textContent = wrong
       ? `${many(wrong, "row")} of ${number(data.length)} to fix`
@@ -120,15 +139,16 @@ export function startRules() {
       event.currentTarget as HTMLElement,
       `const schema = ${JSON.stringify(toSchema(rules), null, 2)}
 
-const { data, errors } = validateWithSchema(rows, schema)`,
+const { data, errors } = validateWithSchema(rows, schema${header ? "" : ", { headerRow: -1 }"})`,
     ),
   )
 
   return {
     check,
-    use(label: string, next: Sheet) {
+    use(label: string, next: Sheet, hasHeader: boolean) {
       sheet = next
-      rules = guessRules(sheet.rows)
+      header = hasHeader
+      rules = guessRules(sheet.rows, header)
       find("#rules-source").textContent = label
       draw()
       check()

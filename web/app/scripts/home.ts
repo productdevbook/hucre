@@ -61,18 +61,17 @@ function startStock() {
   const grid = find("#stock")
   const text = find("#stock-text")
   let format: Format = "xlsx"
-  let file: string | Uint8Array = ""
+  let writing: Promise<string | Uint8Array>
   let turn = 0
 
-  const draw = async () => {
+  const write = async () => {
     const mine = ++turn
     fill(find("#stock-code"), stockCode[format](rows))
     find("#stock-total").textContent = String(madeTotal(rows))
     const start = performance.now()
     const written = await writers[format]()
     const took = performance.now() - start
-    if (mine !== turn) return
-    file = written
+    if (mine !== turn) return written
     const binary = typeof written !== "string"
     grid.hidden = !binary
     text.hidden = binary
@@ -83,22 +82,29 @@ function startStock() {
       find("#stock-size"),
       markup`${number(bytes)} bytes<span class="ms">, written here in ${milliseconds(took)}</span>`,
     )
+    return written
+  }
+  const draw = () => {
+    writing = write()
   }
 
   tabs<Format>(find("#stock-formats"), format, (value) => {
     format = value
-    void draw()
+    draw()
   })
   grid.addEventListener("input", (event) => {
     const input = event.target as HTMLInputElement
     const column = Number(input.dataset.column)
     rows[Number(input.dataset.row)][column] =
       input.type === "checkbox" ? input.checked : column === 0 ? input.value : typed(input.value)
-    void draw()
+    draw()
   })
   grid.addEventListener("keydown", moveByKey)
-  find("#stock-save").addEventListener("click", () => saveFile(`stock.${format}`, file))
-  void draw()
+  find("#stock-save").addEventListener("click", async () => {
+    const name = `stock.${format}`
+    saveFile(name, await writing)
+  })
+  draw()
 }
 
 function startOrders() {

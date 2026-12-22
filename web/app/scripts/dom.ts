@@ -17,6 +17,17 @@ export function fill(element: HTMLElement, content: Markup) {
 export const pressed = (event: Event) =>
   (event.target as Element).closest<HTMLButtonElement>("button")
 
+function copySelected(text: string): boolean {
+  const area = document.createElement("textarea")
+  area.value = text
+  area.className = "sr"
+  document.body.append(area)
+  area.select()
+  const copied = document.execCommand("copy")
+  area.remove()
+  return copied
+}
+
 export async function copyText(button: HTMLElement, text: string) {
   const label = button.querySelector("small") ?? button
   const before = (label.dataset.label ??= label.textContent ?? "")
@@ -24,7 +35,7 @@ export async function copyText(button: HTMLElement, text: string) {
     await navigator.clipboard.writeText(text)
     label.textContent = "Copied"
   } catch {
-    label.textContent = "Press Ctrl+C"
+    label.textContent = copySelected(text) ? "Copied" : "Copying is blocked"
   }
   setTimeout(() => (label.textContent = before), 1500)
 }

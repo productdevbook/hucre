@@ -14,6 +14,7 @@ import {
   writeXlsx,
   writeXml,
 } from "../../../src/index.ts"
+import { disambiguate } from "../../../src/_objects.ts"
 import { many } from "#shared/format"
 import { markup, join, type Markup } from "#shared/html"
 import type { Target } from "#shared/targets"
@@ -36,12 +37,15 @@ export const sheetWidth = (rows: CellValue[][]) =>
 
 const activeSheet = ({ workbook, sheetIndex }: Job) => workbook.sheets[sheetIndex]
 
+export const headerNames = (head: CellValue[], width: number) =>
+  disambiguate(
+    Array.from({ length: width }, (_, i) => String(head[i] ?? "").trim() || colToLetter(i)),
+  )
+
 function columnNames(job: Job): string[] {
   const { rows } = activeSheet(job)
   const width = rows.reduce((most, row) => Math.max(most, row.length), 1)
-  return Array.from({ length: width }, (_, i) =>
-    job.options.header ? String(rows[0]?.[i] ?? colToLetter(i)) : colToLetter(i),
-  )
+  return headerNames(job.options.header ? (rows[0] ?? []) : [], width)
 }
 
 function toObjects(job: Job): Record<string, CellValue>[] {
@@ -56,11 +60,31 @@ const xmlName = (name: string) =>
 
 const needsXmlNames = (job: Job) => columnNames(job).some((name) => xmlName(name) !== name)
 
+const xmlNamesCollide = (job: Job) => {
+  const names = columnNames(job)
+  return new Set(names.map(xmlName)).size < names.length
+}
+
+function toXmlObjects(job: Job): Record<string, CellValue>[] {
+  const collide = xmlNamesCollide(job)
+  return toObjects(job).map((item) =>
+    Object.fromEntries(
+      Object.entries(item).map(([name, value], i) => [
+        collide ? `${xmlName(name)}_${i + 1}` : xmlName(name),
+        value,
+      ]),
+    ),
+  )
+}
+
 async function writeWorkbook(
-  { source, workbook }: Job,
+  { source, options, workbook }: Job,
   write: (options: WriteOptions) => Promise<Uint8Array>,
 ): Promise<Output> {
-  const dropped = new Set<string>(/\.xlsm$/i.test(source.name) ? ["macros"] : [])
+  const dropped = new Set<string>([
+    ...(options.password ? ["password"] : []),
+    ...(/\.xlsm$/i.test(source.name) ? ["macros"] : []),
+  ])
   const file = await write(
     toWriteOptions(workbook, {
       onDrop: ({ field }) =>
@@ -98,15 +122,7 @@ const writers: Record<Target, (job: Job) => Output | Promise<Output>> = {
   csv: (job) => plain(writeCsv(activeSheet(job).rows)),
   json: (job) => plain(writeJson(toObjects(job), { pretty: true })),
   ndjson: (job) => plain(writeNdjson(toObjects(job))),
-  xml: (job) =>
-    plain(
-      writeXml(
-        toObjects(job).map((item) =>
-          Object.fromEntries(Object.entries(item).map(([name, value]) => [xmlName(name), value])),
-        ),
-        { pretty: true },
-      ),
-    ),
+  xml: (job) => plain(writeXml(toXmlObjects(job), { pretty: true })),
   html: (job) => plain(toHtml(activeSheet(job), { hasHeaderRow: job.options.header })),
   md: (job) => plain(toMarkdown(activeSheet(job), { hasHeaderRow: job.options.header })),
 }
@@ -204,6 +220,9 @@ function asObjects(job: Job): Shape {
 function asXmlObjects(job: Job): Shape {
   const objects = asObjects(job)
   if (!needsXmlNames(job)) return objects
+  const pair = xmlNamesCollide(job)
+    ? "([k, v], i) => [`${tag(k)}_${i + 1}`, v]"
+    : "([k, v]) => [tag(k), v]"
   return {
     setup: join(
       [
@@ -212,7 +231,7 @@ function asXmlObjects(job: Job): Shape {
   .replace(/[^\\p{L}\\p{N}_.@#-]/gu, <i>"_"</i>)
   .replace(/^(?=[\\d.-])/, <i>"_"</i>)
 const named = ${objects.value}.map((d) => Object.fromEntries(
-  Object.entries(d).map(([k, v]) => [tag(k), v])))`,
+  Object.entries(d).map(${pair})))`,
       ],
       "\n",
     ),

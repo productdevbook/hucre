@@ -12,7 +12,9 @@ export default function parts() {
     }
     const items = findAll("[data-parts] li")
     for (const item of items) {
-      item.classList.toggle("gone", rebuild && item.dataset.rebuilt === "false")
+      const gone = rebuild && item.dataset.rebuilt === "false"
+      item.classList.toggle("gone", gone)
+      find("[data-state]", item).textContent = gone ? ", left behind" : ", kept"
     }
     find("[data-count]").textContent = partsSummary(
       items.length,

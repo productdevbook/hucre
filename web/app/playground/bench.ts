@@ -48,7 +48,8 @@ const editedValue = (text: string, before: CellValue): CellValue => {
   if (text === "") return null
   if (before instanceof Date && dateText.test(text)) {
     const date = new Date(text.length > 10 ? `${text.replace(" ", "T")}Z` : text)
-    return Number.isNaN(date.getTime()) ? text : date
+    const real = !Number.isNaN(date.getTime()) && date.toISOString().startsWith(text.slice(0, 10))
+    return real ? date : text
   }
   if (typeof before === "boolean" && /^(true|false)$/i.test(text)) {
     return text.toLowerCase() === "true"
@@ -57,7 +58,7 @@ const editedValue = (text: string, before: CellValue): CellValue => {
 }
 
 export interface BenchEvents {
-  sheetChanged: (label: string, sheet: Sheet) => void
+  sheetChanged: (label: string, sheet: Sheet, header: boolean) => void
   cellChanged: () => void
 }
 
@@ -83,14 +84,13 @@ export function startBench({ sheetChanged, cellChanged }: BenchEvents) {
     sheetIndex: 0,
   }
   let opening: Pick<Job, "source" | "options"> = { source: job.source, options: job.options }
-  let edited = false
+  let edits = 0
   let selected: [row: number, column: number] = [1, 0]
   let readNote = ""
   let target: Target = "json"
-  let output: Output["file"] = ""
   let loads = 0
   let writes = 0
-  let writing = Promise.resolve()
+  let writing: Promise<Output["file"]> = Promise.resolve("")
 
   const sheet = () => job.workbook.sheets[job.sheetIndex]
   const cellAt = (row: number, column: number) => sheet().cells?.get(`${row},${column}`)
@@ -177,23 +177,25 @@ export function startBench({ sheetChanged, cellChanged }: BenchEvents) {
 
   const write = async () => {
     const mine = ++writes
-    output = ""
     const text = find("#output-text")
     const size = find("#output-size")
     fill(find("#output-code"), outputCode(job, target))
     try {
       const written = await writeOutput(job, target)
-      if (mine !== writes) return
-      output = written.file
+      const { file } = written
+      if (mine !== writes) return file
       text.textContent = written.text
-      find("#output-copy").hidden = typeof output !== "string"
-      const bytes = typeof output === "string" ? new Blob([output]).size : output.byteLength
+      find("#output-copy").hidden = typeof file !== "string"
+      const bytes = typeof file === "string" ? new Blob([file]).size : file.byteLength
       size.textContent =
         bytes < 10_240 ? `${number(bytes)} bytes` : `${number(Math.round(bytes / 1024))} KB`
+      return file
     } catch (error) {
-      if (mine !== writes) return
-      text.textContent = messageOf(error)
-      size.textContent = ""
+      if (mine === writes) {
+        text.textContent = messageOf(error)
+        size.textContent = ""
+      }
+      return ""
     }
   }
 
@@ -201,20 +203,15 @@ export function startBench({ sheetChanged, cellChanged }: BenchEvents) {
     writing = write()
   }
 
-  const lastOutput = async () => {
-    let seen: Promise<void>
-    do {
-      seen = writing
-      await seen
-    } while (seen !== writing)
-    return output
-  }
-
   const drawSheet = () => {
     drawGrid()
     drawOutput()
     const { name } = job.source
-    sheetChanged(job.workbook.sheets.length > 1 ? `${name}, ${sheet().name}` : name, sheet())
+    sheetChanged(
+      job.workbook.sheets.length > 1 ? `${name}, ${sheet().name}` : name,
+      sheet(),
+      job.options.header,
+    )
   }
 
   const drawOptions = () => {
@@ -230,7 +227,8 @@ export function startBench({ sheetChanged, cellChanged }: BenchEvents) {
         )}${when(
         kind === "csv",
         markup`<label>Separator <select name="separator">${separators.map(
-          ([value, label]) => markup`<option value="${value}">${label}</option>`,
+          ([value, label]) =>
+            markup`<option value="${value}" ${value === options.separator ? "selected" : ""}>${label}</option>`,
         )}</select></label>`,
       )}`,
     )
@@ -259,8 +257,17 @@ export function startBench({ sheetChanged, cellChanged }: BenchEvents) {
     status.textContent = `${name} could not be read. ${messageOf(error)}`
   }
 
+  const mayDropEdits = () => !edits || confirm("Your edits are not saved. Drop them?")
+
+  const markSample = (name: string) => {
+    for (const button of findAll("#samples button")) {
+      button.setAttribute("aria-pressed", String(button.dataset.name === name))
+    }
+  }
+
   const load = async () => {
     const mine = ++loads
+    const editsBefore = edits
     const start = performance.now()
     try {
       const { workbook, detail } = await openSource(opening.source, opening.options)
@@ -268,11 +275,19 @@ export function startBench({ sheetChanged, cellChanged }: BenchEvents) {
       if (mine !== loads) return
       const filled = workbook.sheets.findIndex(({ rows }) => rows.length > 0)
       if (filled < 0) throw new Error("There are no rows in this file.")
+      if (edits !== editsBefore && !mayDropEdits()) {
+        opening = { source: job.source, options: { ...job.options } }
+        drawOptions()
+        markSample(job.source.name)
+        status.className = "stat"
+        drawGrid()
+        return
+      }
       if (job.source !== opening.source) job.sheetIndex = 0
       job.source = opening.source
       job.options = { ...opening.options }
       job.workbook = workbook
-      edited = false
+      edits = 0
       if (!workbook.sheets[job.sheetIndex]?.rows.length) job.sheetIndex = filled
       selected = [Math.min(1, sheet().rows.length - 1), 0]
       readNote = `read in ${milliseconds(took)}${detail}`
@@ -294,9 +309,7 @@ export function startBench({ sheetChanged, cellChanged }: BenchEvents) {
       options: { ...opening.options, password: "", separator: "" },
     }
     drawOptions()
-    for (const button of findAll("#samples button")) {
-      button.setAttribute("aria-pressed", String(button.dataset.name === name))
-    }
+    markSample(name)
     return load()
   }
 
@@ -304,6 +317,7 @@ export function startBench({ sheetChanged, cellChanged }: BenchEvents) {
     name: string,
     read: () => string | Uint8Array | Promise<string | Uint8Array>,
   ) => {
+    if (!mayDropEdits()) return
     const mine = ++loads
     try {
       const data = await read()
@@ -375,7 +389,7 @@ export function startBench({ sheetChanged, cellChanged }: BenchEvents) {
         ...(formula ? { formula } : {}),
       })
     }
-    edited = true
+    edits++
     redrawColumn(column)
     drawOutput()
     cellChanged()
@@ -401,7 +415,7 @@ export function startBench({ sheetChanged, cellChanged }: BenchEvents) {
       }
       cells.set(key, { ...before, style: { ...before.style, numFmt: numFmt || "General" } })
     })
-    edited = true
+    edits++
     redrawColumn(column)
     drawOutput()
   })
@@ -421,8 +435,7 @@ export function startBench({ sheetChanged, cellChanged }: BenchEvents) {
       drawSheet()
       return
     }
-    const rereads = opening.source === job.source
-    if (rereads && edited && !confirm("Reading the file again drops your edits. Read it again?")) {
+    if (!mayDropEdits()) {
       if (input instanceof HTMLSelectElement) input.value = opening.options.separator
       else input.checked = !input.checked
       return
@@ -438,12 +451,13 @@ export function startBench({ sheetChanged, cellChanged }: BenchEvents) {
   })
   find("#output-copy").addEventListener("click", async (event) => {
     const button = event.currentTarget as HTMLElement
-    const file = await lastOutput()
+    const file = await writing
     if (typeof file === "string" && file) await copyText(button, file)
   })
   find("#output-save").addEventListener("click", async () => {
-    const file = await lastOutput()
-    if (file) saveFile(`${job.source.name.replace(/\.[^.]+$/, "")}.${target}`, file)
+    const name = `${job.source.name.replace(/\.[^.]+$/, "")}.${target}`
+    const file = await writing
+    if (file) saveFile(name, file)
   })
 
   find("#samples").addEventListener("click", (event) => {
@@ -473,7 +487,7 @@ export function startBench({ sheetChanged, cellChanged }: BenchEvents) {
   find("#paste-open").addEventListener("click", () => dialog.showModal())
   dialog.addEventListener("close", () => {
     const text = find<HTMLTextAreaElement>("#paste-text").value
-    if (dialog.returnValue === "read" && text.trim()) {
+    if (dialog.returnValue === "read" && text.trim() && mayDropEdits()) {
       const kind = kindOf("pasted", text)
       void open(`pasted.${kind}`, text, kind)
     }

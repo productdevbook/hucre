@@ -40,16 +40,25 @@ interface Axis {
   high: number
 }
 
-function axisOf(series: DrawnSeries[]): Axis {
-  const values = series.flatMap((one) => one.values.map(amount))
-  const least = Math.min(0, ...values)
-  const most = Math.max(least < 0 ? 0 : 1, ...values)
-  const unit = 10 ** Math.floor(Math.log10((most - least) / 4))
+function axisFor(least: number, most: number): Axis {
+  const unit = 10 ** Math.floor(Math.log10((most - least || 1) / 4))
   const step = [1, 2, 2.5, 5, 10, 20]
     .map((size) => size * unit)
     .find((size) => (Math.floor(least / size) + 4) * size >= most)!
   const low = Math.floor(least / step) * step
   return { low, high: low + 4 * step }
+}
+
+function axisOf(series: DrawnSeries[]): Axis {
+  const values = series.flatMap((one) => one.values.map(amount))
+  const least = Math.min(0, ...values)
+  return axisFor(least, Math.max(least < 0 ? 0 : 1, ...values))
+}
+
+function scatterAxis(series: DrawnSeries[]): Axis | undefined {
+  const values = series.flatMap(({ categories }) => categories)
+  if (!values.length || !values.every((value) => typeof value === "number")) return undefined
+  return axisFor(Math.min(...values), Math.max(...values))
 }
 
 const tickValue = ({ low, high }: Axis, tick: number) => low + ((high - low) * tick) / 4
@@ -98,7 +107,17 @@ function upright(kind: WriteChartKind, series: DrawnSeries[], count: number, axi
     bottom - ((amount(value) - axis.low) / (axis.high - axis.low)) * (bottom - top)
   const zero = y(0)
   const every = Math.ceil(count / 12)
-  const shapes = series.map(({ values, color }, j) => {
+  const across = kind === "scatter" ? scatterAxis(series) : undefined
+  const along = (value: number, { low, high }: Axis) =>
+    left + ((value - low) / (high - low)) * (right - left)
+  const labels = across
+    ? ticks.map((tick) =>
+        text(along(tickValue(across, tick), across), bottom + 20, number(tickValue(across, tick))),
+      )
+    : Array.from({ length: Math.ceil(count / every) }, (_, i) =>
+        text(x(i * every), bottom + 20, nameAt(series, i * every)),
+      )
+  const shapes = series.map(({ values, categories, color }, j) => {
     const line = values.map((value, i) => `${x(i)} ${y(value)}`).join("L")
     switch (kind) {
       case "column":
@@ -108,7 +127,8 @@ function upright(kind: WriteChartKind, series: DrawnSeries[], count: number, axi
         )
       case "scatter":
         return values.map(
-          (value, i) => markup`<circle cx="${x(i)}" cy="${y(value)}" r="7" fill="#${color}"/>`,
+          (value, i) =>
+            markup`<circle cx="${across ? along(amount(categories[i]), across) : x(i)}" cy="${y(value)}" r="7" fill="#${color}"/>`,
         )
       case "area":
         return markup`<path d="M${x(0)} ${zero}L${line}L${x(values.length - 1)} ${zero}Z" fill="#${color}" opacity=".75"/>`
@@ -119,9 +139,7 @@ function upright(kind: WriteChartKind, series: DrawnSeries[], count: number, axi
   return markup`${ticks.map(
     (tick) =>
       markup`<path d="M${left} ${y(tickValue(axis, tick))}H${right}" stroke="#dfe5e2"/>${text(left - 8, y(tickValue(axis, tick)) + 5, number(tickValue(axis, tick)), "end", 13)}`,
-  )}${Array.from({ length: Math.ceil(count / every) }, (_, i) =>
-    text(x(i * every), bottom + 20, nameAt(series, i * every)),
-  )}${shapes}`
+  )}${labels}${shapes}`
 }
 
 function legend(series: DrawnSeries[]): Markup {
