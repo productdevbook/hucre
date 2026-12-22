@@ -1,0 +1,27 @@
+[
+  {
+    "name": "PLANFRED",
+    "url": "https://www.planfred.com",
+    "picture": "/sponsors/planmanager.webp"
+  },
+  {
+    "name": "Matthias Zepper",
+    "url": "http://www.matthias-zepper.de",
+    "picture": "/sponsors/MatthiasZepper.webp"
+  },
+  {
+    "name": "Jason Poulin",
+    "url": "https://github.com/jasonvanguard",
+    "picture": "/sponsors/jasonvanguard.webp"
+  },
+  {
+    "name": "SMTP Labs",
+    "url": "https://smtp.dev",
+    "picture": "/sponsors/smtplabs.webp"
+  },
+  {
+    "name": "DDLoop HQ",
+    "url": "https://ddloop.app",
+    "picture": "/sponsors/ddloophq.webp"
+  }
+]

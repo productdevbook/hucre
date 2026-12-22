@@ -1952,3 +1952,63 @@ label.btn:has(:focus-visible) {
   position: relative;
   z-index: 1;
 }
+.sponsors {
+  margin-top: 40px;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 1px;
+  background: var(--rule);
+  border: 1px solid var(--rule);
+}
+.sponsors li {
+  background: #fff;
+}
+.sponsors .wide {
+  grid-column: span 2;
+}
+.sponsors a {
+  height: 100%;
+  min-height: 128px;
+  padding: 20px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-decoration: none;
+}
+.sponsors a:hover {
+  background: var(--mint);
+}
+.sponsors img {
+  flex: none;
+  border-radius: 4px;
+}
+.sponsors .wide img {
+  width: min(254px, 100%);
+  height: auto;
+  border-radius: 10px;
+}
+.sponsors .open {
+  padding: 10px;
+}
+.sponsors .open a {
+  min-height: 108px;
+  justify-content: center;
+  border: 2px dashed #8d9a94;
+  color: var(--green);
+}
+@media (max-width: 900px) {
+  .sponsors {
+    grid-template-columns: 1fr 1fr;
+  }
+  .sponsors a {
+    min-height: 116px;
+    padding: 14px;
+    flex-direction: column;
+    justify-content: center;
+    text-align: center;
+    gap: 10px;
+    font-size: 15px;
+  }
+}

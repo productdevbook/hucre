@@ -8,6 +8,7 @@
   },
   "scripts": {
     "sizes": "bun scripts/sizes.ts",
+    "sponsors": "bun scripts/sponsors.ts",
     "dev": "bun run sizes && hamur dev",
     "build": "bun run sizes && hamur generate",
     "preview": "hamur preview",
