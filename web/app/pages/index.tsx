@@ -6,6 +6,7 @@ import { EditCell, Grid, HeadRow } from "#app/components/Grid"
 import { Install } from "#app/components/Install"
 import { Parts, Paths } from "#app/components/Parts"
 import { Sheet } from "#app/components/Sheet"
+import { Sponsors } from "#app/components/Sponsors"
 import script from "#app/scripts/home.ts?script"
 import { usePage } from "#app/use-page"
 import { markup } from "#shared/html"
@@ -301,6 +302,7 @@ export default function Home() {
           ))}
         </dl>
       </section>
+      <Sponsors />
     </Sheet>
   )
 }

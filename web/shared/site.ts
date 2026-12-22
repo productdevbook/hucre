@@ -17,6 +17,8 @@ export const links = {
   npm: "https://npmjs.com/package/hucre",
   sponsor: "https://github.com/sponsors/productdevbook",
   hamur: "https://hamur.dev",
+  namespace:
+    "https://namespace.so/github-actions/?utm_source=oss&utm_campaign=productdevbook_hucre",
 }
 
 export const install = "npm install hucre"
