@@ -130,8 +130,9 @@ export default function WhatSurvives() {
           <div>
             <h2>It tells you what it dropped.</h2>
             <p className="lead">
-              When you turn a file you read into a new one, every field left behind is reported with
-              its sheet and the reason.
+              When you turn a file you read into a new one, each field that was read but cannot be
+              written is reported with its sheet and the reason. Macros and filters by colour or
+              icon are not read, so they are not reported.
             </p>
           </div>
           <Code code={dropCode} />

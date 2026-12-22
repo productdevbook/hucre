@@ -35,11 +35,24 @@ const swatch = (x: number, y: number, color: string) =>
 const nameAt = (series: DrawnSeries[], i: number) =>
   String(series[0]?.categories[i] ?? i + 1).slice(0, 12)
 
-function axisTop(series: DrawnSeries[]): number {
-  const most = Math.max(1, ...series.flatMap(({ values }) => values.map(amount)))
-  const unit = 10 ** Math.floor(Math.log10(most / 4))
-  return 4 * unit * [1, 2, 2.5, 5, 10].find((step) => step * unit * 4 >= most)!
+interface Axis {
+  low: number
+  high: number
 }
+
+function axisOf(series: DrawnSeries[]): Axis {
+  const values = series.flatMap((one) => one.values.map(amount))
+  const least = Math.min(0, ...values)
+  const most = Math.max(least < 0 ? 0 : 1, ...values)
+  const unit = 10 ** Math.floor(Math.log10((most - least) / 4))
+  const step = [1, 2, 2.5, 5, 10, 20]
+    .map((size) => size * unit)
+    .find((size) => (Math.floor(least / size) + 4) * size >= most)!
+  const low = Math.floor(least / step) * step
+  return { low, high: low + 4 * step }
+}
+
+const tickValue = ({ low, high }: Axis, tick: number) => low + ((high - low) * tick) / 4
 
 function pie(series: DrawnSeries[], hole: boolean): Markup {
   const [first] = series
@@ -59,28 +72,31 @@ function pie(series: DrawnSeries[], hole: boolean): Markup {
   return markup`${slices}${when(hole, markup`<circle cx="230" cy="186" r="58" fill="#fff"/>`)}`
 }
 
-function bars(series: DrawnSeries[], count: number, most: number): Markup {
+function bars(series: DrawnSeries[], count: number, axis: Axis): Markup {
   const from = 110
   const room = right - from
   const band = (bottom - top) / count
   const thickness = (band * 0.7) / series.length
+  const x = (value: number) => from + ((value - axis.low) / (axis.high - axis.low)) * room
   return markup`${ticks.map((tick) => {
-    const x = from + (tick * room) / 4
-    return markup`<path d="M${x} ${top}V${bottom}" stroke="#dfe5e2"/>${text(x, bottom + 20, number((most * tick) / 4), "middle", 13)}`
+    const value = tickValue(axis, tick)
+    return markup`<path d="M${x(value)} ${top}V${bottom}" stroke="#dfe5e2"/>${text(x(value), bottom + 20, number(value), "middle", 13)}`
   })}${Array.from({ length: count }, (_, i) => [
     text(from - 10, top + band * (i + 0.5) + 5, nameAt(series, i), "end"),
     ...series.map(
       ({ values, color }, j) =>
-        markup`<rect x="${from}" y="${top + band * (i + 0.15) + thickness * j}" width="${(amount(values[i]) / most) * room}" height="${thickness}" fill="#${color}"/>`,
+        markup`<rect x="${x(Math.min(0, amount(values[i])))}" y="${top + band * (i + 0.15) + thickness * j}" width="${Math.abs(x(amount(values[i])) - x(0))}" height="${thickness}" fill="#${color}"/>`,
     ),
   ])}`
 }
 
-function upright(kind: WriteChartKind, series: DrawnSeries[], count: number, most: number): Markup {
+function upright(kind: WriteChartKind, series: DrawnSeries[], count: number, axis: Axis): Markup {
   const band = (right - left) / count
   const thickness = (band * 0.7) / series.length
   const x = (i: number) => left + band * (i + 0.5)
-  const y = (value: unknown) => bottom - (amount(value) / most) * (bottom - top)
+  const y = (value: unknown) =>
+    bottom - ((amount(value) - axis.low) / (axis.high - axis.low)) * (bottom - top)
+  const zero = y(0)
   const every = Math.ceil(count / 12)
   const shapes = series.map(({ values, color }, j) => {
     const line = values.map((value, i) => `${x(i)} ${y(value)}`).join("L")
@@ -88,21 +104,21 @@ function upright(kind: WriteChartKind, series: DrawnSeries[], count: number, mos
       case "column":
         return values.map(
           (value, i) =>
-            markup`<rect x="${left + band * (i + 0.15) + thickness * j}" y="${y(value)}" width="${thickness}" height="${bottom - y(value)}" fill="#${color}"/>`,
+            markup`<rect x="${left + band * (i + 0.15) + thickness * j}" y="${Math.min(zero, y(value))}" width="${thickness}" height="${Math.abs(zero - y(value))}" fill="#${color}"/>`,
         )
       case "scatter":
         return values.map(
           (value, i) => markup`<circle cx="${x(i)}" cy="${y(value)}" r="7" fill="#${color}"/>`,
         )
       case "area":
-        return markup`<path d="M${x(0)} ${bottom}L${line}L${x(values.length - 1)} ${bottom}Z" fill="#${color}" opacity=".75"/>`
+        return markup`<path d="M${x(0)} ${zero}L${line}L${x(values.length - 1)} ${zero}Z" fill="#${color}" opacity=".75"/>`
       default:
         return markup`<path d="M${line}" fill="none" stroke="#${color}" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>`
     }
   })
   return markup`${ticks.map(
     (tick) =>
-      markup`<path d="M${left} ${y((most * tick) / 4)}H${right}" stroke="#dfe5e2"/>${text(left - 8, y((most * tick) / 4) + 5, number((most * tick) / 4), "end", 13)}`,
+      markup`<path d="M${left} ${y(tickValue(axis, tick))}H${right}" stroke="#dfe5e2"/>${text(left - 8, y(tickValue(axis, tick)) + 5, number(tickValue(axis, tick)), "end", 13)}`,
   )}${Array.from({ length: Math.ceil(count / every) }, (_, i) =>
     text(x(i * every), bottom + 20, nameAt(series, i * every)),
   )}${shapes}`
@@ -124,7 +140,7 @@ export function drawChart(kind: WriteChartKind, title: string, series: DrawnSeri
   const plot = round
     ? pie(series, kind === "doughnut")
     : kind === "bar"
-      ? bars(series, count, axisTop(series))
-      : upright(kind, series, count, axisTop(series))
+      ? bars(series, count, axisOf(series))
+      : upright(kind, series, count, axisOf(series))
   return markup`<svg viewBox="0 0 600 330" role="img" aria-label="${kind} chart: ${title || "no title"}">${text(300, 36, title, "middle", 21, 700)}${plot}${when(!round, legend(series))}</svg>`
 }

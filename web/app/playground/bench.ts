@@ -36,12 +36,19 @@ const separators = [
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
+const needsPassword = (error: unknown) =>
+  error instanceof EncryptedFileError ||
+  (error instanceof DecryptionError && error.message === "Incorrect password.")
+
+const dateText = /^\d{4}-\d\d-\d\d(?:[ T]\d\d:\d\d(?::\d\d)?)?$/
+
 const isNumeric = (value: unknown) => typeof value === "number" || value instanceof Date
 
 const editedValue = (text: string, before: CellValue): CellValue => {
   if (text === "") return null
-  if (before instanceof Date && !Number.isNaN(Date.parse(text))) {
-    return new Date(text.length > 10 ? `${text.replace(" ", "T")}Z` : text)
+  if (before instanceof Date && dateText.test(text)) {
+    const date = new Date(text.length > 10 ? `${text.replace(" ", "T")}Z` : text)
+    return Number.isNaN(date.getTime()) ? text : date
   }
   if (typeof before === "boolean" && /^(true|false)$/i.test(text)) {
     return text.toLowerCase() === "true"
@@ -75,12 +82,15 @@ export function startBench({ sheetChanged, cellChanged }: BenchEvents) {
     workbook: { sheets: [{ name: "Sheet1", rows: [] }] },
     sheetIndex: 0,
   }
+  let opening: Pick<Job, "source" | "options"> = { source: job.source, options: job.options }
+  let edited = false
   let selected: [row: number, column: number] = [1, 0]
   let readNote = ""
   let target: Target = "json"
   let output: Output["file"] = ""
   let loads = 0
   let writes = 0
+  let writing = Promise.resolve()
 
   const sheet = () => job.workbook.sheets[job.sheetIndex]
   const cellAt = (row: number, column: number) => sheet().cells?.get(`${row},${column}`)
@@ -156,8 +166,18 @@ export function startBench({ sheetChanged, cellChanged }: BenchEvents) {
     drawCellBar()
   }
 
-  const drawOutput = async () => {
+  const redrawColumn = (column: number) => {
+    for (const cell of findAll(`[data-column="${column}"]`, grid)) {
+      const row = Number(cell.dataset.row)
+      cell.textContent = shown(row, column)
+      cell.classList.toggle("n", isNumeric(sheet().rows[row]?.[column]))
+    }
+    drawCellBar()
+  }
+
+  const write = async () => {
     const mine = ++writes
+    output = ""
     const text = find("#output-text")
     const size = find("#output-size")
     fill(find("#output-code"), outputCode(job, target))
@@ -172,28 +192,41 @@ export function startBench({ sheetChanged, cellChanged }: BenchEvents) {
         bytes < 10_240 ? `${number(bytes)} bytes` : `${number(Math.round(bytes / 1024))} KB`
     } catch (error) {
       if (mine !== writes) return
-      output = ""
       text.textContent = messageOf(error)
       size.textContent = ""
     }
   }
 
+  const drawOutput = () => {
+    writing = write()
+  }
+
+  const lastOutput = async () => {
+    let seen: Promise<void>
+    do {
+      seen = writing
+      await seen
+    } while (seen !== writing)
+    return output
+  }
+
   const drawSheet = () => {
     drawGrid()
-    void drawOutput()
+    drawOutput()
     const { name } = job.source
     sheetChanged(job.workbook.sheets.length > 1 ? `${name}, ${sheet().name}` : name, sheet())
   }
 
   const drawOptions = () => {
-    const { kind } = job.source
+    const { source, options } = opening
+    const { kind } = source
     fill(
       find("#bench-options"),
       markup`${switches
         .filter(({ kinds }) => !kinds || kinds.includes(kind))
         .map(
           ({ name, label }) =>
-            markup`<label><input type="checkbox" name="${name}" ${job.options[name] ? "checked" : ""}>${label}</label>`,
+            markup`<label><input type="checkbox" name="${name}" ${options[name] ? "checked" : ""}>${label}</label>`,
         )}${when(
         kind === "csv",
         markup`<label>Separator <select name="separator">${separators.map(
@@ -207,11 +240,11 @@ export function startBench({ sheetChanged, cellChanged }: BenchEvents) {
     status.className = "stat bad"
     fill(
       status,
-      markup`<label for="password">${job.options.password ? "Wrong password. Try again" : "This file has a password"}</label><input type="password" id="password" autocomplete="off"><button type="button">Open</button>`,
+      markup`<label for="password">${opening.options.password ? "Wrong password. Try again" : "This file has a password"}</label><input type="password" id="password" autocomplete="off"><button type="button">Open</button>`,
     )
     const input = find<HTMLInputElement>("#password")
     const submit = () => {
-      job.options.password = input.value
+      opening.options.password = input.value
       void load()
     }
     find("button", status).addEventListener("click", submit)
@@ -221,16 +254,25 @@ export function startBench({ sheetChanged, cellChanged }: BenchEvents) {
     input.focus()
   }
 
+  const showFailure = (name: string, error: unknown) => {
+    status.className = "stat bad"
+    status.textContent = `${name} could not be read. ${messageOf(error)}`
+  }
+
   const load = async () => {
     const mine = ++loads
     const start = performance.now()
     try {
-      const { workbook, detail } = await openSource(job.source, job.options)
+      const { workbook, detail } = await openSource(opening.source, opening.options)
       const took = performance.now() - start
       if (mine !== loads) return
       const filled = workbook.sheets.findIndex(({ rows }) => rows.length > 0)
       if (filled < 0) throw new Error("There are no rows in this file.")
+      if (job.source !== opening.source) job.sheetIndex = 0
+      job.source = opening.source
+      job.options = { ...opening.options }
       job.workbook = workbook
+      edited = false
       if (!workbook.sheets[job.sheetIndex]?.rows.length) job.sheetIndex = filled
       selected = [Math.min(1, sheet().rows.length - 1), 0]
       readNote = `read in ${milliseconds(took)}${detail}`
@@ -238,20 +280,19 @@ export function startBench({ sheetChanged, cellChanged }: BenchEvents) {
       drawSheet()
     } catch (error) {
       if (mine !== loads) return
-      if (error instanceof EncryptedFileError || error instanceof DecryptionError) {
+      if (needsPassword(error)) {
         askPassword()
         return
       }
-      status.className = "stat bad"
-      status.textContent = `${job.source.name} could not be read. ${messageOf(error)}`
+      showFailure(opening.source.name, error)
     }
   }
 
   const open = (name: string, data: string | Uint8Array, kind = kindOf(name, data)) => {
-    job.source = { name, data, kind }
-    job.sheetIndex = 0
-    job.options.password = ""
-    job.options.separator = ""
+    opening = {
+      source: { name, data, kind },
+      options: { ...opening.options, password: "", separator: "" },
+    }
     drawOptions()
     for (const button of findAll("#samples button")) {
       button.setAttribute("aria-pressed", String(button.dataset.name === name))
@@ -259,8 +300,21 @@ export function startBench({ sheetChanged, cellChanged }: BenchEvents) {
     return load()
   }
 
-  const openFile = async (file: File | undefined) => {
-    if (file) await open(file.name, new Uint8Array(await file.arrayBuffer()))
+  const openLater = async (
+    name: string,
+    read: () => string | Uint8Array | Promise<string | Uint8Array>,
+  ) => {
+    const mine = ++loads
+    try {
+      const data = await read()
+      if (mine === loads) await open(name, data)
+    } catch (error) {
+      if (mine === loads) showFailure(name, error)
+    }
+  }
+
+  const openFile = (file: File | undefined) => {
+    if (file) void openLater(file.name, async () => new Uint8Array(await file.arrayBuffer()))
   }
 
   const select = (row: number, column: number, focus = false) => {
@@ -321,8 +375,9 @@ export function startBench({ sheetChanged, cellChanged }: BenchEvents) {
         ...(formula ? { formula } : {}),
       })
     }
-    drawGrid()
-    void drawOutput()
+    edited = true
+    redrawColumn(column)
+    drawOutput()
     cellChanged()
   })
   formatInput.addEventListener("change", () => {
@@ -346,8 +401,9 @@ export function startBench({ sheetChanged, cellChanged }: BenchEvents) {
       }
       cells.set(key, { ...before, style: { ...before.style, numFmt: numFmt || "General" } })
     })
-    drawGrid()
-    void drawOutput()
+    edited = true
+    redrawColumn(column)
+    drawOutput()
   })
 
   find("#bench-sheets").addEventListener("click", (event) => {
@@ -359,30 +415,44 @@ export function startBench({ sheetChanged, cellChanged }: BenchEvents) {
   })
   find("#bench-options").addEventListener("change", (event) => {
     const input = event.target as HTMLInputElement | HTMLSelectElement
-    if (input instanceof HTMLSelectElement) job.options.separator = input.value
-    else Object.assign(job.options, { [input.name]: input.checked })
-    if (input.name === "header") drawSheet()
-    else void load()
+    if (input.name === "header") {
+      opening.options.header = !opening.options.header
+      job.options.header = opening.options.header
+      drawSheet()
+      return
+    }
+    const rereads = opening.source === job.source
+    if (rereads && edited && !confirm("Reading the file again drops your edits. Read it again?")) {
+      if (input instanceof HTMLSelectElement) input.value = opening.options.separator
+      else input.checked = !input.checked
+      return
+    }
+    if (input instanceof HTMLSelectElement) opening.options.separator = input.value
+    else Object.assign(opening.options, { [input.name]: input.checked })
+    void load()
   })
 
   tabs<Target>(find("#output-targets"), target, (value) => {
     target = value
-    if (job.source.name) void drawOutput()
+    if (job.source.name) drawOutput()
   })
-  find("#output-copy").addEventListener("click", (event) => {
-    if (typeof output === "string") void copyText(event.currentTarget as HTMLElement, output)
+  find("#output-copy").addEventListener("click", async (event) => {
+    const button = event.currentTarget as HTMLElement
+    const file = await lastOutput()
+    if (typeof file === "string" && file) await copyText(button, file)
   })
-  find("#output-save").addEventListener("click", () => {
-    if (output) saveFile(`${job.source.name.replace(/\.[^.]+$/, "")}.${target}`, output)
+  find("#output-save").addEventListener("click", async () => {
+    const file = await lastOutput()
+    if (file) saveFile(`${job.source.name.replace(/\.[^.]+$/, "")}.${target}`, file)
   })
 
-  find("#samples").addEventListener("click", async (event) => {
+  find("#samples").addEventListener("click", (event) => {
     const name = pressed(event)?.dataset.name
-    if (name) await open(name, await samples[name]())
+    if (name) void openLater(name, () => samples[name]())
   })
   const picker = find<HTMLInputElement>("#file")
   picker.addEventListener("change", () => {
-    void openFile(picker.files?.[0])
+    openFile(picker.files?.[0])
     picker.value = ""
   })
   const page = find("#main")
@@ -397,7 +467,7 @@ export function startBench({ sheetChanged, cellChanged }: BenchEvents) {
   page.addEventListener("drop", (event) => {
     event.preventDefault()
     drop.classList.remove("over")
-    void openFile(event.dataTransfer?.files[0])
+    openFile(event.dataTransfer?.files[0])
   })
   const dialog = find<HTMLDialogElement>("#paste")
   find("#paste-open").addEventListener("click", () => dialog.showModal())

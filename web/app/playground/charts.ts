@@ -65,6 +65,7 @@ export function startCharts() {
   let index = 0
   let kind: WriteChartKind = "column"
   let fileName = ""
+  let reads = 0
 
   const chosenColor = () => color.value.slice(1).toUpperCase()
 
@@ -105,9 +106,11 @@ export function startCharts() {
     drawCopy()
   }
 
-  const use = async (name: string, bytes: Uint8Array) => {
+  const use = async (name: string, bytes: () => Promise<Uint8Array>) => {
+    const mine = ++reads
     try {
-      const opened = await readXlsx(bytes, { readStyles: true })
+      const opened = await readXlsx(await bytes(), { readStyles: true })
+      if (mine !== reads) return
       const found = getCharts(opened).filter(({ chart }) => chart.series?.length)
       if (!found.length) {
         status.textContent = `${name} has no charts.`
@@ -120,6 +123,7 @@ export function startCharts() {
       find("#chart-file").textContent = name
       show()
     } catch (error) {
+      if (mine !== reads) return
       status.textContent = `${name} could not be read. ${error instanceof Error ? error.message : error}`
     }
   }
@@ -164,11 +168,11 @@ export function startCharts() {
   title.addEventListener("input", drawCopy)
   color.addEventListener("input", drawCopy)
   const picker = find<HTMLInputElement>("#chart-open")
-  picker.addEventListener("change", async () => {
+  picker.addEventListener("change", () => {
     const file = picker.files?.[0]
-    if (file) await use(file.name, new Uint8Array(await file.arrayBuffer()))
+    if (file) void use(file.name, async () => new Uint8Array(await file.arrayBuffer()))
     picker.value = ""
   })
   find("#chart-save").addEventListener("click", save)
-  void sales().then((bytes) => use("sales.xlsx", bytes))
+  void use("sales.xlsx", sales)
 }
