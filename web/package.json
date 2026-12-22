@@ -2,13 +2,32 @@
   "name": "hucre-web",
   "private": true,
   "type": "module",
+  "imports": {
+    "#app/*": "./app/*",
+    "#shared/*": "./shared/*"
+  },
   "scripts": {
-    "build": "vite build",
-    "dev": "vite dev",
-    "preview": "vite preview"
+    "sizes": "bun scripts/sizes.ts",
+    "dev": "bun run sizes && hamur dev",
+    "build": "bun run sizes && hamur generate",
+    "preview": "hamur preview",
+    "typecheck": "bun run sizes && hamur typecheck"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "5.3.2",
+    "@hamur/adapter-react": "0.5.0",
+    "@hamur/fonts": "0.5.0",
+    "@hamur/seo": "0.5.0",
+    "hamur": "0.5.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "nitro": "latest",
-    "vite": "latest"
+    "@types/bun": "1.5.0",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "bun": "1.5.0",
+    "rolldown": "^1.2.3",
+    "typescript": "6.0.3"
   }
 }

@@ -1,11 +1,11 @@
 {
-  "extends": ["nitro/tsconfig"],
-  "compilerOptions": {
-    "paths": {
-      "~/*": ["./*"],
-      "hucre": ["../src/index.ts"],
-      "hucre/xlsx": ["../src/xlsx.ts"],
-      "hucre/csv": ["../src/csv.ts"]
-    }
-  }
+  "extends": "./.hamur/tsconfig.json",
+  "files": [],
+  "include": [],
+  "references": [
+    { "path": "./.hamur/tsconfig.app.json" },
+    { "path": "./.hamur/tsconfig.server.json" },
+    { "path": "./.hamur/tsconfig.shared.json" },
+    { "path": "./.hamur/tsconfig.node.json" }
+  ]
 }

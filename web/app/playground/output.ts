@@ -1,0 +1,221 @@
+import {
+  type CellValue,
+  read,
+  toHtml,
+  toMarkdown,
+  toWriteOptions,
+  type Workbook,
+  writeCsv,
+  writeJson,
+  writeNdjson,
+  writeOds,
+  type WriteOptions,
+  writeXlsx,
+  writeXml,
+} from "../../../src/index.ts"
+import { columnName, many } from "#shared/format"
+import { markup, join, type Markup } from "#shared/html"
+import type { Target } from "#shared/targets"
+import type { Options, Source } from "./source.ts"
+
+export interface Job {
+  source: Source
+  options: Options
+  workbook: Workbook
+  sheetIndex: number
+}
+
+export interface Output {
+  file: string | Uint8Array
+  text: string
+}
+
+export const sheetWidth = (rows: CellValue[][]) =>
+  Math.min(40, Math.max(1, ...rows.slice(0, 200).map((row) => row.length)))
+
+const activeSheet = ({ workbook, sheetIndex }: Job) => workbook.sheets[sheetIndex]
+
+function toObjects(job: Job): Record<string, CellValue>[] {
+  const { rows } = activeSheet(job)
+  const { header } = job.options
+  const names = Array.from({ length: sheetWidth(rows) }, (_, i) =>
+    header ? String(rows[0]?.[i] ?? columnName(i)) : columnName(i),
+  )
+  return rows
+    .slice(header ? 1 : 0)
+    .map((row) => Object.fromEntries(names.map((name, i) => [name, row[i] ?? null])))
+}
+
+const xmlName = (name: string) =>
+  name.replace(/[^\p{L}\p{N}_.@#-]/gu, "_").replace(/^(?=[\d.-])/, "_")
+
+const needsXmlNames = (job: Job) =>
+  Object.keys(toObjects(job)[0] ?? {}).some((name) => xmlName(name) !== name)
+
+async function writeWorkbook(
+  { workbook }: Job,
+  write: (options: WriteOptions) => Promise<Uint8Array>,
+): Promise<Output> {
+  const dropped = new Set<string>()
+  const file = await write(
+    toWriteOptions(workbook, {
+      onDrop: ({ field }) =>
+        dropped.add(
+          field
+            .replace(/([A-Z])/g, " $1")
+            .toLowerCase()
+            .replace("color", "colour"),
+        ),
+    }),
+  )
+  const back = await read(file)
+  const sheets = back.sheets.map(
+    ({ name, rows }) =>
+      `${name}: ${many(rows.length, "row")}, ${many(rows[0]?.length ?? 0, "column")}`,
+  )
+  return {
+    file,
+    text: [
+      "Opened again after writing:",
+      sheets.join("\n"),
+      ...(dropped.size ? [`Left behind: ${[...dropped].join(", ")}`] : []),
+    ].join("\n\n"),
+  }
+}
+
+const plain = (file: string): Output => ({
+  file,
+  text: file.length > 60_000 ? `${file.slice(0, 60_000)}\n\nThe rest is in the download.` : file,
+})
+
+const writers: Record<Target, (job: Job) => Output | Promise<Output>> = {
+  xlsx: (job) => writeWorkbook(job, writeXlsx),
+  ods: (job) => writeWorkbook(job, writeOds),
+  csv: (job) => plain(writeCsv(activeSheet(job).rows)),
+  json: (job) => plain(writeJson(toObjects(job), { pretty: true })),
+  ndjson: (job) => plain(writeNdjson(toObjects(job))),
+  xml: (job) =>
+    plain(
+      writeXml(
+        toObjects(job).map((item) =>
+          Object.fromEntries(Object.entries(item).map(([name, value]) => [xmlName(name), value])),
+        ),
+        { pretty: true },
+      ),
+    ),
+  html: (job) => plain(toHtml(activeSheet(job), { hasHeaderRow: job.options.header })),
+  md: (job) => plain(toMarkdown(activeSheet(job), { hasHeaderRow: job.options.header })),
+}
+
+export const writeOutput = (job: Job, target: Target) => writers[target](job)
+
+function readCode({ source, options }: Job): Markup {
+  switch (source.kind) {
+    case "excel":
+      return markup`const wb = await <b>read</b>(bytes, { readStyles: true })`
+    case "csv": {
+      const settings = [
+        ...(options.types ? [markup`typeInference: true`] : []),
+        ...(options.separator
+          ? [markup`delimiter: <i>${JSON.stringify(options.separator)}</i>`]
+          : []),
+      ]
+      return settings.length
+        ? markup`const rows = <b>parseCsv</b>(text, { ${join(settings, ", ")} })`
+        : markup`const rows = <b>parseCsv</b>(text)`
+    }
+    case "json":
+      return markup`const { data } = <b>parseJson</b>(text)`
+    case "ndjson":
+      return markup`const { data } = <b>parseNdjson</b>(text)`
+    case "xml":
+      return markup`const { data } = <b>readXml</b>(text)`
+    case "html":
+      return markup`const sheet = <b>fromHtml</b>(text)`
+  }
+}
+
+interface Shape {
+  setup?: Markup
+  value: string
+}
+
+const holdsObjects = ({ source }: Job) => ["json", "ndjson", "xml"].includes(source.kind)
+
+const rowsSetup = markup`const head = Object.keys(data[0])
+const rows = [head, ...data.map((d) => head.map((h) => d[h]))]`
+
+function asSheet(job: Job): Shape {
+  if (job.source.kind === "excel") return { value: `wb.sheets[${job.sheetIndex}]` }
+  if (job.source.kind === "html") return { value: "sheet" }
+  return { setup: holdsObjects(job) ? rowsSetup : undefined, value: "{ name, rows }" }
+}
+
+function asRows(job: Job): Shape {
+  const { setup, value } = asSheet(job)
+  return { setup, value: value.startsWith("{") ? "rows" : `${value}.rows` }
+}
+
+function asWorkbook(job: Job): Shape {
+  if (job.source.kind === "excel") return { value: "toWriteOptions(wb)" }
+  const { setup, value } = asSheet(job)
+  return { setup, value: `{ sheets: [${value}] }` }
+}
+
+function asObjects(job: Job): Shape {
+  if (holdsObjects(job)) return { value: "data" }
+  return {
+    setup: markup`const { data } = <b>sheetToObjects</b>(${asSheet(job).value})`,
+    value: "data",
+  }
+}
+
+function asXmlObjects(job: Job): Shape {
+  const objects = asObjects(job)
+  if (!needsXmlNames(job)) return objects
+  return {
+    setup: join(
+      [
+        ...(objects.setup ? [objects.setup] : []),
+        markup`const tag = (k) => k.replace(/[^\w.@-]/g, <i>"_"</i>)
+const named = data.map((d) => Object.fromEntries(
+  Object.entries(d).map(([k, v]) => [tag(k), v])))`,
+      ],
+      "\n",
+    ),
+    value: "named",
+  }
+}
+
+const calls: Record<
+  Target,
+  { shape: (job: Job) => Shape; call: (value: string, header: boolean) => Markup }
+> = {
+  xlsx: { shape: asWorkbook, call: (value) => markup`await <b>writeXlsx</b>(${value})` },
+  ods: { shape: asWorkbook, call: (value) => markup`await <b>writeOds</b>(${value})` },
+  csv: { shape: asRows, call: (value) => markup`<b>writeCsv</b>(${value})` },
+  json: { shape: asObjects, call: (value) => markup`<b>writeJson</b>(${value}, { pretty: true })` },
+  ndjson: { shape: asObjects, call: (value) => markup`<b>writeNdjson</b>(${value})` },
+  xml: {
+    shape: asXmlObjects,
+    call: (value) => markup`<b>writeXml</b>(${value}, { pretty: true })`,
+  },
+  html: {
+    shape: asSheet,
+    call: (value, header) => markup`<b>toHtml</b>(${value}, { hasHeaderRow: ${header} })`,
+  },
+  md: { shape: asSheet, call: (value) => markup`<b>toMarkdown</b>(${value})` },
+}
+
+export function outputCode(job: Job, target: Target): Markup {
+  const { shape, call } = calls[target]
+  const { setup, value } = shape(job)
+  return join(
+    [
+      readCode(job),
+      ...(setup ? [setup] : []),
+      markup`const out = ${call(value, job.options.header)}`,
+    ],
+    "\n",
+  )
+}
