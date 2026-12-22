@@ -142,6 +142,7 @@ export default function Home() {
   usePage(
     "Read and write Excel files in TypeScript",
     "hucre reads and writes XLSX, ODS, CSV, JSON and XML in plain TypeScript, with no dependencies, on a server, at the edge or in the browser.",
+    { file: "home", alt: "Excel files from your code. A small stock sheet beside the headline." },
   )
   useHead({ script: [script] })
   return (

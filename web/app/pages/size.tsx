@@ -17,6 +17,7 @@ export default function Size() {
   usePage(
     "Bundle size",
     "Tick the parts of hucre you need and see what they add to your bundle, minified and gzipped.",
+    { file: "size", alt: "Ship only what you import. Bars compare the size of each part." },
   )
   useHead({ script: [script] })
   const { total, note } = importCost(table, chosen)

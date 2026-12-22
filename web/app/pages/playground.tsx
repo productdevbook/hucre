@@ -153,6 +153,10 @@ export default function Playground() {
   usePage(
     "Playground",
     "Open an Excel, CSV, JSON or XML file in your browser, look at it, change a cell and save it as another format. The file is sent nowhere.",
+    {
+      file: "playground",
+      alt: "Drop in a spreadsheet. Three files and the formats they convert to.",
+    },
   )
   useHead({ script: [script] })
   return (

@@ -54,6 +54,7 @@ export default function WhatSurvives() {
   usePage(
     "What survives the save",
     "Which parts of a workbook hucre keeps when it edits a file, and which are left behind when it builds a new one.",
+    { file: "what-survives", alt: "What survives the save? Pictures of twelve workbook parts." },
   )
   return (
     <Sheet
