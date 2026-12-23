@@ -59,8 +59,27 @@ describe("data bar solid fill (#696)", () => {
       `<x14:cfRule type="dataBar" id="${id}">` +
         '<x14:dataBar minLength="0" maxLength="100" gradient="0">' +
         '<x14:cfvo type="num"><xm:f>0</xm:f></x14:cfvo><x14:cfvo type="max"/>' +
+        '<x14:axisColor rgb="FF000000"/>' +
         "</x14:dataBar></x14:cfRule><xm:sqref>F2:F20</xm:sqref>",
     )
+  })
+
+  it("escapes the range in the extension", async () => {
+    const rule = dataBar('A1:A3</xm:sqref><x y="&', false)
+    const xml = await sheetXml(await writeXlsx({ sheets: [sheetWith([rule])] }))
+
+    expect(xml).toContain('<xm:sqref>A1:A3&lt;/xm:sqref&gt;&lt;x y="&amp;</xm:sqref>')
+  })
+
+  it("writes no formula for min and max thresholds that carry a value", async () => {
+    const rule = dataBar("A1:A3", false)
+    rule.dataBar!.cfvo = [
+      { type: "min", value: "0" },
+      { type: "max", value: "0" },
+    ]
+    const xml = await sheetXml(await writeXlsx({ sheets: [sheetWith([rule])] }))
+
+    expect(xml).toContain('<x14:cfvo type="min"/><x14:cfvo type="max"/>')
   })
 
   it("writes no extension when gradient is left out or true", async () => {

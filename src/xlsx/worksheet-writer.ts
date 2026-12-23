@@ -2244,15 +2244,21 @@ export function serializeDataBarExt(rules: ConditionalRule[] | undefined): strin
     if (!isSolidDataBar(rule)) continue
     const cfvos = rule.dataBar!.cfvo.map((cfvo) => {
       const { type, val } = cfvoAttributes(cfvo)
-      if (val === undefined) return xmlSelfClose("x14:cfvo", { type })
+      // The 2007 spelling allows a `val` on these two, the x14 one allows no formula
+      if (val === undefined || type === "min" || type === "max") {
+        return xmlSelfClose("x14:cfvo", { type })
+      }
       return xmlElement("x14:cfvo", { type }, [xmlElement("xm:f", undefined, xmlEscape(val))])
     })
     elements.push(
       xmlElement("x14:conditionalFormatting", { "xmlns:xm": NS_XM }, [
         xmlElement("x14:cfRule", { type: "dataBar", id: dataBarExtId(index) }, [
-          xmlElement("x14:dataBar", { minLength: 0, maxLength: 100, gradient: 0 }, cfvos),
+          xmlElement("x14:dataBar", { minLength: 0, maxLength: 100, gradient: 0 }, [
+            ...cfvos,
+            xmlSelfClose("x14:axisColor", { rgb: "FF000000" }),
+          ]),
         ]),
-        xmlElement("xm:sqref", undefined, rule.range),
+        xmlElement("xm:sqref", undefined, xmlEscape(rule.range)),
       ]),
     )
   }
