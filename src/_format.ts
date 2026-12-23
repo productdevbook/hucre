@@ -209,42 +209,36 @@ export function formatValue(value: unknown, numFmt: string, options?: FormatOpti
     return String(value)
   }
 
-  // Select the right section based on value sign
+  // Select the right section: by the first section's condition when it has
+  // one like [>100], by the value's sign otherwise
   let section: string
-  if (sections.length >= 3) {
-    if (numValue > 0) {
-      section = sections[0]
-    } else if (numValue < 0) {
-      section = sections[1]
-      numValue = Math.abs(numValue) // negative section handles sign display
-    } else {
-      section = sections[2]
-    }
-  } else if (sections.length === 2) {
-    if (numValue >= 0) {
-      section = sections[0]
-    } else {
-      section = sections[1]
-      numValue = Math.abs(numValue)
-    }
+  const first = sections.length >= 2 ? extractCondition(sections[0]).condition : null
+  if (first) {
+    const picked = pickConditionalSection(numValue, sections, first)
+    section = stripCondition(sections[picked.index])
+    if (picked.unsigned) numValue = Math.abs(numValue)
   } else {
-    section = sections[0]
-    // For single-section, keep sign handling in the formatting
-  }
-
-  // Check for conditions in the section like [>100]
-  const condResult = extractCondition(section)
-  if (condResult.condition) {
-    // With conditions, we use all sections but match against condition
-    if (sections.length >= 2) {
-      if (evaluateCondition(typeof value === "number" ? value : numValue, condResult.condition)) {
-        section = condResult.rest
+    if (sections.length >= 3) {
+      if (numValue > 0) {
+        section = sections[0]
+      } else if (numValue < 0) {
+        section = sections[1]
+        numValue = Math.abs(numValue) // negative section handles sign display
       } else {
-        section = sections.length >= 2 ? stripCondition(sections[1]) : condResult.rest
+        section = sections[2]
+      }
+    } else if (sections.length === 2) {
+      if (numValue >= 0) {
+        section = sections[0]
+      } else {
+        section = sections[1]
+        numValue = Math.abs(numValue)
       }
     } else {
-      section = condResult.rest
+      section = sections[0]
+      // For single-section, keep sign handling in the formatting
     }
+    section = stripCondition(section)
   }
 
   const localeInfo = resolveLocale(options?.locale)
@@ -330,20 +324,26 @@ interface Condition {
   value: number
 }
 
+// A condition, or text before it that only looks like one: a quoted or escaped
+// literal. The character after a fill `*` or a padding `_` starts neither.
+const CONDITION_OR_LITERAL = /"[^"]*"?|\\[^]?|[*_][^[]?|\[([<>=!]+)(-?\d+(?:\.\d+)?)\]/g
+
 function extractCondition(fmt: string): { condition: Condition | null; rest: string } {
-  const match = fmt.match(/\[([<>=!]+)(-?\d+(?:\.\d+)?)\]/)
-  if (!match) {
-    return { condition: null, rest: fmt }
+  for (const match of fmt.matchAll(CONDITION_OR_LITERAL)) {
+    if (match[1] === undefined) continue
+
+    const start = match.index
+    return {
+      condition: { operator: match[1], value: Number(match[2]) },
+      rest: fmt.slice(0, start) + fmt.slice(start + match[0].length),
+    }
   }
 
-  return {
-    condition: { operator: match[1], value: Number(match[2]) },
-    rest: fmt.replace(match[0], ""),
-  }
+  return { condition: null, rest: fmt }
 }
 
 function stripCondition(fmt: string): string {
-  return fmt.replace(/\[([<>=!]+)(-?\d+(?:\.\d+)?)\]/, "")
+  return extractCondition(fmt).rest
 }
 
 function evaluateCondition(value: number, cond: Condition): boolean {
@@ -365,6 +365,43 @@ function evaluateCondition(value: number, cond: Condition): boolean {
     default:
       return true
   }
+}
+
+/**
+ * Pick the section of a format whose first section has a condition.
+ *
+ * The conditions are tried in order against the value as it is, and a
+ * value that meets neither gets the third section:
+ * `[>=1000000]0.0,,"M";[>=1000]0.0,"K";0` shows 500 as "500". Picking by
+ * sign first and testing only that section's condition showed it as
+ * "0.5K", and sent -5 under `[<0]…;…` to the second section.
+ *
+ * `unsigned` says the section is only for negative numbers, so it shows
+ * them without the minus sign, as a plain negative section does.
+ */
+function pickConditionalSection(
+  value: number,
+  sections: string[],
+  first: Condition,
+): { index: number; unsigned: boolean } {
+  if (evaluateCondition(value, first)) return { index: 0, unsigned: isNegativeOnly(first) }
+
+  const second = extractCondition(sections[1]).condition
+  const third = second ? !evaluateCondition(value, second) : value === 0
+  if (sections.length >= 3 && third) return { index: 2, unsigned: false }
+  if (second) return { index: 1, unsigned: isNegativeOnly(second) }
+
+  // Without a condition of its own the second section takes the rest. After
+  // [>100] or [=1] that is numbers of both signs, so the minus sign stays.
+  const { operator, value: limit } = first
+  const bothSigns = operator.startsWith("=") || (operator.startsWith(">") && limit > 0)
+  return { index: 1, unsigned: !bothSigns }
+}
+
+/** Whether only negative numbers meet the condition: [<0], [<=-5], [=-1] */
+function isNegativeOnly(cond: Condition): boolean {
+  if (cond.operator === "<") return cond.value <= 0
+  return cond.value < 0 && ["<=", "=", "=="].includes(cond.operator)
 }
 
 // ── Text Section ────────────────────────────────────────────────────
@@ -779,7 +816,8 @@ function formatNumber(value: number, fmt: string, locale?: LocaleFormat): string
 
   // Round the value
   const roundedValue = roundToDecimal(Math.abs(scaledValue), decimalPlaces)
-  const isNegative = value < 0
+  // No minus sign on a number that rounds to zero: -0.4 under "0" is "0"
+  const isNegative = value < 0 && roundedValue !== 0
 
   // Split into integer and decimal parts
   const [intStr, decStr] = splitNumber(roundedValue, decimalPlaces)

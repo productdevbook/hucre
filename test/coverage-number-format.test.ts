@@ -149,6 +149,50 @@ describe("formatValue — conditions", () => {
     expect(formatValue(5, "[<0]0.00")).toBe("5.00")
   })
 
+  // The conditions decide, in order, and a value that meets neither gets
+  // the third section. The value's sign used to be asked first, so 500 was
+  // held against the first condition and then handed to the second section.
+  it.each([
+    [2500000, "2.5M"],
+    [2500, "2.5K"],
+    [500, "500"],
+    [0, "0"],
+    [-500, "-500"],
+  ])("tries two conditions in order, then the third section, for %d", (value, expected) => {
+    expect(formatValue(value, '[>=1000000]0.0,,"M";[>=1000]0.0,"K";0')).toBe(expected)
+    expect(formatValue(value, '[<1000]0;[<1000000]0.0,"K";0.0,,"M"')).toBe(expected)
+  })
+
+  it("does not take quoted or escaped text for a condition", () => {
+    expect(formatValue(5, '"[<0]"0;(0)')).toBe("[<0]5")
+    expect(formatValue(-5, '"[<0]"0;(0)')).toBe("(5)")
+    expect(formatValue(5, "\\[<0\\]0;(0)")).toBe("[<0]5")
+    expect(formatValue(5, '"[>1]"[>1]0;0')).toBe("[>1]5")
+  })
+
+  it("finds a condition after a quote or a backslash used as fill or padding", () => {
+    expect(formatValue(5, '*"[<0]0')).toBe("5")
+    expect(formatValue(5, "*\\[<0]0")).toBe("5")
+    expect(formatValue(5, '_"[<0]0')).toBe("5")
+  })
+
+  it("checks a condition on zero and negative values too", () => {
+    expect(formatValue(0, '[=0]"none";[=1]0" item";0" items"')).toBe("none")
+    expect(formatValue(5, '[=0]"none";[=1]0" item";0" items"')).toBe("5 items")
+    expect(formatValue(-5, '[<0]0" below";0" above"')).toBe("5 below")
+  })
+
+  // A section only negative numbers reach shows them unsigned, as a plain
+  // negative section does. Any other section has to show the minus sign.
+  it("keeps the minus sign in a section that is not only for negatives", () => {
+    expect(formatValue(-5, "[<=100]0.0;0")).toBe("-5.0")
+    expect(formatValue(-5, "[>100]0.0;0")).toBe("-5")
+    expect(formatValue(-5, '[=1]0" day";0" days"')).toBe("-5 days")
+    expect(formatValue(-5, "[<=-1]0.0;0")).toBe("5.0")
+    expect(formatValue(-5, "[>=0]0;(0)")).toBe("(5)")
+    expect(formatValue(-0.4, '[>=1000]0.0,"K";0')).toBe("0")
+  })
+
   it.each([
     [">", '[>5]"gt";"le"', "le"],
     ["<", '[<5]"lt";"ge"', "ge"],
