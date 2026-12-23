@@ -538,3 +538,55 @@ describe("readSpreadsheetMl, from review", () => {
     expect(wb.sheets[0]!.rows).toEqual([["A\nB"]])
   })
 })
+
+describe("readSpreadsheetMl, second review", () => {
+  const root = '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet">'
+  const body =
+    '<Worksheet><Table><Row><Cell><Data ss:Type="String" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">found</Data></Cell></Row></Table></Worksheet></Workbook>'
+
+  it.each([
+    ["inside the namespace", 30],
+    ["inside the root's name", 4],
+  ])("is detected when the first 4 KB end %s", async (_, into) => {
+    // No processing instruction, so only the root's namespace says what it
+    // is, and the first window ends before that is complete.
+    const comment = `<!--${"x".repeat(4096 - into - "<!---->".length)}-->`
+    const xml = `${comment}${root}${body}`
+    expect(xml.slice(0, 4096).endsWith(root.slice(0, into))).toBe(true)
+
+    expect(detectTextFormat(enc(xml))).toBe("spreadsheetml")
+    expect((await read(enc(xml))).sheets[0]!.rows).toEqual([["found"]])
+  })
+
+  it("is not taken for a workbook when the namespace is only an attribute's value", async () => {
+    // An ordinary XML record named Workbook keeps its tabular reading.
+    const xml = `<?xml version="1.0"?>
+<Workbook source="urn:schemas-microsoft-com:office:spreadsheet">
+  <Row><Name>Travel</Name><Code>6001</Code></Row>
+  <Row><Name>Meals</Name><Code>6002</Code></Row>
+</Workbook>`
+
+    expect(detectTextFormat(enc(xml))).toBe("xml")
+    expect((await read(enc(xml))).sheets[0]!.rows.length).toBeGreaterThan(1)
+  })
+
+  it("is not taken for a workbook when the namespace is bound to another prefix", () => {
+    const xml = `<Workbook xmlns:o="urn:schemas-microsoft-com:office:spreadsheet"><Row><A>1</A></Row></Workbook>`
+
+    expect(detectTextFormat(enc(xml))).toBe("xml")
+  })
+
+  it("keeps a line break and the spaces beside it between two rich-text runs", async () => {
+    // Written as &#10; it is content, spaces and all; written as a line
+    // break in the source it is the file's layout.
+    const wb = await readSpreadsheetMl(
+      workbook(` <Worksheet ss:Name="S"><Table>
+   <Row><Cell><ss:Data ss:Type="String" xmlns="http://www.w3.org/TR/REC-html40"><B>a</B>&#10;  <B>b</B></ss:Data></Cell></Row>
+   <Row><Cell><ss:Data ss:Type="String" xmlns="http://www.w3.org/TR/REC-html40"><B>c</B>
+<B>d</B></ss:Data></Cell></Row>
+  </Table></Worksheet>`),
+    )
+
+    expect(wb.sheets[0]!.rows).toEqual([["a\n  b"], ["cd"]])
+  })
+})

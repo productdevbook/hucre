@@ -34,13 +34,16 @@ export const SPREADSHEETML_NAMESPACE = "urn:schemas-microsoft-com:office:spreads
  *
  * The root has to be a `<Workbook>`, and either Excel's
  * `<?mso-application progid="Excel.Sheet"?>` precedes it or the root
- * declares the namespace. The namespace alone is not enough: Excel's
+ * binds its own prefix (or, unprefixed, the default namespace) to the
+ * SpreadsheetML namespace. The namespace alone is not enough: Excel's
  * "Save as Web Page" HTML declares it on `<html>`, and that is a table for
- * the HTML reader. Only a prefix is needed, which is what `read()`'s
- * sniffing has.
+ * the HTML reader; nor is the URI appearing in some other attribute of an
+ * ordinary `<Workbook>` record. Only a prefix is needed, which is what
+ * `read()`'s sniffing has.
  *
- * `undefined` means the prefix ended inside the prolog, before the root,
- * so it cannot say; the caller can look at a longer one.
+ * `undefined` means the prefix ended before the root's start tag did — in
+ * the prolog, the root's name or its attributes — so it cannot say; the
+ * caller can look at a longer one.
  */
 export function looksLikeSpreadsheetMl(head: string): boolean | undefined {
   let rest = head.trimStart()
@@ -56,10 +59,32 @@ export function looksLikeSpreadsheetMl(head: string): boolean | undefined {
     rest = rest.slice(node.length).trimStart()
   }
 
-  if (!/^<(?:[\w.-]+:)?Workbook[\s/>]/.test(rest)) return false
+  const root = /^<(?:([\w.-]+):)?Workbook(?=[\s/>])/.exec(rest)
+  if (!root) return /^<[\w.:-]*$/.test(rest) ? undefined : false
   if (progId) return true
-  const end = rest.indexOf(">")
-  return (end < 0 ? rest : rest.slice(0, end)).includes(SPREADSHEETML_NAMESPACE)
+  const end = startTagEnd(rest)
+  if (end < 0) return undefined
+  const binding = root[1] === undefined ? "xmlns" : `xmlns:${root[1]}`
+  for (const match of rest.slice(0, end).matchAll(/\s([\w.:-]+)\s*=\s*(["'])(.*?)\2/g)) {
+    if (match[1] === binding && match[3] === SPREADSHEETML_NAMESPACE) return true
+  }
+  return false
+}
+
+/** Where the start tag at the head of `text` ends, skipping a `>` inside a quoted value; -1 when it does not. */
+function startTagEnd(text: string): number {
+  let quote = ""
+  for (let i = 1; i < text.length; i++) {
+    const ch = text[i]!
+    if (quote) {
+      if (ch === quote) quote = ""
+    } else if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (ch === ">") {
+      return i
+    }
+  }
+  return -1
 }
 
 /** Read a SpreadsheetML 2003 (XML Spreadsheet) workbook into the standard {@link Workbook} model. */
@@ -123,7 +148,17 @@ interface DateContext {
 }
 
 function parseWorkbook(text: string, options?: ReadOptions): Workbook {
-  const workbook = findDescendant(parseXml(text), "Workbook")
+  const workbook = findDescendant(
+    // In rich text, a whitespace-only run that sits beside a tag and holds
+    // a line break is the file's indentation, not content: a pretty-printed
+    // `<ss:Data>` (LibreOffice's tdf#158483 fixture) otherwise brings every
+    // newline and indent between `<B>`, `<U>` and `<Font>` into the cell.
+    // Excel writes a break between two runs as `&#10;`, possibly with
+    // spaces beside it, and only the parser still sees that it was written
+    // as a reference rather than as the file's layout.
+    parseXml(text, { dropIndentation: true }),
+    "Workbook",
+  )
   if (!workbook) {
     throw new ParseError("Invalid SpreadsheetML: no <Workbook> element")
   }
@@ -447,30 +482,11 @@ function parseData(
 /**
  * The text of an element and everything below it.
  *
- * In rich text, a whitespace-only run that sits beside a tag and holds a
- * line break is the file's indentation, not content: a pretty-printed
- * `<ss:Data>` (LibreOffice's tdf#158483 fixture) otherwise brings every
- * newline and indent between `<B>`, `<U>` and `<Font>` into the cell.
- * Excel writes rich text with nothing between its tags, so it is not
- * affected, and text that is the element's only child is kept as is.
- *
- * Indentation is a line break with spaces or tabs around it. A line break
- * on its own is content: Excel writes a break between two runs as `&#10;`,
- * which the parser has already turned into "\n" by now.
+ * Indentation between rich-text tags is gone by now: the document is
+ * parsed with `dropIndentation`, see {@link parseWorkbook}.
  */
 function textOf(el: XmlElement): string {
-  const hasElementChild = el.children.some((child) => typeof child !== "string")
   let out = ""
-  for (const child of el.children) {
-    if (typeof child !== "string") {
-      out += textOf(child)
-    } else if (!(hasElementChild && isIndentation(child))) {
-      out += child
-    }
-  }
+  for (const child of el.children) out += typeof child === "string" ? child : textOf(child)
   return out
-}
-
-function isIndentation(text: string): boolean {
-  return /^\s*$/.test(text) && /[\r\n]/.test(text) && /[ \t]/.test(text)
 }

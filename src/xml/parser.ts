@@ -25,8 +25,12 @@ export interface SaxHandlers {
    * than holding it all in one buffer, so handlers should accumulate text
    * until the enclosing element closes instead of assigning it. Splits
    * never land inside an entity reference or a surrogate pair.
+   *
+   * {@link parseSax} also passes `raw`, the run as written, before line
+   * endings are normalized and entities decoded: after decoding, `&#10;`
+   * is indistinguishable from a line break in the source.
    */
-  onText?: (text: string) => void
+  onText?: (text: string, raw?: string) => void
   onCData?: (text: string) => void
 }
 
@@ -283,7 +287,7 @@ export function parseSax(xml: string, handlers: SaxHandlers): void {
     const rawText = input.slice(textStart, i)
     if (rawText) {
       const decoded = decodeEntities(normalizeEol(rawText))
-      handlers.onText?.(decoded)
+      handlers.onText?.(decoded, rawText)
     }
   }
 }
@@ -560,11 +564,22 @@ function processSaxBuffer(
 
 // ── DOM-style Parser ──────────────────────────────────────────────
 
+/** Options for {@link parseXml}. */
+export interface ParseXmlOptions {
+  /**
+   * Drop indentation: text that is only whitespace with a line break, as
+   * written in the source, in an element that also has element children.
+   * Whitespace written as character references (`&#10;`) is content and is
+   * kept. Default: false, every text run is kept.
+   */
+  dropIndentation?: boolean
+}
+
 /**
  * Parse an XML string into a tree of XmlElement nodes.
  * Uses parseSax internally for a single-pass parse.
  */
-export function parseXml(xml: string): XmlElement {
+export function parseXml(xml: string, options?: ParseXmlOptions): XmlElement {
   const root: XmlElement = {
     tag: "",
     local: "",
@@ -574,6 +589,9 @@ export function parseXml(xml: string): XmlElement {
   }
 
   const stack: XmlElement[] = [root]
+  // Per open element, the indexes of its children that are indentation.
+  const dropIndentation = options?.dropIndentation ?? false
+  const indents = new Map<XmlElement, Set<number>>()
 
   parseSax(xml, {
     onOpenTag(tag, attrs) {
@@ -593,6 +611,13 @@ export function parseXml(xml: string): XmlElement {
         throw new XmlError(`Mismatched closing tag: expected </${el.tag}> but found </${tag}>`)
       }
       stack.pop()
+      const indent = indents.get(el)
+      if (indent) {
+        indents.delete(el)
+        if (el.children.some((child) => typeof child !== "string")) {
+          el.children = el.children.filter((_, index) => !indent.has(index))
+        }
+      }
       // Collect direct text from text-only children
       if (el.children.length > 0) {
         const texts: string[] = []
@@ -604,9 +629,15 @@ export function parseXml(xml: string): XmlElement {
         }
       }
     },
-    onText(text) {
+    onText(text, raw) {
       // Push text as a child node
-      stack[stack.length - 1].children.push(text)
+      const parent = stack[stack.length - 1]
+      if (dropIndentation && raw !== undefined && /^\s*$/.test(raw) && /[\r\n]/.test(raw)) {
+        let indent = indents.get(parent)
+        if (!indent) indents.set(parent, (indent = new Set()))
+        indent.add(parent.children.length)
+      }
+      parent.children.push(text)
     },
   })
 

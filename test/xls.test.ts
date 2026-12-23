@@ -930,6 +930,49 @@ describe("XLS (BIFF8) files other producers write", () => {
     await expect(readXls(xls)).rejects.toThrow(ParseError)
   })
 
+  it("refuses a continued text result whose last CONTINUE holds only its option byte", async () => {
+    // Reading on past that byte returned `undefined`, and every character
+    // still owed came back as U+0000.
+    const xls = oneSheetXls(
+      [generalXf()],
+      [
+        stringFormula(0, 0),
+        record(SID_STRING, [...u16(8), 0, ...latin("short")]),
+        record(SID.CONTINUE, [0]),
+      ],
+    )
+
+    await expect(readXls(xls)).rejects.toThrow(/no character bytes/)
+  })
+
+  it("looks for trailing padding once per workbook, not once per sheet", async () => {
+    // Each sheet's cursor met an id-0 record and scanned the stream's zero
+    // suffix again to tell it from padding.
+    const count = 1000
+    const sheets = Array.from({ length: count }, (_, i) =>
+      concat([bof(0x0010), label(0, 0, `s${i}`), record(0, []), label(1, 0, "after"), eof()]),
+    )
+    const makeGlobals = (firstPos: number): Uint8Array => {
+      let pos = firstPos
+      const bounds = sheets.map((sheet, i) => {
+        const bound = record(SID.BOUNDSHEET, [...u32(pos), 0, 0, ...shortStr(`S${i}`)])
+        pos += sheet.length
+        return bound
+      })
+      return concat([bof(0x0005), generalXf(), ...bounds, eof()])
+    }
+    const globals = makeGlobals(makeGlobals(0).length)
+    const padding = new Uint8Array(8 * 1024 * 1024)
+    const xls = writeCfb([{ name: "Workbook", data: concat([globals, ...sheets, padding]) }])
+
+    const started = performance.now()
+    const wb = await readXls(xls)
+    expect(performance.now() - started).toBeLessThan(1000)
+
+    expect(wb.sheets).toHaveLength(count)
+    expect(wb.sheets[count - 1].rows).toEqual([[`s${count - 1}`], ["after"]])
+  })
+
   it("reads a FORMULA written with its BIFF4 record id", async () => {
     const xls = oneSheetXls(
       [generalXf()],

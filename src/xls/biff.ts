@@ -56,6 +56,9 @@ export const SID = {
   FORMULA_BIFF4: 0x0406,
 } as const
 
+/** Each stream's last non-zero byte; see {@link RecordCursor}'s `lastNonZeroByte`. */
+const lastNonZeroByStream = new WeakMap<Uint8Array, number>()
+
 /**
  * Walks a stream's records in place, one at a time.
  *
@@ -93,16 +96,20 @@ export class RecordCursor {
     return offset
   }
 
-  private lastNonZero = -2
-
-  /** Offset of the stream's last non-zero byte, found once (-1 when all zero). */
+  /**
+   * Offset of the stream's last non-zero byte (-1 when all zero), found
+   * once per stream. The readers make a cursor per worksheet over the same
+   * stream, and a cache on the cursor scanned a long zero suffix once for
+   * each of them.
+   */
   private lastNonZeroByte(): number {
-    if (this.lastNonZero === -2) {
-      let i = this.stream.length - 1
-      while (i >= 0 && this.stream[i] === 0) i--
-      this.lastNonZero = i
+    let last = lastNonZeroByStream.get(this.stream)
+    if (last === undefined) {
+      last = this.stream.length - 1
+      while (last >= 0 && this.stream[last] === 0) last--
+      lastNonZeroByStream.set(this.stream, last)
     }
-    return this.lastNonZero
+    return last
   }
 
   next(): BiffRecord | undefined {
@@ -412,7 +419,12 @@ function readSstString(s: BlockStream): string {
       read += take
     } else {
       // A two-byte character straddling the end of a block is malformed;
-      // it reads exactly as it always has.
+      // it reads exactly as it always has. A block with no character bytes
+      // left at all (one holding only its option flag) has nothing to read:
+      // reading on returned `undefined`, which became U+0000.
+      if (s.remainingInBlock() <= 0) {
+        throw new ParseError("Invalid XLS: string continuation has no character bytes")
+      }
       str += String.fromCharCode(compressed ? s.u8() : s.u16())
       read++
     }
