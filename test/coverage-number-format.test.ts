@@ -170,6 +170,12 @@ describe("formatValue — conditions", () => {
     expect(formatValue(5, '"[>1]"[>1]0;0')).toBe("[>1]5")
   })
 
+  it("finds a condition after a quote or a backslash used as fill or padding", () => {
+    expect(formatValue(5, '*"[<0]0')).toBe("5")
+    expect(formatValue(5, "*\\[<0]0")).toBe("5")
+    expect(formatValue(5, '_"[<0]0')).toBe("5")
+  })
+
   it("checks a condition on zero and negative values too", () => {
     expect(formatValue(0, '[=0]"none";[=1]0" item";0" items"')).toBe("none")
     expect(formatValue(5, '[=0]"none";[=1]0" item";0" items"')).toBe("5 items")

@@ -324,18 +324,22 @@ interface Condition {
   value: number
 }
 
+// A condition, or text before it that only looks like one: a quoted or escaped
+// literal. The character after a fill `*` or a padding `_` starts neither.
+const CONDITION_OR_LITERAL = /"[^"]*"?|\\[^]?|[*_][^[]?|\[([<>=!]+)(-?\d+(?:\.\d+)?)\]/g
+
 function extractCondition(fmt: string): { condition: Condition | null; rest: string } {
-  // Searched with the literals masked: `"[<0]"0` shows the text [<0]
-  const match = maskLiterals(fmt).match(/\[([<>=!]+)(-?\d+(?:\.\d+)?)\]/)
-  if (!match) {
-    return { condition: null, rest: fmt }
+  for (const match of fmt.matchAll(CONDITION_OR_LITERAL)) {
+    if (match[1] === undefined) continue
+
+    const start = match.index
+    return {
+      condition: { operator: match[1], value: Number(match[2]) },
+      rest: fmt.slice(0, start) + fmt.slice(start + match[0].length),
+    }
   }
 
-  const start = match.index!
-  return {
-    condition: { operator: match[1], value: Number(match[2]) },
-    rest: fmt.slice(0, start) + fmt.slice(start + match[0].length),
-  }
+  return { condition: null, rest: fmt }
 }
 
 function stripCondition(fmt: string): string {
