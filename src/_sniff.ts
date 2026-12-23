@@ -75,8 +75,9 @@ function sniffMarkup(trimmed: string): TextFormat {
   const lower = rest.slice(0, 512).toLowerCase()
 
   // Excel's XML Spreadsheet 2003 is XML too, but read as tabular XML its
-  // attribute names come back as cells, with no error. Its processing
-  // instruction or namespace names it within the prefix we have.
+  // attribute names come back as cells, with no error. Its <Workbook> root,
+  // with the processing instruction or the namespace, names it within the
+  // prefix we have.
   if (looksLikeSpreadsheetMl(rest)) return "spreadsheetml"
 
   // A declaration or a processing instruction settles it before any tag.

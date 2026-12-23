@@ -29,13 +29,31 @@ export const SPREADSHEETML_NAMESPACE = "urn:schemas-microsoft-com:office:spreads
 /**
  * Whether the start of an XML document is a SpreadsheetML 2003 workbook.
  *
- * Excel writes `<?mso-application progid="Excel.Sheet"?>` before the root,
- * and every producer puts the namespace on `<Workbook>`; either is enough.
- * Only a prefix is needed, which is what `read()`'s sniffing has.
+ * The root has to be a `<Workbook>`, and either Excel's
+ * `<?mso-application progid="Excel.Sheet"?>` precedes it or the root
+ * declares the namespace. The namespace alone is not enough: Excel's
+ * "Save as Web Page" HTML declares it on `<html>`, and that is a table for
+ * the HTML reader. Only a prefix is needed, which is what `read()`'s
+ * sniffing has.
  */
 export function looksLikeSpreadsheetMl(head: string): boolean {
-  const lower = head.toLowerCase()
-  return lower.includes('progid="excel.sheet"') || lower.includes(SPREADSHEETML_NAMESPACE)
+  let rest = head.trimStart()
+  let progId = false
+  // Step over the prolog (declaration, processing instructions, comments,
+  // doctype) to reach the root's start tag.
+  while (rest.startsWith("<?") || rest.startsWith("<!")) {
+    const close = rest.startsWith("<?") ? "?>" : rest.startsWith("<!--") ? "-->" : ">"
+    const end = rest.indexOf(close)
+    if (end < 0) return false
+    const node = rest.slice(0, end + close.length)
+    if (/^<\?mso-application\s[^>]*progid\s*=\s*["']excel\.sheet["']/i.test(node)) progId = true
+    rest = rest.slice(node.length).trimStart()
+  }
+
+  if (!/^<(?:[\w.-]+:)?Workbook[\s/>]/.test(rest)) return false
+  if (progId) return true
+  const end = rest.indexOf(">")
+  return (end < 0 ? rest : rest.slice(0, end)).includes(SPREADSHEETML_NAMESPACE)
 }
 
 /** Read a SpreadsheetML 2003 (XML Spreadsheet) workbook into the standard {@link Workbook} model. */
@@ -112,8 +130,10 @@ function readNumberFormats(workbook: XmlElement): Map<string, string> {
     if (style.local !== "Style") continue
     const id = attr(style, "ID")
     if (id === undefined) continue
+    // A `<NumberFormat>` without `ss:Format` is General by the schema's
+    // default, so it overrides a date format on the parent style.
     const numberFormat = findChild(style, "NumberFormat")
-    own.set(id, numberFormat ? attr(numberFormat, "Format") : undefined)
+    own.set(id, numberFormat ? (attr(numberFormat, "Format") ?? "General") : undefined)
     const parent = attr(style, "Parent")
     if (parent !== undefined) parents.set(id, parent)
   }
@@ -135,22 +155,34 @@ function readNumberFormats(workbook: XmlElement): Map<string, string> {
 }
 
 /**
- * Excel's named formats, which `isDateFormat` does not know because they
- * are not format codes. "General Date" is a date and time.
+ * Excel's named formats, and whether each is a date. They are not format
+ * codes, so `isDateFormat` cannot be asked: it reads the y in "Currency"
+ * or the d in "Fixed" as date tokens. "General Date" is a date and time.
  */
-const NAMED_DATE_FORMATS = new Set([
-  "general date",
-  "long date",
-  "medium date",
-  "short date",
-  "long time",
-  "medium time",
-  "short time",
+const NAMED_FORMAT_IS_DATE = new Map([
+  ["general", false],
+  ["general number", false],
+  ["general date", true],
+  ["long date", true],
+  ["medium date", true],
+  ["short date", true],
+  ["long time", true],
+  ["medium time", true],
+  ["short time", true],
+  ["currency", false],
+  ["euro currency", false],
+  ["fixed", false],
+  ["standard", false],
+  ["percent", false],
+  ["scientific", false],
+  ["yes/no", false],
+  ["true/false", false],
+  ["on/off", false],
 ])
 
 function isDateNumberFormat(format: string | undefined): boolean {
   if (format === undefined) return false
-  return NAMED_DATE_FORMATS.has(format.toLowerCase()) || isDateFormat(format)
+  return NAMED_FORMAT_IS_DATE.get(format.toLowerCase()) ?? isDateFormat(format)
 }
 
 /**
@@ -235,6 +267,10 @@ function parseWorksheet(
       const across = countAttr(cellEl, "MergeAcross")
       const down = countAttr(cellEl, "MergeDown")
       if (across > 0 || down > 0) {
+        // A cell without `<Data>` never reaches `setCell`, and a merge's far
+        // corner is not checked there either, so a few bytes could name a
+        // range that consumers then walk cell by cell.
+        assertInSheetBounds(row + down, col + across)
         merges.push({ startRow: row, endRow: row + down, startCol: col, endCol: col + across })
       }
 

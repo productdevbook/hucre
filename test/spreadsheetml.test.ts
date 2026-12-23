@@ -90,6 +90,22 @@ describe("read() on an XML Spreadsheet 2003 workbook", () => {
       "xml",
     )
   })
+
+  it("leaves HTML that declares the spreadsheet namespace to the HTML reader", async () => {
+    // Excel's "Save as Web Page" output declares Office namespaces on <html>.
+    const html = `<html xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+<body><table><tr><td>7</td></tr></table></body>
+</html>`
+
+    expect(detectTextFormat(enc(html))).toBe("html")
+    expect((await read(enc(html))).sheets[0]!.rows).toEqual([[7]])
+  })
+
+  it("leaves XML whose root is not a Workbook to the tabular reader", () => {
+    const xml = `<?xml version="1.0"?>
+<rows xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><row><a>1</a></row></rows>`
+    expect(detectTextFormat(enc(xml))).toBe("xml")
+  })
 })
 
 describe("readSpreadsheetMl", () => {
@@ -213,6 +229,46 @@ describe("readSpreadsheetMl", () => {
     expect(fromDateTime[1]![2]).toBe(46037)
   })
 
+  it("keeps a number under a named non-date format", async () => {
+    // isDateFormat reads the y in "Currency" or the d in "Fixed" as date
+    // tokens, so the named formats are classified before it is asked.
+    const named = [
+      "Currency",
+      "Euro Currency",
+      "Fixed",
+      "Standard",
+      "Percent",
+      "Scientific",
+      "Yes/No",
+      "True/False",
+      "On/Off",
+      "General Number",
+    ]
+    const styles = named
+      .map((name, i) => `<Style ss:ID="n${i}"><NumberFormat ss:Format="${name}"/></Style>`)
+      .join("\n  ")
+    const cells = named
+      .map((_, i) => `<Cell ss:StyleID="n${i}"><Data ss:Type="Number">42</Data></Cell>`)
+      .join("")
+    const xml = workbook(
+      ` <Worksheet ss:Name="Named"><Table><Row>${cells}</Row></Table></Worksheet>`,
+    ).replace("</Styles>", () => `${styles}\n </Styles>`)
+
+    expect((await readSpreadsheetMl(xml)).sheets[0]!.rows[0]).toEqual(named.map(() => 42))
+  })
+
+  it("reads a NumberFormat without ss:Format as General, not as its parent's format", async () => {
+    const xml = workbook(` <Worksheet ss:Name="Default"><Table>
+   <Row><Cell ss:StyleID="general"><Data ss:Type="Number">42</Data></Cell></Row>
+  </Table></Worksheet>`).replace(
+      "</Styles>",
+      () => `<Style ss:ID="general" ss:Parent="s21"><NumberFormat/></Style>
+ </Styles>`,
+    )
+
+    expect((await readSpreadsheetMl(xml)).sheets[0]!.rows).toEqual([[42]])
+  })
+
   it("honours the 1904 date system for a date stored as a number", async () => {
     const xml = workbook(
       ` <Worksheet ss:Name="Mac"><Table>
@@ -312,6 +368,15 @@ describe("readSpreadsheetMl", () => {
   </Table></Worksheet>`)
 
     await expect(readSpreadsheetMl(xml)).rejects.toThrow(ParseError)
+  })
+
+  it("refuses a merge that reaches outside the sheet", async () => {
+    const xml = workbook(` <Worksheet ss:Name="Wide"><Table>
+   <Row><Cell ss:MergeAcross="1000000000"><Data ss:Type="String">x</Data></Cell></Row>
+  </Table></Worksheet>`)
+
+    await expect(readSpreadsheetMl(xml)).rejects.toThrow(ParseError)
+    await expect(readSpreadsheetMl(xml)).rejects.toThrow(/outside the supported sheet bounds/)
   })
 
   it("refuses an ss:Index that is not a positive integer", async () => {
