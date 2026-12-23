@@ -430,3 +430,111 @@ describe("readSpreadsheetMl", () => {
     await expect(readSpreadsheetMl('<?xml version="1.0"?><rows/>')).rejects.toThrow(ParseError)
   })
 })
+
+describe("readSpreadsheetMl, from review", () => {
+  it("is detected when a long comment pushes the root past the first 4 KB", async () => {
+    const xml = `<?xml version="1.0"?>
+<?mso-application progid="Excel.Sheet"?>
+<!-- ${"generated ".repeat(600)} -->
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+ <Worksheet ss:Name="Late"><Table><Row><Cell><Data ss:Type="String">found</Data></Cell></Row></Table></Worksheet>
+</Workbook>`
+    expect(xml.indexOf("<Workbook")).toBeGreaterThan(4096)
+
+    expect(detectTextFormat(enc(xml))).toBe("spreadsheetml")
+    expect((await read(enc(xml))).sheets[0]!.rows).toEqual([["found"]])
+  })
+
+  it("resolves a style with no ss:Parent through Default", async () => {
+    // Every style inherits from Default: one that only sets a font shows a
+    // number in Default's date format.
+    const xml = workbook(` <Worksheet ss:Name="S"><Table>
+   <Row><Cell ss:StyleID="bold"><Data ss:Type="Number">46037</Data></Cell><Cell ss:StyleID="general"><Data ss:Type="Number">46037</Data></Cell></Row>
+  </Table></Worksheet>`).replace(
+      /<Style ss:ID="Default"[\s\S]*?<\/Style>/,
+      () => `<Style ss:ID="Default" ss:Name="Normal"><NumberFormat ss:Format="Short Date"/></Style>
+  <Style ss:ID="bold"><Font ss:Bold="1"/></Style>
+  <Style ss:ID="general"><NumberFormat/></Style>`,
+    )
+
+    expect((await readSpreadsheetMl(xml)).sheets[0]!.rows).toEqual([
+      [new Date(Date.UTC(2026, 0, 15)), 46037],
+    ])
+  })
+
+  it("resolves long and cyclic ss:Parent chains once per style", async () => {
+    // Walking each chain from the top was quadratic in the style count.
+    const count = 10_000
+    const chained = Array.from(
+      { length: count },
+      (_, i) =>
+        `<Style ss:ID="c${i}"${i + 1 < count ? ` ss:Parent="c${i + 1}"` : ""}>${i + 1 < count ? "" : '<NumberFormat ss:Format="yyyy-mm-dd"/>'}</Style>`,
+    ).join("")
+    const cyclic = Array.from(
+      { length: count },
+      (_, i) => `<Style ss:ID="y${i}" ss:Parent="y${(i + 1) % count}"/>`,
+    ).join("")
+    const xml = workbook(` <Worksheet ss:Name="S"><Table>
+   <Row><Cell ss:StyleID="c0"><Data ss:Type="Number">46037</Data></Cell><Cell ss:StyleID="y0"><Data ss:Type="Number">7</Data></Cell></Row>
+  </Table></Worksheet>`).replace("</Styles>", () => `${chained}${cyclic}</Styles>`)
+
+    const started = performance.now()
+    const rows = (await readSpreadsheetMl(xml)).sheets[0]!.rows
+    expect(performance.now() - started).toBeLessThan(1000)
+
+    expect(rows).toEqual([[new Date(Date.UTC(2026, 0, 15)), 7]])
+  })
+
+  it("places cells relative to the table's ss:TopCell and ss:LeftCell", async () => {
+    // A range saved as XML carries its position there, and the rows' and
+    // cells' ss:Index count from it.
+    const wb = await readSpreadsheetMl(
+      workbook(` <Worksheet ss:Name="Range"><Table ss:TopCell="3" ss:LeftCell="2">
+   <Row><Cell><Data ss:Type="String">B3</Data></Cell><Cell ss:Index="3" ss:MergeAcross="1"><Data ss:Type="String">D3</Data></Cell></Row>
+   <Row ss:Index="3"><Cell><Data ss:Type="String">B5</Data></Cell></Row>
+  </Table></Worksheet>`),
+    )
+    const sheet = wb.sheets[0]!
+
+    expect(sheet.rows[2]).toEqual([null, "B3", null, "D3"])
+    expect(sheet.rows[4]).toEqual([null, "B5", null, null])
+    expect(sheet.merges).toEqual([{ startRow: 2, endRow: 2, startCol: 3, endCol: 4 }])
+  })
+
+  it("refuses a merge whose area is over maxTotalCells, even with no data in it", async () => {
+    const xml = workbook(` <Worksheet ss:Name="Huge"><Table>
+   <Row><Cell ss:MergeAcross="16383" ss:MergeDown="1048575"/></Row>
+  </Table></Worksheet>`)
+
+    await expect(readSpreadsheetMl(xml)).rejects.toThrow(/merge covers/)
+    await expect(readSpreadsheetMl(xml, { maxTotalCells: 100 })).rejects.toThrow(ParseError)
+  })
+
+  it("reads an encoding declared past the first 200 bytes", async () => {
+    const xml = `<?xml version="1.0"${" ".repeat(300)}encoding="iso-8859-1"?>
+<ss:Workbook xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+ <ss:Worksheet ss:Name="S"><ss:Table><ss:Row><ss:Cell><ss:Data ss:Type="String">Código</ss:Data></ss:Cell></ss:Row></ss:Table></ss:Worksheet>
+</ss:Workbook>`
+    const latin1 = Uint8Array.from(xml, (ch) => ch.charCodeAt(0))
+
+    expect((await readSpreadsheetMl(latin1)).sheets[0]!.rows).toEqual([["Código"]])
+  })
+
+  it("refuses an XML declaration that does not end, rather than guess its encoding", async () => {
+    const xml = `<?xml version="1.0"${" ".repeat(5000)}encoding="iso-8859-1"?><ss:Workbook xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"/>`
+
+    await expect(readSpreadsheetMl(enc(xml))).rejects.toThrow(/XML declaration/)
+  })
+
+  it("keeps a line break written between two rich-text runs", async () => {
+    // Excel writes it as &#10;, which the parser decodes to "\n" before the
+    // indentation filter sees it.
+    const wb = await readSpreadsheetMl(
+      workbook(` <Worksheet ss:Name="S"><Table>
+   <Row><Cell><ss:Data ss:Type="String" xmlns="http://www.w3.org/TR/REC-html40"><B>A</B>&#10;<B>B</B></ss:Data></Cell></Row>
+  </Table></Worksheet>`),
+    )
+
+    expect(wb.sheets[0]!.rows).toEqual([["A\nB"]])
+  })
+})

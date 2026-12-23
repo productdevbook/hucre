@@ -26,6 +26,13 @@ export type TextFormat = "json" | "ndjson" | "xml" | "spreadsheetml" | "html" | 
 const PREFIX_BYTES = 4096
 
 /**
+ * How far an XML prolog is followed to reach the root when it outruns
+ * {@link PREFIX_BYTES}. Bounded, so a document that is all prolog costs
+ * one decode of this size and no more.
+ */
+const PROLOG_BYTES = 1024 * 1024
+
+/**
  * Decide which text format some bytes hold, or `null` when they are not
  * text at all.
  *
@@ -56,7 +63,26 @@ export function detectTextFormat(data: Uint8Array): TextFormat | null {
 
   const first = trimmed[0]!
 
-  if (first === "<") return sniffMarkup(trimmed)
+  if (first === "<") {
+    // Excel's XML Spreadsheet 2003 is XML too, but read as tabular XML its
+    // attribute names come back as cells, with no error. Its <Workbook>
+    // root, with the processing instruction or the namespace, names it. A
+    // prolog can outrun the prefix — a long comment before the root — and
+    // then a longer window is decoded rather than the answer guessed.
+    let spreadsheetMl = looksLikeSpreadsheetMl(trimmed)
+    if (spreadsheetMl === undefined && body.length > PREFIX_BYTES) {
+      try {
+        const wider = new TextDecoder(label, { fatal: false }).decode(
+          body.subarray(0, PROLOG_BYTES),
+        )
+        spreadsheetMl = looksLikeSpreadsheetMl(wider)
+      } catch {
+        spreadsheetMl = false
+      }
+    }
+    if (spreadsheetMl) return "spreadsheetml"
+    return sniffMarkup(trimmed)
+  }
   if (first === "{" || first === "[") return sniffJson(data, bom?.length ?? 0, label)
 
   // Not a positive match for anything else — which is what CSV is.
@@ -73,12 +99,6 @@ export function detectTextFormat(data: Uint8Array): TextFormat | null {
 function sniffMarkup(trimmed: string): TextFormat {
   const rest = skipComments(trimmed)
   const lower = rest.slice(0, 512).toLowerCase()
-
-  // Excel's XML Spreadsheet 2003 is XML too, but read as tabular XML its
-  // attribute names come back as cells, with no error. Its <Workbook> root,
-  // with the processing instruction or the namespace, names it within the
-  // prefix we have.
-  if (looksLikeSpreadsheetMl(rest)) return "spreadsheetml"
 
   // A declaration or a processing instruction settles it before any tag.
   // XHTML is the ambiguous case and is treated as XML: it parses as XML

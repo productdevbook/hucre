@@ -23,6 +23,9 @@ import { parseXml, type XmlElement } from "../xml/parser"
 import { childElements, findChild, findDescendant } from "../xml/tree"
 import { assertInSheetBounds, densify, placeCell } from "../xls/reader"
 
+/** How far the XML declaration is read looking for its `encoding`. */
+const MAX_DECLARATION_BYTES = 4096
+
 /** The namespace every SpreadsheetML 2003 workbook declares on its root. */
 export const SPREADSHEETML_NAMESPACE = "urn:schemas-microsoft-com:office:spreadsheet"
 
@@ -35,8 +38,11 @@ export const SPREADSHEETML_NAMESPACE = "urn:schemas-microsoft-com:office:spreads
  * "Save as Web Page" HTML declares it on `<html>`, and that is a table for
  * the HTML reader. Only a prefix is needed, which is what `read()`'s
  * sniffing has.
+ *
+ * `undefined` means the prefix ended inside the prolog, before the root,
+ * so it cannot say; the caller can look at a longer one.
  */
-export function looksLikeSpreadsheetMl(head: string): boolean {
+export function looksLikeSpreadsheetMl(head: string): boolean | undefined {
   let rest = head.trimStart()
   let progId = false
   // Step over the prolog (declaration, processing instructions, comments,
@@ -44,7 +50,7 @@ export function looksLikeSpreadsheetMl(head: string): boolean {
   while (rest.startsWith("<?") || rest.startsWith("<!")) {
     const close = rest.startsWith("<?") ? "?>" : rest.startsWith("<!--") ? "-->" : ">"
     const end = rest.indexOf(close)
-    if (end < 0) return false
+    if (end < 0) return undefined
     const node = rest.slice(0, end + close.length)
     if (/^<\?mso-application\s[^>]*progid\s*=\s*["']excel\.sheet["']/i.test(node)) progId = true
     rest = rest.slice(node.length).trimStart()
@@ -82,10 +88,24 @@ function decode(data: Uint8Array): string {
  * tdf#158483 fixture is one. Decoded as UTF-8, every accented letter came
  * back as U+FFFD. The declaration itself is ASCII in any ASCII-compatible
  * encoding, so it can be read before the encoding is known.
+ *
+ * The whole declaration is read, through its `?>`: whitespace is allowed
+ * between its attributes, so `encoding` can sit past any fixed prefix. A
+ * declaration that does not end within {@link MAX_DECLARATION_BYTES} is
+ * refused rather than read as undeclared.
  */
 function declaredEncoding(data: Uint8Array): string | undefined {
-  const head = new TextDecoder("latin1").decode(data.subarray(0, 200))
-  const label = /^\s*<\?xml[^>]*\bencoding\s*=\s*["']([A-Za-z0-9._-]+)["']/.exec(head)?.[1]
+  const head = new TextDecoder("latin1").decode(data.subarray(0, MAX_DECLARATION_BYTES))
+  const start = /^\s*<\?xml\s/.exec(head)
+  if (!start) return undefined
+  const end = head.indexOf("?>", start[0].length)
+  if (end < 0) {
+    throw new ParseError(
+      `Invalid SpreadsheetML: the XML declaration does not end within ${MAX_DECLARATION_BYTES} bytes`,
+    )
+  }
+  const declaration = head.slice(0, end)
+  const label = /\bencoding\s*=\s*["']([A-Za-z0-9._-]+)["']/.exec(declaration)?.[1]
   if (label === undefined) return undefined
   try {
     return new TextDecoder(label).encoding
@@ -142,6 +162,10 @@ function parseWorkbook(text: string, options?: ReadOptions): Workbook {
 /**
  * Number formats by style id, following `ss:Parent` for a style that does
  * not set its own.
+ *
+ * A style that names no parent inherits from "Default", as every style
+ * does in Excel: one that only sets a font still shows numbers in the
+ * Default style's date format.
  */
 function readNumberFormats(workbook: XmlElement): Map<string, string> {
   const own = new Map<string, string | undefined>()
@@ -155,22 +179,42 @@ function readNumberFormats(workbook: XmlElement): Map<string, string> {
     // default, so it overrides a date format on the parent style.
     const numberFormat = findChild(style, "NumberFormat")
     own.set(id, numberFormat ? (attr(numberFormat, "Format") ?? "General") : undefined)
-    const parent = attr(style, "Parent")
+    const parent = attr(style, "Parent") ?? (id === "Default" ? undefined : "Default")
     if (parent !== undefined) parents.set(id, parent)
   }
 
-  const resolved = new Map<string, string>()
+  // Each walk records the styles it passed and gives them all its answer,
+  // so a style is resolved once however long the chains that run through
+  // it: walking every chain from the top was quadratic in the style count.
+  // `null` is "no format reachable", which a cycle in `ss:Parent` ends in.
+  const memo = new Map<string, string | null>()
   for (const id of own.keys()) {
-    // Bounded by the style count, so a cycle in `ss:Parent` ends.
+    const path: string[] = []
+    const onPath = new Set<string>()
+    let result: string | null = null
     let current: string | undefined = id
-    for (let hops = 0; current !== undefined && hops <= own.size; hops++) {
+    while (current !== undefined) {
+      const cached = memo.get(current)
+      if (cached !== undefined) {
+        result = cached
+        break
+      }
+      if (onPath.has(current)) break
+      onPath.add(current)
+      path.push(current)
       const format = own.get(current)
       if (format !== undefined) {
-        resolved.set(id, format)
+        result = format
         break
       }
       current = parents.get(current)
     }
+    for (const node of path) memo.set(node, result)
+  }
+
+  const resolved = new Map<string, string>()
+  for (const [id, format] of memo) {
+    if (format !== null) resolved.set(id, format)
   }
   return resolved
 }
@@ -270,28 +314,45 @@ function parseWorksheet(
   }
 
   const table = findChild(worksheet, "Table")
-  let row = -1
+  // `ss:TopCell` and `ss:LeftCell` place the table in the sheet, and the
+  // rows' and cells' `ss:Index` count from there, not from A1. Excel writes
+  // (1, 1) when it saves a whole sheet; a range saved as XML carries its
+  // position here.
+  const topOffset = table ? (oneBasedAttr(table, "TopCell") ?? 0) : 0
+  const leftOffset = table ? (oneBasedAttr(table, "LeftCell") ?? 0) : 0
+  let row = topOffset - 1
   for (const rowEl of table ? childElements(table) : []) {
     if (rowEl.local !== "Row") continue
     // `ss:Index` is 1-based and only written after a gap; without it a row
     // follows the previous one.
-    row = indexAttr(rowEl) ?? row + 1
+    const rowIndex = oneBasedAttr(rowEl, "Index")
+    row = rowIndex === undefined ? row + 1 : rowIndex + topOffset
     if (maxRows > 0 && row >= maxRows) break
     // A cell without its own style takes its row's, then the workbook's
     // "Default". Column styles are not consulted.
     const rowStyle = attr(rowEl, "StyleID") ?? "Default"
 
-    let col = -1
+    let col = leftOffset - 1
     for (const cellEl of childElements(rowEl)) {
       if (cellEl.local !== "Cell") continue
-      col = indexAttr(cellEl) ?? col + 1
+      const colIndex = oneBasedAttr(cellEl, "Index")
+      col = colIndex === undefined ? col + 1 : colIndex + leftOffset
       const across = countAttr(cellEl, "MergeAcross")
       const down = countAttr(cellEl, "MergeDown")
       if (across > 0 || down > 0) {
         // A cell without `<Data>` never reaches `setCell`, and a merge's far
         // corner is not checked there either, so a few bytes could name a
-        // range that consumers then walk cell by cell.
+        // range that consumers then walk cell by cell. Its area is bounded
+        // by `maxTotalCells` too, as the ODS reader bounds its merges: an
+        // in-bounds merge can still cover the whole sheet.
         assertInSheetBounds(row + down, col + across)
+        const area = (down + 1) * (across + 1)
+        if (area > cellLimit) {
+          throw new ParseError(
+            `A merge covers ${area} cells, over the ${cellLimit} limit. ` +
+              "Raise `maxTotalCells` if the merge really is this large.",
+          )
+        }
         merges.push({ startRow: row, endRow: row + down, startCol: col, endCol: col + across })
       }
 
@@ -316,13 +377,15 @@ function parseWorksheet(
   return sheet
 }
 
-/** A 1-based `ss:Index`, returned 0-based, or `undefined` when absent or not a positive integer. */
-function indexAttr(el: XmlElement): number | undefined {
-  const raw = attr(el, "Index")
+/** A 1-based attribute such as `ss:Index` or `ss:TopCell`, returned 0-based, or `undefined` when absent. */
+function oneBasedAttr(el: XmlElement, localName: string): number | undefined {
+  const raw = attr(el, localName)
   if (raw === undefined) return undefined
   const n = Number(raw)
   if (!Number.isInteger(n) || n < 1) {
-    throw new ParseError(`Invalid SpreadsheetML: ss:Index="${raw}" is not a positive integer`)
+    throw new ParseError(
+      `Invalid SpreadsheetML: ss:${localName}="${raw}" is not a positive integer`,
+    )
   }
   return n - 1
 }
@@ -390,6 +453,10 @@ function parseData(
  * newline and indent between `<B>`, `<U>` and `<Font>` into the cell.
  * Excel writes rich text with nothing between its tags, so it is not
  * affected, and text that is the element's only child is kept as is.
+ *
+ * Indentation is a line break with spaces or tabs around it. A line break
+ * on its own is content: Excel writes a break between two runs as `&#10;`,
+ * which the parser has already turned into "\n" by now.
  */
 function textOf(el: XmlElement): string {
   const hasElementChild = el.children.some((child) => typeof child !== "string")
@@ -397,9 +464,13 @@ function textOf(el: XmlElement): string {
   for (const child of el.children) {
     if (typeof child !== "string") {
       out += textOf(child)
-    } else if (!(hasElementChild && /^\s*$/.test(child) && /[\r\n]/.test(child))) {
+    } else if (!(hasElementChild && isIndentation(child))) {
       out += child
     }
   }
   return out
+}
+
+function isIndentation(text: string): boolean {
+  return /^\s*$/.test(text) && /[\r\n]/.test(text) && /[ \t]/.test(text)
 }
