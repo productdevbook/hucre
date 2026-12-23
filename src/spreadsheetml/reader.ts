@@ -70,7 +70,28 @@ export async function readSpreadsheetMl(
 
 function decode(data: Uint8Array): string {
   const bom = detectBom(data)
-  return new TextDecoder(bom?.encoding ?? "utf-8").decode(bom ? data.subarray(bom.length) : data)
+  if (bom) return new TextDecoder(bom.encoding).decode(data.subarray(bom.length))
+  return new TextDecoder(declaredEncoding(data) ?? "utf-8").decode(data)
+}
+
+/**
+ * The `encoding` an XML declaration names, when `TextDecoder` knows it.
+ *
+ * Without a BOM the declaration is the only thing that says how the bytes
+ * are encoded, and exporters do write `encoding="iso-8859-1"` — LibreOffice's
+ * tdf#158483 fixture is one. Decoded as UTF-8, every accented letter came
+ * back as U+FFFD. The declaration itself is ASCII in any ASCII-compatible
+ * encoding, so it can be read before the encoding is known.
+ */
+function declaredEncoding(data: Uint8Array): string | undefined {
+  const head = new TextDecoder("latin1").decode(data.subarray(0, 200))
+  const label = /^\s*<\?xml[^>]*\bencoding\s*=\s*["']([A-Za-z0-9._-]+)["']/.exec(head)?.[1]
+  if (label === undefined) return undefined
+  try {
+    return new TextDecoder(label).encoding
+  } catch {
+    return undefined
+  }
 }
 
 /** What a cell needs from the workbook to decide whether a number is a date. */
@@ -360,10 +381,25 @@ function parseData(
   }
 }
 
+/**
+ * The text of an element and everything below it.
+ *
+ * In rich text, a whitespace-only run that sits beside a tag and holds a
+ * line break is the file's indentation, not content: a pretty-printed
+ * `<ss:Data>` (LibreOffice's tdf#158483 fixture) otherwise brings every
+ * newline and indent between `<B>`, `<U>` and `<Font>` into the cell.
+ * Excel writes rich text with nothing between its tags, so it is not
+ * affected, and text that is the element's only child is kept as is.
+ */
 function textOf(el: XmlElement): string {
+  const hasElementChild = el.children.some((child) => typeof child !== "string")
   let out = ""
   for (const child of el.children) {
-    out += typeof child === "string" ? child : textOf(child)
+    if (typeof child !== "string") {
+      out += textOf(child)
+    } else if (!(hasElementChild && /^\s*$/.test(child) && /[\r\n]/.test(child))) {
+      out += child
+    }
   }
   return out
 }

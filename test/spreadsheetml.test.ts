@@ -340,6 +340,45 @@ describe("readSpreadsheetMl", () => {
     expect(wb.sheets[0]!.rows[1]![0]).toBe("Café")
   })
 
+  it("decodes the encoding the XML declaration names", async () => {
+    // LibreOffice's tdf#158483 fixture declares iso-8859-1 and has no BOM.
+    // Read as UTF-8, "Código" came back as "C\uFFFDdigo".
+    const xml = `<?xml version="1.0" encoding="iso-8859-1"?>
+<ss:Workbook xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+ <ss:Worksheet ss:Name="Id"><ss:Table>
+  <ss:Row><ss:Cell><ss:Data ss:Type="String">Código</ss:Data></ss:Cell><ss:Cell><ss:Data ss:Type="String">Preço</ss:Data></ss:Cell></ss:Row>
+ </ss:Table></ss:Worksheet>
+</ss:Workbook>`
+    const latin1 = Uint8Array.from(xml, (ch) => ch.charCodeAt(0))
+
+    const wb = await read(latin1)
+    expect(wb.sheets[0]!.rows).toEqual([["Código", "Preço"]])
+  })
+
+  it("does not bring a pretty-printed rich text's indentation into the cell", async () => {
+    // The shape of LibreOffice's tdf#158483 fixture: an indented <ss:Data>
+    // whose text is wrapped in several formatting tags.
+    const wb = await readSpreadsheetMl(`<?xml version="1.0"?>
+<ss:Workbook xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+ <ss:Worksheet ss:Name="Id"><ss:Table>
+  <ss:Row>
+   <ss:Cell>
+    <ss:Data xmlns:html="http://www.w3.org/TR/REC-html40" ss:Type="String">
+     <html:B>
+      <html:U>
+       <html:Font html:Size="15">Id</html:Font>
+      </html:U>
+     </html:B>
+    </ss:Data>
+   </ss:Cell>
+   <ss:Cell><ss:Data ss:Type="String">  kept as written  </ss:Data></ss:Cell>
+  </ss:Row>
+ </ss:Table></ss:Worksheet>
+</ss:Workbook>`)
+
+    expect(wb.sheets[0]!.rows).toEqual([["Id", "  kept as written  "]])
+  })
+
   it("matches attributes by local name, whatever the prefix", async () => {
     const wb = await readSpreadsheetMl(`<?xml version="1.0"?>
 <s:Workbook xmlns:s="urn:schemas-microsoft-com:office:spreadsheet">
