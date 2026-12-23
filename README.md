@@ -14,6 +14,10 @@
   <a href="https://github.com/productdevbook/hucre/blob/main/LICENSE"><img src="https://img.shields.io/github/license/productdevbook/hucre?style=flat&colorA=18181B&colorB=34d399" alt="license"></a>
   <br><br>
   <a href="https://namespace.so/github-actions/?utm_source=oss&utm_campaign=productdevbook_hucre"><img alt="CI powered by Namespace" src="https://namespace.so/oss/badge.svg" height="28" /></a>
+  <br><br>
+  Sponsored by
+  <br><br>
+  <a href="https://neon.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/productdevbook/hucre/main/.github/assets/neon-logo-dark-color.svg"><img alt="Sponsored by Neon" src="https://raw.githubusercontent.com/productdevbook/hucre/main/.github/assets/neon-logo-light-color.svg" height="36" /></picture></a>
 </p>
 
 > [!NOTE]
