@@ -17,9 +17,10 @@
 // not any of the others" is what CSV actually is.
 
 import { detectBom } from "./csv/encoding"
+import { looksLikeSpreadsheetMl } from "./spreadsheetml/reader"
 
 /** A text format `read()` can dispatch to. */
-export type TextFormat = "json" | "ndjson" | "xml" | "html" | "csv"
+export type TextFormat = "json" | "ndjson" | "xml" | "spreadsheetml" | "html" | "csv"
 
 /** How many bytes are enough to decide. */
 const PREFIX_BYTES = 4096
@@ -72,6 +73,11 @@ export function detectTextFormat(data: Uint8Array): TextFormat | null {
 function sniffMarkup(trimmed: string): TextFormat {
   const rest = skipComments(trimmed)
   const lower = rest.slice(0, 512).toLowerCase()
+
+  // Excel's XML Spreadsheet 2003 is XML too, but read as tabular XML its
+  // attribute names come back as cells, with no error. Its processing
+  // instruction or namespace names it within the prefix we have.
+  if (looksLikeSpreadsheetMl(rest)) return "spreadsheetml"
 
   // A declaration or a processing instruction settles it before any tag.
   // XHTML is the ambiguous case and is treated as XML: it parses as XML

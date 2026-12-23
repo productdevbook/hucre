@@ -38,6 +38,7 @@ import { writeTsv } from "./export/tsv"
 import { jsonToWorkbook, parseNdjson } from "./json/reader"
 import { writeJson, writeNdjson } from "./json/writer"
 import { readXml } from "./xml/data-reader"
+import { readSpreadsheetMl } from "./spreadsheetml/reader"
 import { writeXml } from "./xml/data-writer"
 import { fromHtml } from "./export/html-import"
 import { toHtml } from "./export/html"
@@ -162,7 +163,7 @@ export async function read(input: ReadInput, options?: ReadOptions): Promise<Wor
   // longer stops at the ZIP boundary. See #469.
   if (data.length < 4 || data[0] !== 0x50 || data[1] !== 0x4b) {
     const text = detectTextFormat(data)
-    if (text !== null) return readTextFormat(data, text)
+    if (text !== null) return readTextFormat(data, text, options)
   }
 
   const format = detectFormat(data)
@@ -188,8 +189,16 @@ export async function read(input: ReadInput, options?: ReadOptions): Promise<Wor
  * `{ data, headers }`, so the header row is put back at the top — a
  * workbook is a grid, and dropping the names would lose them.
  */
-function readTextFormat(data: Uint8Array, format: TextFormat): Workbook {
+function readTextFormat(
+  data: Uint8Array,
+  format: TextFormat,
+  options?: ReadOptions,
+): Workbook | Promise<Workbook> {
   switch (format) {
+    case "spreadsheetml":
+      // A workbook rather than a table, so it takes the same `ReadOptions`
+      // as the other workbook readers.
+      return readSpreadsheetMl(data, options)
     case "csv":
       return { sheets: [{ name: "Sheet1", rows: parseCsv(data) }] }
     case "json":

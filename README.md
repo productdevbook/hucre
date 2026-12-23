@@ -767,6 +767,22 @@ and workbook properties are not read. Converting `.xls` / `.xlsb` to
 `.xlsx` through hucre is therefore a values-and-sheet-names conversion,
 not a faithful copy.
 
+### XML Spreadsheet 2003 — read
+
+Excel's single-file XML format, which a lot of software still exports and
+often names `.xls`. `read()` auto-detects it, or call `readSpreadsheetMl`:
+
+```ts
+import { read, readSpreadsheetMl } from "hucre"
+
+const wb = await readSpreadsheetMl(bytes) // or a string
+const same = await read(bytes) // auto-detected
+```
+
+It reads the same things as the legacy readers above: sheet names,
+visibility, cell values (formulas as their cached value) and merges.
+Read-only.
+
 ### ODS (OpenDocument)
 
 ```ts
@@ -2110,6 +2126,7 @@ Zero dependencies. Pure TypeScript. The ZIP engine uses `CompressionStream`/`Dec
 | `saveXlsx(workbook)`               | Save round-trip workbook back to XLSX                                                   |
 | `streamXlsxRows(input, options?)`  | AsyncGenerator yielding rows one at a time                                              |
 | `streamXlsRows(input, options?)`   | The same for a legacy `.xls` sheet (BIFF5/BIFF8)                                        |
+| `readSpreadsheetMl(input, opts?)`  | Read an Excel XML Spreadsheet 2003 workbook (often saved as `.xls`)                     |
 | `writeXlsxStream(rows, options)`   | Constant-memory XLSX writing — returns a `ReadableStream<Uint8Array>`                   |
 | `toWriteOptions(workbook, opts?)`  | Convert a read `Workbook` into `WriteOptions`; `onDrop` reports what it could not carry |
 | `XlsxStreamWriter`                 | Incremental XLSX writing (`addRow`/`addObject`); auto-splits past `maxRowsPerSheet`     |
