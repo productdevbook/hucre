@@ -480,6 +480,11 @@ function worksheetParser(
   let inDataBar = false
   let dbCfvos: Array<{ type: string; value?: string }> = []
   let dbColor = ""
+  // `<x14:id>` of the current rule, and the data bar rules that carry one. The
+  // sheet's extLst comes after every rule, and names the rule it extends.
+  let inCfExtId = false
+  let cfExtId = ""
+  const dataBarsByExtId = new Map<string, NonNullable<ConditionalRule["dataBar"]>>()
   // iconSet state
   let inIconSet = false
   let isAttrs: Record<string, string> = {}
@@ -974,6 +979,7 @@ function worksheetParser(
             inCfRule = true
             cfRuleAttrs = { ...attrs }
             cfFormulas = []
+            cfExtId = ""
             csCfvos = []
             csColors = []
             dbCfvos = []
@@ -1003,7 +1009,16 @@ function worksheetParser(
             inDataBar = true
             dbCfvos = []
             dbColor = ""
+            // Only `<x14:dataBar>` has this attribute. Without it, or with
+            // "1", the bar is a gradient like the 2007 one (#696).
+            if (attrs["gradient"] === "0" || attrs["gradient"] === "false") {
+              const extended = dataBarsByExtId.get(cfRuleAttrs["id"] ?? "")
+              if (extended) extended.gradient = false
+            }
           }
+          break
+        case "id":
+          if (inCfRule) inCfExtId = true
           break
         case "iconSet":
           if (inCfRule) {
@@ -1190,6 +1205,8 @@ function worksheetParser(
         inFirstFooter
       ) {
         hfText += text
+      } else if (inCfExtId) {
+        cfExtId += text
       } else if (inSparklineF) {
         sparklineF += text
       } else if (inSparklineSqref) {
@@ -1401,6 +1418,7 @@ function worksheetParser(
             )
             if (cfRule) {
               conditionalRules.push(cfRule)
+              if (cfExtId && cfRule.dataBar) dataBarsByExtId.set(cfExtId.trim(), cfRule.dataBar)
             }
             inCfRule = false
           }
@@ -1412,6 +1430,9 @@ function worksheetParser(
           if (inCfRule) {
             inDataBar = false
           }
+          break
+        case "id":
+          inCfExtId = false
           break
         case "iconSet":
           inIconSet = false

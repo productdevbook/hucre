@@ -971,7 +971,7 @@ export function writeWorksheetXml(
 
   // ── Picture (background image) — <picture r:id="..."/> ──
   // CT_Worksheet sequence (§18.3.1.99) places `picture` before
-  // `tableParts`, and `extLst` (used here for sparklines) must be strictly
+  // `tableParts`, and `extLst` (solid data bars, sparklines) must be strictly
   // LAST. Emit the picture here so a sheet with a background image plus a
   // table and/or sparklines stays schema-valid.
   let pictureRId: string | null = null
@@ -995,9 +995,15 @@ export function writeWorksheetXml(
     parts.push(xmlElement("tableParts", { count: sheet.tables.length }, tablePartElements))
   }
 
-  // ── Sparklines (extLst) — must be the last child of the worksheet ──
+  // ── extLst (solid data bars, sparklines) — must be the last child of the worksheet ──
+  const extElements: string[] = []
+  const dataBarExt = serializeDataBarExt(sheet.conditionalRules)
+  if (dataBarExt) extElements.push(dataBarExt)
   if (sheet.sparklines && sheet.sparklines.length > 0) {
-    parts.push(serializeSparklines(sheet.sparklines))
+    extElements.push(serializeSparklines(sheet.sparklines))
+  }
+  if (extElements.length > 0) {
+    parts.push(xmlElement("extLst", undefined, extElements))
   }
 
   // ── Pivot Tables ── relationship-only; the worksheet body has no
@@ -2080,13 +2086,13 @@ export function serializeConditionalFormatting(
   styles: StylesCollector,
 ): string[] {
   // Group rules by range
-  const byRange = new Map<string, ConditionalRule[]>()
-  for (const rule of rules) {
+  const byRange = new Map<string, Array<[rule: ConditionalRule, index: number]>>()
+  for (const [index, rule] of rules.entries()) {
     const existing = byRange.get(rule.range)
     if (existing) {
-      existing.push(rule)
+      existing.push([rule, index])
     } else {
-      byRange.set(rule.range, [rule])
+      byRange.set(rule.range, [[rule, index]])
     }
   }
 
@@ -2095,8 +2101,8 @@ export function serializeConditionalFormatting(
   for (const [range, rangeRules] of byRange) {
     const cfRuleElements: string[] = []
 
-    for (const rule of rangeRules) {
-      cfRuleElements.push(serializeCfRule(rule, styles))
+    for (const [rule, index] of rangeRules) {
+      cfRuleElements.push(serializeCfRule(rule, index, styles))
     }
 
     elements.push(xmlElement("conditionalFormatting", { sqref: range }, cfRuleElements))
@@ -2118,8 +2124,8 @@ function cfvoAttributes(cfvo: { type: string; value?: string }): Record<string, 
   return attrs
 }
 
-/** Serialize a single `<cfRule>` element */
-function serializeCfRule(rule: ConditionalRule, styles: StylesCollector): string {
+/** Serialize a single `<cfRule>` element. `index` is the rule's place in the sheet's rules. */
+function serializeCfRule(rule: ConditionalRule, index: number, styles: StylesCollector): string {
   const attrs: Record<string, string | number | boolean> = {
     type: rule.type,
     priority: rule.priority,
@@ -2194,21 +2200,76 @@ function serializeCfRule(rule: ConditionalRule, styles: StylesCollector): string
     children.push(xmlElement("iconSet", isAttrs, isChildren))
   }
 
+  // `extLst` is the last child of CT_CfRule
+  if (isSolidDataBar(rule)) {
+    children.push(
+      xmlElement("extLst", undefined, [
+        xmlElement("ext", { uri: DATA_BAR_RULE_EXT_URI, "xmlns:x14": NS_X14 }, [
+          xmlElement("x14:id", undefined, dataBarExtId(index)),
+        ]),
+      ]),
+    )
+  }
+
   if (children.length > 0) {
     return xmlElement("cfRule", attrs, children)
   }
   return xmlSelfClose("cfRule", attrs)
 }
 
-// ── Sparkline Serialization ─────────────────────────────────────────
-
 const NS_X14 = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"
 const NS_XM = "http://schemas.microsoft.com/office/excel/2006/main"
+const DATA_BAR_RULE_EXT_URI = "{B025F937-C7B1-47D3-B67F-A62EFF666E3E}"
+const CONDITIONAL_FORMATTINGS_EXT_URI = "{78C0D931-6437-407d-A8EE-F0AAD7539E65}"
+
+function isSolidDataBar(rule: ConditionalRule): boolean {
+  return rule.type === "dataBar" && rule.dataBar?.gradient === false
+}
+
+/** Links a `<cfRule>` to its `<x14:cfRule>`. It only has to be unique within the sheet. */
+function dataBarExtId(index: number): string {
+  return `{00000000-0000-0000-0001-${String(index + 1).padStart(12, "0")}}`
+}
+
+/**
+ * The worksheet `<ext>` that makes data bars solid, or `undefined` when no
+ * rule asks for it. The 2007 `<dataBar>` has no fill attribute and Excel
+ * always draws it as a gradient, so a solid bar needs an `<x14:dataBar>`
+ * next to it (#696). The lengths are the ones Excel stores for its own data
+ * bars; without them the x14 defaults (10 and 90) apply.
+ */
+export function serializeDataBarExt(rules: ConditionalRule[] | undefined): string | undefined {
+  const elements: string[] = []
+  for (const [index, rule] of (rules ?? []).entries()) {
+    if (!isSolidDataBar(rule)) continue
+    const cfvos = rule.dataBar!.cfvo.map((cfvo) => {
+      const { type, val } = cfvoAttributes(cfvo)
+      if (val === undefined) return xmlSelfClose("x14:cfvo", { type })
+      return xmlElement("x14:cfvo", { type }, [xmlElement("xm:f", undefined, xmlEscape(val))])
+    })
+    elements.push(
+      xmlElement("x14:conditionalFormatting", { "xmlns:xm": NS_XM }, [
+        xmlElement("x14:cfRule", { type: "dataBar", id: dataBarExtId(index) }, [
+          xmlElement("x14:dataBar", { minLength: 0, maxLength: 100, gradient: 0 }, cfvos),
+        ]),
+        xmlElement("xm:sqref", undefined, rule.range),
+      ]),
+    )
+  }
+  if (elements.length === 0) return undefined
+
+  return xmlElement("ext", { uri: CONDITIONAL_FORMATTINGS_EXT_URI, "xmlns:x14": NS_X14 }, [
+    xmlElement("x14:conditionalFormattings", undefined, elements),
+  ])
+}
+
+// ── Sparkline Serialization ─────────────────────────────────────────
+
 const NS_XR2 = "http://schemas.microsoft.com/office/spreadsheetml/2015/revision2"
 const SPARKLINE_EXT_URI = "{05C60535-1F16-4fd2-B633-F4F36F0B64E0}"
 
 /**
- * Serialize sparklines into an `<extLst>` XML block with `<x14:sparklineGroups>`.
+ * Serialize sparklines into an `<ext>` XML block with `<x14:sparklineGroups>`.
  * Each sparkline gets its own sparklineGroup for simplicity.
  */
 function serializeSparklines(sparklines: Sparkline[]): string {
@@ -2258,7 +2319,7 @@ function serializeSparklines(sparklines: Sparkline[]): string {
     sparklineGroupElements,
   )
 
-  const extEl = xmlElement(
+  return xmlElement(
     "ext",
     {
       uri: SPARKLINE_EXT_URI,
@@ -2267,8 +2328,6 @@ function serializeSparklines(sparklines: Sparkline[]): string {
     },
     [sparklineGroupsEl],
   )
-
-  return xmlElement("extLst", undefined, [extEl])
 }
 
 /**
