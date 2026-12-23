@@ -325,19 +325,21 @@ interface Condition {
 }
 
 function extractCondition(fmt: string): { condition: Condition | null; rest: string } {
-  const match = fmt.match(/\[([<>=!]+)(-?\d+(?:\.\d+)?)\]/)
+  // Searched with the literals masked: `"[<0]"0` shows the text [<0]
+  const match = maskLiterals(fmt).match(/\[([<>=!]+)(-?\d+(?:\.\d+)?)\]/)
   if (!match) {
     return { condition: null, rest: fmt }
   }
 
+  const start = match.index!
   return {
     condition: { operator: match[1], value: Number(match[2]) },
-    rest: fmt.replace(match[0], ""),
+    rest: fmt.slice(0, start) + fmt.slice(start + match[0].length),
   }
 }
 
 function stripCondition(fmt: string): string {
-  return fmt.replace(/\[([<>=!]+)(-?\d+(?:\.\d+)?)\]/, "")
+  return extractCondition(fmt).rest
 }
 
 function evaluateCondition(value: number, cond: Condition): boolean {

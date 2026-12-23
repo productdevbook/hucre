@@ -163,6 +163,13 @@ describe("formatValue — conditions", () => {
     expect(formatValue(value, '[<1000]0;[<1000000]0.0,"K";0.0,,"M"')).toBe(expected)
   })
 
+  it("does not take quoted or escaped text for a condition", () => {
+    expect(formatValue(5, '"[<0]"0;(0)')).toBe("[<0]5")
+    expect(formatValue(-5, '"[<0]"0;(0)')).toBe("(5)")
+    expect(formatValue(5, "\\[<0\\]0;(0)")).toBe("[<0]5")
+    expect(formatValue(5, '"[>1]"[>1]0;0')).toBe("[>1]5")
+  })
+
   it("checks a condition on zero and negative values too", () => {
     expect(formatValue(0, '[=0]"none";[=1]0" item";0" items"')).toBe("none")
     expect(formatValue(5, '[=0]"none";[=1]0" item";0" items"')).toBe("5 items")
