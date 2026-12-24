@@ -53,7 +53,13 @@ import type { SharedStringsCollector } from "./worksheet-writer"
 import { writeThemeXml } from "./theme-writer"
 import { MAX_SHEET_NAME_LENGTH, validateSheetName, validateSheetNames } from "../_validate"
 import { InvalidArgumentError } from "../errors"
-import { xmlDocument, xmlDeclaration, xmlElement, xmlSelfClose } from "../xml/writer"
+import {
+  xmlDocument,
+  xmlDeclaration,
+  xmlElement,
+  xmlSelfClose,
+  escapeOoxmlUnderscore,
+} from "../xml/writer"
 
 const encoder = /* @__PURE__ */ new TextEncoder()
 
@@ -548,7 +554,7 @@ function buildWorkbookXmlFor(sheetNames: string[], dateSystem: "1900" | "1904"):
   for (let s = 0; s < count; s++) {
     sheetElements.push(
       xmlSelfClose("sheet", {
-        name: sheetNames[s]!,
+        name: escapeOoxmlUnderscore(sheetNames[s]!),
         sheetId: s + 1,
         "r:id": `rId${s + 1}`,
       }),

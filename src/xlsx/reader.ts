@@ -33,7 +33,7 @@ import { EncryptedFileError, ParseError, ZipError } from "../errors"
 import { isOle2Container, readInputToUint8Array } from "../_input"
 import { decryptAgile } from "./crypto/agile"
 import { ZipReader } from "../zip/reader"
-import { parseXml } from "../xml/parser"
+import { parseXml, decodeOoxmlEscapes } from "../xml/parser"
 import { parseContentTypes } from "./content-types"
 import { dirname, findRIdAttr, parseRelationships, resolvePath } from "./relationships"
 import { parseSharedStrings } from "./shared-strings"
@@ -1753,7 +1753,7 @@ function parseWorkbookXml(
         if (typeof sheetChild === "string") continue
         const sheetLocal = sheetChild.local || sheetChild.tag
         if (sheetLocal === "sheet") {
-          const name = sheetChild.attrs["name"] ?? ""
+          const name = decodeOoxmlEscapes(sheetChild.attrs["name"] ?? "")
           const sheetId = Number(sheetChild.attrs["sheetId"] ?? "0")
           const rId =
             findRIdAttr(sheetChild.attrs, [doc.attrs, child.attrs, sheetChild.attrs]) ?? ""
@@ -1795,11 +1795,11 @@ function parseWorkbookXml(
         if (typeof dnChild === "string") continue
         const dnLocal = dnChild.local || dnChild.tag
         if (dnLocal === "definedName") {
-          const name = dnChild.attrs["name"] ?? ""
+          const name = decodeOoxmlEscapes(dnChild.attrs["name"] ?? "")
           const rangeText = dnChild.children.filter((c: unknown) => typeof c === "string").join("")
 
           if (name && rangeText) {
-            const nr: NamedRange = { name, range: rangeText }
+            const nr: NamedRange = { name, range: decodeOoxmlEscapes(rangeText) }
 
             // Resolve localSheetId to sheet name
             const localSheetId = dnChild.attrs["localSheetId"]
@@ -1885,8 +1885,8 @@ function parseTableXml(xml: string): TableDefinition | null {
   const doc = parseXml(xml)
 
   // Root element should be <table>
-  const name = doc.attrs["name"] ?? ""
-  const displayName = doc.attrs["displayName"] ?? name
+  const name = decodeOoxmlEscapes(doc.attrs["name"] ?? "")
+  const displayName = decodeOoxmlEscapes(doc.attrs["displayName"] ?? doc.attrs["name"] ?? "")
   const ref = doc.attrs["ref"] ?? ""
 
   if (!name) return null
@@ -1916,7 +1916,7 @@ function parseTableXml(xml: string): TableDefinition | null {
         const colLocal = colChild.local || colChild.tag
         if (colLocal === "tableColumn") {
           const col: TableColumn = {
-            name: colChild.attrs["name"] ?? "",
+            name: decodeOoxmlEscapes(colChild.attrs["name"] ?? ""),
           }
           if (colChild.attrs["totalsRowFunction"]) {
             col.totalFunction = colChild.attrs["totalsRowFunction"]
@@ -1933,7 +1933,7 @@ function parseTableXml(xml: string): TableDefinition | null {
                 .filter((c: unknown) => typeof c === "string")
                 .join("")
               if (formulaText) {
-                col.totalFormula = formulaText
+                col.totalFormula = decodeOoxmlEscapes(formulaText)
               }
             }
           }

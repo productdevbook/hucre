@@ -2,7 +2,13 @@
 // Generates xl/workbook.xml, xl/_rels/workbook.xml.rels, and _rels/.rels
 
 import type { WriteSheet, NamedRange, WriteOptions } from "../_types"
-import { xmlDocument, xmlElement, xmlSelfClose, xmlEscape } from "../xml/writer"
+import {
+  xmlDocument,
+  xmlElement,
+  xmlSelfClose,
+  xmlEscape,
+  escapeOoxmlUnderscore,
+} from "../xml/writer"
 import { writePasswordDigest } from "./password"
 import { METADATA_REL_TYPE } from "./metadata"
 import { addFuturePrefixes } from "./formula-prefix"
@@ -49,7 +55,7 @@ export function writeWorkbookXml(
   for (let i = 0; i < sheets.length; i++) {
     const sheet = sheets[i]
     const attrs: Record<string, string | number> = {
-      name: sheet.name,
+      name: escapeOoxmlUnderscore(sheet.name),
       sheetId: i + 1,
       "r:id": `rId${i + 1}`,
     }
@@ -130,7 +136,7 @@ export function writeWorkbookXml(
 
     for (const nr of namedRanges) {
       const attrs: Record<string, string | number> = {
-        name: nr.name,
+        name: escapeOoxmlUnderscore(nr.name),
       }
 
       // Resolve scope: if scope is a sheet name, convert to localSheetId (0-based index)
@@ -151,7 +157,13 @@ export function writeWorkbookXml(
 
       // A defined name holds a formula, not only a range — a named LAMBDA
       // is one — so newer functions get their `_xlfn.` here too (#597).
-      dnElements.push(xmlElement("definedName", attrs, xmlEscape(addFuturePrefixes(nr.range))))
+      dnElements.push(
+        xmlElement(
+          "definedName",
+          attrs,
+          xmlEscape(escapeOoxmlUnderscore(addFuturePrefixes(nr.range))),
+        ),
+      )
     }
 
     parts.push(xmlElement("definedNames", undefined, dnElements))

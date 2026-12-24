@@ -31,7 +31,14 @@ import type {
 import type { StylesCollector } from "./styles-writer"
 import { dateToSerial } from "../_date"
 import { isHyperlinkValue } from "./hyperlink"
-import { xmlDocument, xmlElement, xmlSelfClose, xmlEscape, xmlTextElement } from "../xml/writer"
+import {
+  xmlDocument,
+  xmlElement,
+  xmlSelfClose,
+  xmlEscape,
+  xmlTextElement,
+  escapeOoxmlUnderscore,
+} from "../xml/writer"
 import { calculateColumnWidth } from "./auto-width"
 import { DYNAMIC_ARRAY_CM } from "./metadata"
 import { addFuturePrefixes } from "./formula-prefix"
@@ -1311,7 +1318,7 @@ export function serializeCell(
     // Functions newer than Excel 2007 are stored as `_xlfn.XLOOKUP` and
     // the like; written bare they compute `#NAME?` (#597). The streaming
     // writers come through here too.
-    const fText = xmlEscape(addFuturePrefixes(formula))
+    const fText = xmlEscape(escapeOoxmlUnderscore(addFuturePrefixes(formula)))
 
     // Build <f> element with appropriate attributes
     let fElement: string
@@ -1550,14 +1557,26 @@ function serializeDataValidations(validations: DataValidation[]): string {
     if (dv.type === "list" && dv.values && dv.values.length > 0) {
       // List with explicit values: formula1 is quoted, comma-separated
       const quotedList = `"${dv.values.join(",")}"`
-      children.push(xmlElement("formula1", undefined, xmlEscape(quotedList)))
+      children.push(xmlElement("formula1", undefined, xmlEscape(escapeOoxmlUnderscore(quotedList))))
     } else if (dv.formula1 !== undefined) {
       // Same stored form as a cell formula: `_xlfn.` on newer functions (#597).
-      children.push(xmlElement("formula1", undefined, xmlEscape(addFuturePrefixes(dv.formula1))))
+      children.push(
+        xmlElement(
+          "formula1",
+          undefined,
+          xmlEscape(escapeOoxmlUnderscore(addFuturePrefixes(dv.formula1))),
+        ),
+      )
     }
 
     if (dv.formula2 !== undefined) {
-      children.push(xmlElement("formula2", undefined, xmlEscape(addFuturePrefixes(dv.formula2))))
+      children.push(
+        xmlElement(
+          "formula2",
+          undefined,
+          xmlEscape(escapeOoxmlUnderscore(addFuturePrefixes(dv.formula2))),
+        ),
+      )
     }
 
     if (children.length > 0) {
@@ -1604,7 +1623,7 @@ export function collectHyperlinks(
 
       if (hl.location) {
         // Internal hyperlink — uses location attribute directly, no relationship needed
-        attrs["location"] = hl.location
+        attrs["location"] = escapeOoxmlUnderscore(hl.location)
       } else if (hl.target) {
         // External hyperlink — needs a relationship entry
         const rId = `rId${rIdCounter++}`
@@ -2113,7 +2132,8 @@ export function serializeConditionalFormatting(
 function cfvoAttributes(cfvo: { type: string; value?: string }): Record<string, string> {
   const attrs: Record<string, string> = { type: cfvo.type }
   if (cfvo.value !== undefined) {
-    attrs["val"] = cfvo.type === "formula" ? addFuturePrefixes(cfvo.value) : cfvo.value
+    attrs["val"] =
+      cfvo.type === "formula" ? escapeOoxmlUnderscore(addFuturePrefixes(cfvo.value)) : cfvo.value
   }
   return attrs
 }
@@ -2150,7 +2170,9 @@ function serializeCfRule(rule: ConditionalRule, styles: StylesCollector): string
     const formulas = Array.isArray(rule.formula) ? rule.formula : [rule.formula]
     // Same stored form as a cell formula: `_xlfn.` on newer functions (#597).
     for (const f of formulas) {
-      children.push(xmlElement("formula", undefined, xmlEscape(addFuturePrefixes(f))))
+      children.push(
+        xmlElement("formula", undefined, xmlEscape(escapeOoxmlUnderscore(addFuturePrefixes(f)))),
+      )
     }
   }
 
