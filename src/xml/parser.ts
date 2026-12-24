@@ -107,7 +107,7 @@ export function decodeOoxmlEscapes(text: string): string {
 
 // ── Attribute Parsing ─────────────────────────────────────────────
 
-function parseAttrs(raw: string): Record<string, string> {
+export function parseAttrs(raw: string): Record<string, string> {
   const attrs: Record<string, string> = {}
   let i = 0
   const len = raw.length
@@ -632,7 +632,7 @@ export function parseXml(xml: string, options?: ParseXmlOptions): XmlElement {
     onText(text, raw) {
       // Push text as a child node
       const parent = stack[stack.length - 1]
-      if (dropIndentation && raw !== undefined && /^\s*$/.test(raw) && /[\r\n]/.test(raw)) {
+      if (dropIndentation && raw !== undefined && /^[ \t\r\n]*$/.test(raw) && /[\r\n]/.test(raw)) {
         let indent = indents.get(parent)
         if (!indent) indents.set(parent, (indent = new Set()))
         indent.add(parent.children.length)

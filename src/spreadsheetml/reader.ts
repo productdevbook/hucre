@@ -19,7 +19,7 @@ import { detectBom } from "../csv/encoding"
 import { dateToSerial, isDateFormat, parseUtcDefaultDateTime, serialToDate } from "../_date"
 import { ParseError } from "../errors"
 import { MAX_TOTAL_CELLS } from "../limits"
-import { parseXml, type XmlElement } from "../xml/parser"
+import { parseAttrs, parseXml, type XmlElement } from "../xml/parser"
 import { childElements, findChild, findDescendant } from "../xml/tree"
 import { assertInSheetBounds, densify, placeCell } from "../xls/reader"
 
@@ -42,8 +42,8 @@ export const SPREADSHEETML_NAMESPACE = "urn:schemas-microsoft-com:office:spreads
  * `read()`'s sniffing has.
  *
  * `undefined` means the prefix ended before the root's start tag did — in
- * the prolog, the root's name or its attributes — so it cannot say; the
- * caller can look at a longer one.
+ * or right after the prolog, or in the root's name or attributes — so it
+ * cannot say; the caller can look at a longer one.
  */
 export function looksLikeSpreadsheetMl(head: string): boolean | undefined {
   let rest = head.trimStart()
@@ -60,15 +60,12 @@ export function looksLikeSpreadsheetMl(head: string): boolean | undefined {
   }
 
   const root = /^<(?:([\w.-]+):)?Workbook(?=[\s/>])/.exec(rest)
-  if (!root) return /^<[\w.:-]*$/.test(rest) ? undefined : false
+  if (!root) return rest === "" || /^<[\w.:-]*$/.test(rest) ? undefined : false
   if (progId) return true
   const end = startTagEnd(rest)
   if (end < 0) return undefined
   const binding = root[1] === undefined ? "xmlns" : `xmlns:${root[1]}`
-  for (const match of rest.slice(0, end).matchAll(/\s([\w.:-]+)\s*=\s*(["'])(.*?)\2/g)) {
-    if (match[1] === binding && match[3] === SPREADSHEETML_NAMESPACE) return true
-  }
-  return false
+  return parseAttrs(rest.slice(root[0].length, end))[binding] === SPREADSHEETML_NAMESPACE
 }
 
 /** Where the start tag at the head of `text` ends, skipping a `>` inside a quoted value; -1 when it does not. */

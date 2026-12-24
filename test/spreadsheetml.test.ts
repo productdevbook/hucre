@@ -590,3 +590,45 @@ describe("readSpreadsheetMl, second review", () => {
     expect(wb.sheets[0]!.rows).toEqual([["a\n  b"], ["cd"]])
   })
 })
+
+describe("readSpreadsheetMl, third review", () => {
+  const NS = "urn:schemas-microsoft-com:office:spreadsheet"
+  const body = `<ss:Worksheet ss:Name="S"><ss:Table><ss:Row><ss:Cell><ss:Data ss:Type="String">found</ss:Data></ss:Cell></ss:Row></ss:Table></ss:Worksheet></ss:Workbook>`
+
+  it.each([
+    ["right after a comment", `<!--${"x".repeat(4096 - "<!---->".length)}-->`],
+    ["in the whitespace after the declaration", `<?xml version="1.0"?>${"\n".repeat(5000)}`],
+  ])("is detected when the first 4 KB end %s", async (_, prolog) => {
+    const xml = `${prolog}<ss:Workbook xmlns:ss="${NS}">${body}`
+
+    expect(detectTextFormat(enc(xml))).toBe("spreadsheetml")
+    expect((await read(enc(xml))).sheets[0]!.rows).toEqual([["found"]])
+  })
+
+  it.each([
+    ["after an attribute with a line break", `note='a\n b=" x' xmlns:ss="${NS}"`],
+    ["written with a character reference", `xmlns:ss="${NS.replace(":", "&#58;")}"`],
+  ])("is detected by a namespace %s", async (_, attrs) => {
+    const xml = `<ss:Workbook ${attrs}>${body}`
+
+    expect(detectTextFormat(enc(xml))).toBe("spreadsheetml")
+    expect((await read(enc(xml))).sheets[0]!.rows).toEqual([["found"]])
+  })
+
+  it("is not taken for a workbook when a declaration is text inside a multiline attribute", () => {
+    const xml = `<Workbook note='a\n xmlns="${NS}"'><Row><A>1</A></Row></Workbook>`
+
+    expect(detectTextFormat(enc(xml))).toBe("xml")
+  })
+
+  it("keeps a nonbreaking space beside a line break between two rich-text runs", async () => {
+    const wb = await readSpreadsheetMl(
+      workbook(` <Worksheet ss:Name="S"><Table>
+   <Row><Cell><ss:Data ss:Type="String" xmlns="http://www.w3.org/TR/REC-html40"><B>a</B>\u00a0
+<B>b</B></ss:Data></Cell></Row>
+  </Table></Worksheet>`),
+    )
+
+    expect(wb.sheets[0]!.rows).toEqual([["a\u00a0\nb"]])
+  })
+})
