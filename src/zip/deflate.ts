@@ -201,8 +201,11 @@ const codeLengthOrder = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 
  */
 export function inflate(data: Uint8Array, maxBytes: number = MAX_DECOMPRESSED_BYTES): Uint8Array {
   const reader = new BitReader(data)
-  // Dynamic output buffer
-  let output = new Uint8Array(data.length * 3 || 1024)
+  // Dynamic output buffer. The first guess is held to the limit too: a
+  // large compressed body with a small cap would otherwise allocate three
+  // times its size before the first byte is checked. Never zero, so the
+  // doubling below can grow it.
+  let output = new Uint8Array(Math.max(1, Math.min(data.length * 3 || 1024, maxBytes)))
   let outPos = 0
 
   function ensureCapacity(needed: number): void {

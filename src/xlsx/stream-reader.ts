@@ -3,16 +3,24 @@
 // Parses shared strings and styles upfront (small), then streams
 // worksheet rows without buffering the entire sheet in memory.
 
-import type { CellType, CellValue, ReadOptions, StreamRow } from "../_types"
+import type { CellType, CellValue, RandomAccessInput, ReadOptions, StreamRow } from "../_types"
 import type { SharedString } from "./shared-strings"
 import type { ParsedStyles } from "./styles"
 import type { Relationship } from "./relationships"
 import { EncryptedFileError, ParseError, ZipError } from "../errors"
-import { MAX_COL_INDEX } from "../limits"
+import { MAX_COL_INDEX, MAX_DECOMPRESSED_BYTES, MAX_INPUT_BYTES } from "../limits"
 import { isOle2Container } from "../_input"
 import { decryptAgile } from "./crypto/agile"
+import { inputTooLarge, positiveOr } from "../zip/bounds"
 import { ZipReader } from "../zip/reader"
-import { ZipStreamReader } from "../zip/stream-reader"
+import { DataDescriptorUnresolved, ZipStreamReader } from "../zip/stream-reader"
+import {
+  BudgetExceededError,
+  isRandomAccessInput,
+  RandomAccessZip,
+  readRange,
+  sourceSize,
+} from "../zip/random-access"
 import { matchesRelType } from "./reader"
 import { parseXml, parseSaxStream, decodeOoxmlEscapes } from "../xml/parser"
 import { parseContentTypes } from "./content-types"
@@ -439,6 +447,7 @@ async function* parseWorksheetRowsStreaming(
   dateSystem: "1900" | "1904",
   dates: ReadOptions["dates"],
   filters: { range?: RangeFilter; maxRows?: number; cellTypes?: boolean } = {},
+  onClose?: () => Promise<void>,
 ): AsyncGenerator<StreamRow, void, undefined> {
   const s = createRowSaxState(filters.cellTypes === true)
   const pendingRows: StreamRow[] = []
@@ -453,12 +462,25 @@ async function* parseWorksheetRowsStreaming(
     }
   }
 
+  let closePromise: Promise<void> | null = null
+  const closeOnce = (): Promise<void> => {
+    if (!closePromise) {
+      closePromise = onClose ? onClose().catch(() => {}) : Promise.resolve()
+    }
+    return closePromise
+  }
+
   // Wrap the source reader so we can short-circuit chunk pulls (and cancel
   // the underlying ZIP/decompression stream) once a stop condition fires.
   // We hold the source reader exclusively here so that calling
   // `cancel(reason)` propagates without conflicting with locks.
   const sourceReader = stream.getReader()
   const cancelSource = (reason?: unknown): void => {
+    // Close the forward ZIP reader alongside cancelling the worksheet stream:
+    // if the descriptor scanner is waiting on input, its generator's return()
+    // queues behind the pending read, so only zr.close() cancels and unlocks
+    // the caller's stream.
+    void closeOnce()
     sourceReader.cancel(reason).catch(() => {})
   }
   let held: Uint8Array | null = null
@@ -599,6 +621,7 @@ async function* parseWorksheetRowsStreaming(
     aborted = true
     releaseParser()
     cancelSource()
+    await closeOnce()
   }
 
   await parsePromise
@@ -727,34 +750,6 @@ function resolveStreamCellType(
 
 // ── Main streaming reader ───────────────────────────────────────────
 
-/**
- * Create an async iterable that yields rows one at a time.
- * Parses shared strings and styles upfront (they're small),
- * then streams worksheet rows via SAX parsing.
- *
- * Accepts Uint8Array, ArrayBuffer, or ReadableStream<Uint8Array>.
- * For ReadableStream input, the stream is buffered to read the ZIP
- * central directory, then the worksheet entry is stream-decompressed
- * and piped through the SAX parser in chunks.
- *
- * Honored {@link ReadOptions} fields:
- * - `sheet` — target sheet (number index or name). Default: first sheet.
- * - `dateSystem` — `"1900"` / `"1904"` / `"auto"`. Default: auto-detect.
- * - `dates` — `"serial"` yields date-formatted numbers as the serial
- *   rather than a `Date`. Default: `"date"`.
- * - `range` — A1-style range filter (e.g. `"B2:D10"`). Rows outside the
- *   row span are skipped; cells outside the column span are nulled out.
- *   Parsing stops once a row past the end-row is observed.
- * - `maxRows` — caps the number of rows yielded. Once the cap is hit the
- *   underlying ZIP/SAX stream is cancelled so no further work is done.
- * - `cellTypes` — adds `types` and `formulaResultTypes` to each row,
- *   holding what `readXlsx` reports as `Cell.type` and
- *   `Cell.formulaResultType` for the same cell.
- *
- * A row with no cell `readXlsx` would count — a `<row>` of style-only
- * cells, or of none — is not yielded and does not count toward `maxRows`;
- * `index` stays the row's own, so a gap is the signal.
- */
 // ── True streaming path (ReadableStream input) ───────────────────────
 // Parse ZIP local headers as bytes arrive, collect the small metadata
 // parts, and pipe the single target worksheet straight into the SAX
@@ -787,8 +782,18 @@ function shouldCollectEntry(name: string): boolean {
  */
 function resolveFromParts(
   parts: Map<string, Uint8Array>,
-  options?: ReadOptions & { sheet?: number | string },
+  options?: StreamXlsxOptions,
 ): ResolvedMeta | null {
+  // [Content_Types].xml is validation, not something the sheet needs to
+  // resolve, and it is still required before the sheet here on purpose.
+  // Relaxing it would only help a producer that writes it alone after the
+  // sheet, and none does: Excel and hucre write it first; openpyxl,
+  // ExcelJS's streaming writer and the instrument exports write it late
+  // *with* the workbook or styles, which force the fallback anyway. What
+  // relaxing would add is a package `read()` rejects for a missing
+  // content-types part streaming without complaint. A source that can
+  // seek has no order to worry about: the random-access path checks it
+  // against the directory, exactly as the buffered path does.
   const ct = parts.get("[Content_Types].xml")
   const rootRelsBytes = parts.get("_rels/.rels")
   if (!ct || !rootRelsBytes) return null
@@ -855,7 +860,12 @@ function resolveFromParts(
 }
 
 type PrepareResult =
-  | { mode: "stream"; wsStream: ReadableStream<Uint8Array>; meta: ResolvedMeta }
+  | {
+      mode: "stream"
+      wsStream: ReadableStream<Uint8Array>
+      meta: ResolvedMeta
+      close: () => Promise<void>
+    }
   | { mode: "fallback"; data: Uint8Array }
 
 /**
@@ -866,9 +876,13 @@ type PrepareResult =
  */
 async function prepareStreaming(
   input: ReadableStream<Uint8Array>,
-  options?: ReadOptions & { sheet?: number | string },
+  options?: StreamXlsxOptions,
 ): Promise<PrepareResult> {
-  const zr = new ZipStreamReader(input)
+  const zr = new ZipStreamReader(
+    input,
+    options?.maxDecompressedBytes ?? MAX_DECOMPRESSED_BYTES,
+    options?.maxInputBytes ?? MAX_INPUT_BYTES,
+  )
   const parts = new Map<string, Uint8Array>()
   const maxInputBytes = options?.maxInputBytes
   let resolved: ResolvedMeta | null = null
@@ -893,7 +907,7 @@ async function prepareStreaming(
         if (!resolved) return { mode: "fallback", data: await zr.drainToBuffer(maxInputBytes) }
         if (entry.name === resolved.wsPath) {
           const wsStream = zr.entryStream(entry)
-          return { mode: "stream", wsStream, meta: resolved }
+          return { mode: "stream", wsStream, meta: resolved, close: () => zr.close() }
         }
         await zr.skipEntry()
         continue
@@ -906,21 +920,170 @@ async function prepareStreaming(
       }
     }
   } catch (err) {
+    // A data descriptor the scan could not find, or a boundary that did
+    // not hold up when a part was read whole, is a layout this walk cannot
+    // follow, not a verdict on the archive: every byte is still in the
+    // fallback log, so the buffered reader gets to judge it.
+    if (err instanceof DataDescriptorUnresolved) {
+      try {
+        return { mode: "fallback", data: await zr.drainToBuffer(maxInputBytes) }
+      } catch (drainErr) {
+        await zr.close()
+        throw drainErr
+      }
+    }
     await zr.close()
     throw err
   }
 }
 
+// ── Random-access path ───────────────────────────────────────────────
+// The directory says where everything is, so the order the producer
+// wrote the parts in does not matter. The resolver is the buffered
+// path's own (`resolveFromPackage`), which is what keeps the two
+// agreeing on every row, date and error message.
+
+type RandomAccessPlan =
+  | { mode: "stream"; zip: RandomAccessZip; meta: ResolvedMeta }
+  | { mode: "empty" }
+  | { mode: "whole" }
+
+/** A part the random-access reader declines; the file is read whole instead. */
+class WholeFileNeeded extends Error {}
+
+async function planRandomAccess(
+  source: RandomAccessInput,
+  options?: StreamXlsxOptions,
+): Promise<RandomAccessPlan> {
+  const size = sourceSize(source)
+  // An encrypted workbook is an OLE2 container, not a ZIP, and has to be
+  // decrypted whole before anything in it can be read.
+  if (size >= 8 && isOle2Container(await readRange(source, 0, 8))) return { mode: "whole" }
+
+  const cap = positiveOr(options?.maxInputBytes, MAX_INPUT_BYTES)
+  let zip: RandomAccessZip
+  try {
+    zip = await RandomAccessZip.open(source, {
+      maxDecompressedBytes: options?.maxDecompressedBytes,
+      maxBufferedBytes: options?.maxInputBytes,
+    })
+  } catch (err) {
+    // A directory this reader cannot make sense of goes to the buffered
+    // reader when the file can be held, so the outcome — and the error
+    // message, if it is one — is the one a Uint8Array would get. The same
+    // applies when cumulative tail+directory charges exceed `cap` on a small
+    // file whose full byte size still fits `cap` (`readWhole` accepts it).
+    // Other ParseErrors (e.g. a broken RandomAccessInput contract) still propagate.
+    if ((err instanceof ZipError || err instanceof BudgetExceededError) && size <= cap) {
+      return { mode: "whole" }
+    }
+    throw err
+  }
+
+  const pkg = {
+    has: (path: string) => zip.has(path),
+    extract: (path: string) => {
+      if (!zip.canExtract(path)) throw new WholeFileNeeded()
+      return zip.extract(path)
+    },
+  }
+  let meta: ResolvedMeta | null
+  try {
+    meta = await resolveFromPackage(pkg, options)
+  } catch (err) {
+    if (err instanceof WholeFileNeeded || (err instanceof BudgetExceededError && size <= cap)) {
+      return { mode: "whole" }
+    }
+    throw err
+  }
+  if (!meta) return { mode: "empty" }
+  if (!zip.canExtract(meta.wsPath)) return { mode: "whole" }
+  // Without the native inflater the sheet's compressed body is buffered and
+  // charged too. When that would pass the cap but the file itself does not,
+  // reading it whole is what a Uint8Array of the same file would get.
+  if (!zip.streamFitsBudget(meta.wsPath) && size <= cap) return { mode: "whole" }
+  return { mode: "stream", zip, meta }
+}
+
+/** Read a random-access source whole, under the same ceiling a stream gets. */
+async function readWhole(
+  source: RandomAccessInput,
+  maxInputBytes: number | undefined,
+): Promise<Uint8Array> {
+  const size = sourceSize(source)
+  const cap = positiveOr(maxInputBytes, MAX_INPUT_BYTES)
+  // "Input", not "Input stream": this source is read, not drained.
+  if (size > cap) throw inputTooLarge(cap, "Input")
+  return readRange(source, 0, size)
+}
+
+/**
+ * Create an async iterable that yields rows one at a time.
+ * Parses shared strings and styles upfront (they're small),
+ * then streams worksheet rows via SAX parsing.
+ *
+ * Input, and what each costs:
+ * - {@link RandomAccessInput} (a file handle, a `Blob` via
+ *   `randomAccessFromBlob`, ranged HTTP) — the archive's directory is
+ *   read from the end, the metadata parts whole, and the worksheet a
+ *   bounded window at a time when `DecompressionStream("deflate-raw")`
+ *   is available (without it, the compressed worksheet is buffered and
+ *   inflated whole under `maxInputBytes`). Directory and parsed metadata
+ *   (shared strings, styles) still occupy memory in proportion to their
+ *   sizes, while part order, data descriptors and ZIP64 make no
+ *   difference. The file is read whole only when it must be: an encrypted
+ *   workbook, or an archive this reader declines (see
+ *   `RandomAccessZip.canExtract`), either way under `maxInputBytes`.
+ * - `ReadableStream<Uint8Array>` — walked front to back by local header.
+ *   Streams when every part the sheet needs comes before it; otherwise
+ *   the stream is buffered (under `maxInputBytes`) and read as below.
+ * - `Uint8Array` / `ArrayBuffer` — already in memory; the worksheet is
+ *   still decompressed and parsed as a stream.
+ *
+ * Honored {@link ReadOptions} fields:
+ * - `sheet` — target sheet (number index or name). Default: first sheet.
+ * - `dateSystem` — `"1900"` / `"1904"` / `"auto"`. Default: auto-detect.
+ * - `dates` — `"serial"` yields date-formatted numbers as the serial
+ *   rather than a `Date`. Default: `"date"`.
+ * - `range` — A1-style range filter (e.g. `"B2:D10"`). Rows outside the
+ *   row span are skipped; cells outside the column span are nulled out.
+ *   Parsing stops once a row past the end-row is observed.
+ * - `maxRows` — caps the number of rows yielded. Once the cap is hit the
+ *   underlying ZIP/SAX stream is cancelled so no further work is done.
+ * - `cellTypes` — adds `types` and `formulaResultTypes` to each row,
+ *   holding what `readXlsx` reports as `Cell.type` and
+ *   `Cell.formulaResultType` for the same cell.
+ * - `maxInputBytes`, `maxDecompressedBytes` — as for the buffered readers.
+ *   `maxTotalCells` does not apply: nothing here builds a grid.
+ *
+ * A row with no cell `readXlsx` would count — a `<row>` of style-only
+ * cells, or of none — is not yielded and does not count toward `maxRows`;
+ * `index` stays the row's own, so a gap is the signal.
+ */
 export async function* streamXlsxRows(
-  input: Uint8Array | ArrayBuffer | ReadableStream<Uint8Array>,
+  input: Uint8Array | ArrayBuffer | ReadableStream<Uint8Array> | RandomAccessInput,
   options?: StreamXlsxOptions,
 ): AsyncGenerator<StreamRow, void, undefined> {
+  // Checked before any input is touched. A forward stream hands its reader
+  // to the worksheet parser, and only that parser's cleanup releases it, so
+  // a bad range found after the handoff would leave the caller's stream
+  // locked.
+  const range = options?.range ? parseRangeFilter(options.range) : undefined
+
   // Normalize input to Uint8Array for ZIP central directory parsing.
   let data: Uint8Array
   if (input instanceof Uint8Array) {
     data = input
   } else if (input instanceof ArrayBuffer) {
     data = new Uint8Array(input)
+  } else if (isRandomAccessInput(input)) {
+    const plan = await planRandomAccess(input, options)
+    if (plan.mode === "stream") {
+      yield* streamResolved(plan.zip.extractStream(plan.meta.wsPath), plan.meta, range, options)
+      return
+    }
+    if (plan.mode === "empty") return
+    data = await readWhole(input, options?.maxInputBytes)
   } else {
     // ReadableStream — attempt true streaming (parse ZIP local headers as
     // bytes arrive, pipe the target worksheet straight into the SAX parser
@@ -928,22 +1091,7 @@ export async function* streamXlsxRows(
     // when the archive's structure rules out single-pass streaming.
     const prep = await prepareStreaming(input, options)
     if (prep.mode === "stream") {
-      let rangeFilter: RangeFilter | undefined
-      if (options?.range) rangeFilter = parseRangeFilter(options.range)
-      const maxRowsLimit =
-        typeof options?.maxRows === "number" && options.maxRows > 0 ? options.maxRows : 0
-      yield* parseWorksheetRowsStreaming(
-        prep.wsStream,
-        prep.meta.sharedStrings,
-        prep.meta.parsedStyles,
-        prep.meta.dateSystem,
-        options?.dates,
-        {
-          range: rangeFilter,
-          maxRows: maxRowsLimit > 0 ? maxRowsLimit : undefined,
-          cellTypes: options?.cellTypes,
-        },
-      )
+      yield* streamResolved(prep.wsStream, prep.meta, range, options, prep.close)
       return
     }
     data = prep.data
@@ -974,6 +1122,30 @@ export async function* streamXlsxRows(
     })
   }
 
+  const resolved = await resolveFromPackage(zip, options)
+  if (resolved) yield* streamResolved(zip.extractStream(resolved.wsPath), resolved, range, options)
+}
+
+/**
+ * What the resolver needs from an archive: `ZipReader` over a buffer,
+ * `RandomAccessZip` over a seekable source. Both have the directory in
+ * hand, so unlike the local-header walk in `prepareStreaming` they can
+ * look any part up by name.
+ */
+interface PackageReader {
+  has(path: string): boolean
+  extract(path: string): Promise<Uint8Array>
+}
+
+/**
+ * Resolve the target worksheet and read everything it depends on, from an
+ * archive whose directory is known. Returns null when there is nothing to
+ * stream: no such sheet, or a tab that is not a worksheet.
+ */
+async function resolveFromPackage(
+  zip: PackageReader,
+  options?: StreamXlsxOptions,
+): Promise<ResolvedMeta | null> {
   // 2. Validate content types
   if (!zip.has("[Content_Types].xml")) {
     throw new ParseError("Invalid XLSX: missing [Content_Types].xml")
@@ -1054,42 +1226,46 @@ export async function* streamXlsxRows(
   // 9. Resolve the target sheet
   const targetSheet = resolveTargetSheet(sheetInfos, options?.sheet)
   if (!targetSheet) {
-    return // No matching sheet — yield nothing
+    return null // No matching sheet — yield nothing
   }
 
-  if (nonWorksheetRIds.has(targetSheet.rId)) return
+  if (nonWorksheetRIds.has(targetSheet.rId)) return null
 
   const wsPath = sheetRelMap.get(targetSheet.rId)
   if (!wsPath || !zip.has(wsPath)) {
     throw new ParseError(`Invalid XLSX: missing worksheet file for sheet "${targetSheet.name}"`)
   }
 
-  // 10. Build optional row/cell filters from ReadOptions.
-  // `range` and `maxRows` mirror the batch-reader semantics: range filters
-  // both rows (skip outside) and cells (mask outside columns), maxRows
-  // caps the number of yielded rows. Both stop pulling from the worksheet
-  // stream as soon as no more rows can be emitted.
-  let rangeFilter: RangeFilter | undefined
-  if (options?.range) {
-    rangeFilter = parseRangeFilter(options.range)
-  }
+  return { wsPath, sharedStrings, parsedStyles, dateSystem }
+}
+
+/**
+ * Stream the resolved worksheet's rows. `range` and `maxRows` mirror the
+ * batch-reader semantics: range filters both rows (skip outside) and
+ * cells (mask outside columns), maxRows caps the number of yielded rows.
+ * Both stop pulling from the worksheet stream as soon as no more rows can
+ * be emitted.
+ */
+function streamResolved(
+  wsStream: ReadableStream<Uint8Array>,
+  meta: ResolvedMeta,
+  rangeFilter: RangeFilter | undefined,
+  options?: StreamXlsxOptions,
+  onClose?: () => Promise<void>,
+): AsyncGenerator<StreamRow, void, undefined> {
   const maxRowsLimit =
     typeof options?.maxRows === "number" && options.maxRows > 0 ? options.maxRows : 0
-
-  // 11. Stream worksheet rows
-  // Use streaming decompression: pipe ZIP entry through DecompressionStream
-  // directly into the SAX parser, yielding rows as they complete.
-  const wsStream = zip.extractStream(wsPath)
-  yield* parseWorksheetRowsStreaming(
+  return parseWorksheetRowsStreaming(
     wsStream,
-    sharedStrings,
-    parsedStyles,
-    dateSystem,
+    meta.sharedStrings,
+    meta.parsedStyles,
+    meta.dateSystem,
     options?.dates,
     {
       range: rangeFilter,
       maxRows: maxRowsLimit > 0 ? maxRowsLimit : undefined,
       cellTypes: options?.cellTypes,
     },
+    onClose,
   )
 }
