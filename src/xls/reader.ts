@@ -15,6 +15,7 @@ import {
   decodeChars,
   decodeRk,
   parseSst,
+  readContinuedXLString,
   Reader,
   RecordCursor,
   recordStarts,
@@ -33,6 +34,9 @@ const ERROR_TEXT: Record<number, string> = {
   0x2a: "#N/A",
 }
 
+/** Records that can come between a FORMULA and its STRING. */
+const FORMULA_DEFINITIONS: ReadonlySet<number> = new Set([SID.SHRFMLA, SID.ARRAY, SID.TABLE])
+
 const BIFF5 = 0x0500
 const BIFF8 = 0x0600
 
@@ -41,7 +45,24 @@ const DEFAULT_CODEPAGE = 1252
 
 /** Whether a CFB container holds a BIFF Workbook stream (.xls). */
 export function looksLikeXls(streams: Map<string, Uint8Array>): boolean {
-  return streams.has("Workbook") || streams.has("Book")
+  return findWorkbookStream(streams) !== undefined
+}
+
+/**
+ * The BIFF8 "Workbook" stream, or else the BIFF5 "Book" stream.
+ *
+ * [MS-CFB] compares directory entry names case-insensitively, and some
+ * producers write "WORKBOOK" or "BOOK"; Excel opens those files. Looking
+ * the name up exactly turned them away as "not an .xls".
+ */
+function findWorkbookStream(streams: Map<string, Uint8Array>): Uint8Array | undefined {
+  let book: Uint8Array | undefined
+  for (const [name, data] of streams) {
+    const lower = name.toLowerCase()
+    if (lower === "workbook") return data
+    if (lower === "book") book ??= data
+  }
+  return book
 }
 
 /** Read a BIFF5 or BIFF8 .xls workbook into the standard {@link Workbook} model. */
@@ -71,7 +92,7 @@ export async function openWorkbookStream(
       cause: err,
     })
   }
-  const stream = streams.get("Workbook") ?? streams.get("Book")
+  const stream = findWorkbookStream(streams)
   if (!stream) throw new ParseError("Invalid XLS: missing Workbook stream")
   return stream
 }
@@ -99,11 +120,14 @@ export function asParseError(err: unknown): ParseError {
 export interface BiffStrings {
   long(r: Reader): string
   short(r: Reader): string
+  /** A long string that starts in `blocks[0]` and runs on into the CONTINUE records after it. */
+  continued(blocks: Uint8Array[]): string
 }
 
 const BIFF8_STRINGS: BiffStrings = {
   long: readXLString,
   short: readShortString,
+  continued: readContinuedXLString,
 }
 
 function biff5Strings(decode: (bytes: Uint8Array) => string): BiffStrings {
@@ -122,6 +146,18 @@ function biff5Strings(decode: (bytes: Uint8Array) => string): BiffStrings {
   return {
     long: (r) => bytes(r, r.u16()),
     short: (r) => bytes(r, r.u8()),
+    // BIFF5 has no option byte to restart a continued string with; its
+    // bytes simply carry on.
+    continued: (blocks) => {
+      const joined = new Uint8Array(blocks.reduce((n, b) => n + b.length, 0))
+      let at = 0
+      for (const b of blocks) {
+        joined.set(b, at)
+        at += b.length
+      }
+      const r = new Reader(joined)
+      return bytes(r, r.u16())
+    },
   }
 }
 
@@ -445,7 +481,13 @@ export function decodeCells(
       set(row, col, text)
       break
     }
-    case SID.FORMULA: {
+    case SID.BOF:
+      // An embedded chart's substream, inside a worksheet's records.
+      cursor.skipSubstream()
+      break
+    case SID.FORMULA:
+    case SID.FORMULA_BIFF3:
+    case SID.FORMULA_BIFF4: {
       const row = r.u16(),
         col = r.u16(),
         ixfe = r.u16()
@@ -457,9 +499,22 @@ export function decodeCells(
         else if (kind === 2)
           set(row, col, ERROR_TEXT[b[2]] ?? "#ERR!") // error
         else if (kind === 0) {
-          // string: value is in the following STRING record
-          const next = cursor.peek()
-          if (next && next.id === SID.STRING) set(row, col, strings.long(new Reader(next.data)))
+          // string: the value is in the STRING record that follows, past
+          // the SHRFMLA, ARRAY or TABLE record the first cell of a shared
+          // or array formula carries. Looking only at the next record lost
+          // the text of every such cell.
+          // A long text runs on into CONTINUE records, which were not
+          // followed: the cell came back cut short and padded with NULs.
+          const next = cursor.peekPast(FORMULA_DEFINITIONS)
+          if (next?.record.id === SID.STRING) {
+            set(
+              row,
+              col,
+              next.continues.length > 0
+                ? strings.continued([next.record.data, ...next.continues])
+                : strings.long(new Reader(next.record.data)),
+            )
+          }
         }
         // kind === 3 → blank/empty
       } else {

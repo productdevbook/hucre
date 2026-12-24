@@ -43,7 +43,21 @@ export const SID = {
   BOUNDSHEET: 0x0085,
   MERGECELLS: 0x00e5,
   BOF: 0x0809,
+  // Records that can sit between a FORMULA and the STRING carrying its text
+  // result: a shared formula's, an array formula's or a data table's
+  // definition follows the first cell it covers ([MS-XLS] 2.4.127).
+  SHRFMLA: 0x04bc,
+  ARRAY: 0x0221,
+  TABLE: 0x0236,
+  // FORMULA as BIFF3 and BIFF4 numbered it. Some producers still write
+  // these ids into a BIFF8 sheet, with the same leading row, column, XF and
+  // eight-byte result; Excel reads them.
+  FORMULA_BIFF3: 0x0206,
+  FORMULA_BIFF4: 0x0406,
 } as const
+
+/** Each stream's last non-zero byte; see {@link RecordCursor}'s `lastNonZeroByte`. */
+const lastNonZeroByStream = new WeakMap<Uint8Array, number>()
 
 /**
  * Walks a stream's records in place, one at a time.
@@ -73,9 +87,29 @@ export class RecordCursor {
     const id = this.view.getUint16(offset, true)
     const len = this.view.getUint16(offset + 2, true)
     this.pos = offset + 4 + len
-    // A zero id past real data means padding — stop.
-    if (id === 0 && len === 0) this.ended = true
+    // A zero id past real data means padding — stop. Only past it: some
+    // producers write empty records with id 0 between a sheet's margin
+    // records, and stopping at the first one read the rest of the sheet as
+    // empty. So a zero record ends the stream when nothing but zeros
+    // follows it.
+    if (id === 0 && len === 0 && offset >= this.lastNonZeroByte()) this.ended = true
     return offset
+  }
+
+  /**
+   * Offset of the stream's last non-zero byte (-1 when all zero), found
+   * once per stream. The readers make a cursor per worksheet over the same
+   * stream, and a cache on the cursor scanned a long zero suffix once for
+   * each of them.
+   */
+  private lastNonZeroByte(): number {
+    let last = lastNonZeroByStream.get(this.stream)
+    if (last === undefined) {
+      last = this.stream.length - 1
+      while (last >= 0 && this.stream[last] === 0) last--
+      lastNonZeroByStream.set(this.stream, last)
+    }
+    return last
   }
 
   next(): BiffRecord | undefined {
@@ -86,6 +120,40 @@ export class RecordCursor {
       id: this.view.getUint16(offset, true),
       data: this.stream.subarray(offset + 4, offset + 4 + len),
       offset,
+    }
+  }
+
+  /**
+   * The first record ahead whose id is not in `over`, with the data of the
+   * CONTINUE records that follow it, without moving past anything.
+   */
+  peekPast(over: ReadonlySet<number>): { record: BiffRecord; continues: Uint8Array[] } | undefined {
+    const { pos, ended } = this
+    let record = this.next()
+    while (record && over.has(record.id)) record = this.next()
+    const continues: Uint8Array[] = []
+    for (let rec = this.next(); rec?.id === SID.CONTINUE; rec = this.next())
+      continues.push(rec.data)
+    this.pos = pos
+    this.ended = ended
+    return record && { record, continues }
+  }
+
+  /**
+   * Move past a substream whose BOF has just been read, through its
+   * matching EOF.
+   *
+   * A worksheet carries each embedded chart as a substream of its own,
+   * BOF to EOF, in the middle of its records. The chart's cached series
+   * values are NUMBER and LABEL records with the chart's own coordinates,
+   * so decoding them as the sheet's cells wrote them over the sheet's own
+   * values, and the chart's EOF ended the sheet early.
+   */
+  skipSubstream(): void {
+    let depth = 1
+    for (let rec = this.next(); rec; rec = this.next()) {
+      if (rec.id === SID.BOF) depth++
+      else if (rec.id === SID.EOF && --depth === 0) return
     }
   }
 
@@ -310,6 +378,15 @@ export function parseSst(blocks: Uint8Array[]): string[] {
   return out
 }
 
+/**
+ * A BIFF8 XLUnicodeString that starts in `blocks[0]` and runs on into the
+ * CONTINUE records after it, each resuming with an option flag as in the
+ * SST. A STRING record holding a long formula result is split this way.
+ */
+export function readContinuedXLString(blocks: Uint8Array[]): string {
+  return readSstString(new BlockStream(blocks))
+}
+
 function readSstString(s: BlockStream): string {
   const cch = s.u16()
   let grbit = s.u8()
@@ -327,6 +404,11 @@ function readSstString(s: BlockStream): string {
       // Continue into the next block: it restarts with an option flag for
       // the remaining characters.
       s.nextBlock()
+      if (s.atEnd()) {
+        throw new ParseError(
+          `Invalid XLS: string claims ${cch} characters but its records end after ${read}`,
+        )
+      }
       grbit = s.u8()
       compressed = (grbit & 0x01) === 0
     }
@@ -337,7 +419,12 @@ function readSstString(s: BlockStream): string {
       read += take
     } else {
       // A two-byte character straddling the end of a block is malformed;
-      // it reads exactly as it always has.
+      // it reads exactly as it always has. A block with no character bytes
+      // left at all (one holding only its option flag) has nothing to read:
+      // reading on returned `undefined`, which became U+0000.
+      if (s.remainingInBlock() <= 0) {
+        throw new ParseError("Invalid XLS: string continuation has no character bytes")
+      }
       str += String.fromCharCode(compressed ? s.u8() : s.u16())
       read++
     }

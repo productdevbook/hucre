@@ -748,3 +748,325 @@ describe("streamXlsRows", () => {
     expect(await rows.next()).toEqual({ done: true, value: undefined })
   })
 })
+
+// ═══════════════════════════════════════════════════════════════════════
+// Shapes other producers write, each found reading the Apache POI and
+// LibreOffice test corpora against another reader. Every one of them read
+// wrongly or not at all, most of them without an error.
+// ═══════════════════════════════════════════════════════════════════════
+
+const SID_STRING = 0x0207
+const SID_SHRFMLA = 0x04bc
+const SID_ARRAY = 0x0221
+const SID_FORMULA_BIFF4 = 0x0406
+
+/** A FORMULA whose cached result is text, carried by the STRING record that follows. */
+const stringFormula = (row: number, col: number): number[] =>
+  record(SID.FORMULA, [
+    ...u16(row),
+    ...u16(col),
+    ...u16(0),
+    ...[0, 0, 0, 0, 0, 0, 0xff, 0xff],
+    ...u16(0),
+    ...u32(0),
+    ...u16(0),
+  ])
+
+/** The workbook stream oneSheetXls would wrap, for tests that build their own container. */
+function oneSheetStream(sheet: number[][]): Uint8Array {
+  const makeGlobals = (sheetPos: number): Uint8Array =>
+    concat([
+      bof(0x0005),
+      generalXf(),
+      record(SID.BOUNDSHEET, [...u32(sheetPos), 0, 0, ...shortStr("Sheet1")]),
+      eof(),
+    ])
+  return concat([makeGlobals(makeGlobals(0).length), bof(0x0010), ...sheet, eof()])
+}
+
+/**
+ * A CFB container laid out with the Workbook stream's sectors last — FAT,
+ * then directory, then the stream, padded to 4,608 bytes so it is in the
+ * regular FAT and its last sector is mostly padding. writeCfb puts its own
+ * tables after the data, so it cannot produce this shape.
+ */
+function workbookLastCfb(stream: Uint8Array): Uint8Array {
+  const SECTOR = 512
+  const ENDOFCHAIN = 0xfffffffe
+  const FREESECT = 0xffffffff
+  const size = 4096 + 512 - 400
+  const data = new Uint8Array(size)
+  data.set(stream)
+  const streamSectors = Math.ceil(size / SECTOR)
+  const out = new Uint8Array(SECTOR * (3 + streamSectors))
+  const view = new DataView(out.buffer)
+
+  out.set([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])
+  view.setUint16(24, 0x3e, true)
+  view.setUint16(26, 3, true)
+  view.setUint16(28, 0xfffe, true)
+  view.setUint16(30, 9, true) // 512-byte sectors
+  view.setUint16(32, 6, true) // 64-byte mini sectors
+  view.setUint32(44, 1, true) // one FAT sector
+  view.setUint32(48, 1, true) // directory in sector 1
+  view.setUint32(56, 4096, true)
+  view.setUint32(60, ENDOFCHAIN, true) // no mini FAT
+  view.setUint32(68, ENDOFCHAIN, true) // no DIFAT sectors
+  view.setUint32(76, 0, true) // the FAT is sector 0
+  for (let i = 1; i < 109; i++) view.setUint32(76 + i * 4, FREESECT, true)
+
+  const fat = SECTOR // sector 0
+  for (let i = 0; i < SECTOR / 4; i++) view.setUint32(fat + i * 4, FREESECT, true)
+  view.setUint32(fat, 0xfffffffd, true) // FATSECT
+  view.setUint32(fat + 4, ENDOFCHAIN, true) // directory
+  for (let s = 0; s < streamSectors; s++) {
+    view.setUint32(fat + (2 + s) * 4, s === streamSectors - 1 ? ENDOFCHAIN : 3 + s, true)
+  }
+
+  const dir = SECTOR * 2 // sector 1
+  const writeEntry = (
+    i: number,
+    name: string,
+    type: number,
+    child: number,
+    start: number,
+    length: number,
+  ): void => {
+    const at = dir + i * 128
+    out.set([...utf16(name), 0, 0], at)
+    view.setUint16(at + 64, (name.length + 1) * 2, true)
+    out[at + 66] = type
+    view.setUint32(at + 68, FREESECT, true)
+    view.setUint32(at + 72, FREESECT, true)
+    view.setUint32(at + 76, child, true)
+    view.setUint32(at + 116, start, true)
+    view.setUint32(at + 120, length, true)
+  }
+  writeEntry(0, "Root Entry", 5, 1, ENDOFCHAIN, 0)
+  writeEntry(1, "Workbook", 2, FREESECT, 2, size)
+  for (const i of [2, 3]) {
+    view.setUint32(dir + i * 128 + 68, FREESECT, true)
+    view.setUint32(dir + i * 128 + 72, FREESECT, true)
+    view.setUint32(dir + i * 128 + 76, FREESECT, true)
+  }
+
+  out.set(data, SECTOR * 3) // sector 2 onwards
+  return out
+}
+
+describe("XLS (BIFF8) files other producers write", () => {
+  it("skips an embedded chart's substream instead of reading its cache as the sheet's cells", async () => {
+    // A chart embedded in a worksheet is a BOF … EOF substream in the
+    // middle of the sheet's records. Its cached series values are NUMBER
+    // records with the chart's coordinates: they overwrote A1, and the
+    // chart's EOF ended the sheet before row 2 (POI 25183.xls and others).
+    const xls = oneSheetXls(
+      [generalXf()],
+      [
+        label(0, 0, "Kunde"),
+        bof(0x0020),
+        record(SID.NUMBER, [...u16(0), ...u16(0), ...u16(0), ...f64(24)]),
+        record(SID.NUMBER, [...u16(1), ...u16(0), ...u16(0), ...f64(12)]),
+        eof(),
+        label(1, 0, "after the chart"),
+      ],
+    )
+
+    const wb = await readXls(xls)
+
+    expect(wb.sheets[0].rows).toEqual([["Kunde"], ["after the chart"]])
+    await expectStreamMatchesReadXls(xls)
+  })
+
+  it("finds a formula's text result after the SHRFMLA or ARRAY record that precedes it", async () => {
+    // The first cell of a shared or array formula carries the formula's
+    // definition between its FORMULA and its STRING ([MS-XLS] 2.4.127).
+    const xls = oneSheetXls(
+      [generalXf()],
+      [
+        stringFormula(0, 0),
+        record(SID_SHRFMLA, [...u16(0), ...u16(1), 0, 0, 0, 0, ...u16(0)]),
+        record(SID_STRING, xlStr("shared")),
+        stringFormula(0, 1),
+        record(SID_ARRAY, [...u16(0), ...u16(0), 1, 1, ...u16(0), ...u32(0), ...u16(0)]),
+        record(SID_STRING, xlStr("array")),
+      ],
+    )
+
+    const wb = await readXls(xls)
+
+    expect(wb.sheets[0].rows).toEqual([["shared", "array"]])
+    await expectStreamMatchesReadXls(xls)
+  })
+
+  it("follows a formula's text result into its CONTINUE records", async () => {
+    // A long result is split like an SST string: the CONTINUE restarts with
+    // an option byte. Read from the STRING record alone, the text came back
+    // cut short and padded with NULs.
+    const xls = oneSheetXls(
+      [generalXf()],
+      [
+        stringFormula(0, 0),
+        record(SID_STRING, [...u16(11), 0, ...latin("hello")]),
+        record(SID.CONTINUE, [1, ...utf16(" wörld")]),
+      ],
+    )
+
+    const wb = await readXls(xls)
+
+    expect(wb.sheets[0].rows).toEqual([["hello wörld"]])
+  })
+
+  it("refuses a continued text result that claims more characters than its records hold", async () => {
+    const xls = oneSheetXls(
+      [generalXf()],
+      [
+        stringFormula(0, 0),
+        record(SID_STRING, [...u16(20), 0, ...latin("short")]),
+        record(SID.CONTINUE, [0, ...latin("er")]),
+      ],
+    )
+
+    await expect(readXls(xls)).rejects.toThrow(ParseError)
+  })
+
+  it("refuses a continued text result whose last CONTINUE holds only its option byte", async () => {
+    // Reading on past that byte returned `undefined`, and every character
+    // still owed came back as U+0000.
+    const xls = oneSheetXls(
+      [generalXf()],
+      [
+        stringFormula(0, 0),
+        record(SID_STRING, [...u16(8), 0, ...latin("short")]),
+        record(SID.CONTINUE, [0]),
+      ],
+    )
+
+    await expect(readXls(xls)).rejects.toThrow(/no character bytes/)
+  })
+
+  it("looks for trailing padding once per workbook, not once per sheet", async () => {
+    // Each sheet's cursor met an id-0 record and scanned the stream's zero
+    // suffix again to tell it from padding.
+    const count = 1000
+    const sheets = Array.from({ length: count }, (_, i) =>
+      concat([bof(0x0010), label(0, 0, `s${i}`), record(0, []), label(1, 0, "after"), eof()]),
+    )
+    const makeGlobals = (firstPos: number): Uint8Array => {
+      let pos = firstPos
+      const bounds = sheets.map((sheet, i) => {
+        const bound = record(SID.BOUNDSHEET, [...u32(pos), 0, 0, ...shortStr(`S${i}`)])
+        pos += sheet.length
+        return bound
+      })
+      return concat([bof(0x0005), generalXf(), ...bounds, eof()])
+    }
+    const globals = makeGlobals(makeGlobals(0).length)
+    const padding = new Uint8Array(8 * 1024 * 1024)
+    const xls = writeCfb([{ name: "Workbook", data: concat([globals, ...sheets, padding]) }])
+
+    const started = performance.now()
+    const wb = await readXls(xls)
+    expect(performance.now() - started).toBeLessThan(1000)
+
+    expect(wb.sheets).toHaveLength(count)
+    expect(wb.sheets[count - 1].rows).toEqual([[`s${count - 1}`], ["after"]])
+  })
+
+  it("reads a FORMULA written with its BIFF4 record id", async () => {
+    const xls = oneSheetXls(
+      [generalXf()],
+      [
+        record(SID_FORMULA_BIFF4, [
+          ...u16(0),
+          ...u16(0),
+          ...u16(0),
+          ...f64(42),
+          ...u16(0),
+          ...u16(0),
+        ]),
+      ],
+    )
+
+    const wb = await readXls(xls)
+
+    expect(wb.sheets[0].rows).toEqual([[42]])
+    await expectStreamMatchesReadXls(xls)
+  })
+
+  it("reads past empty id-0 records between a sheet's records", async () => {
+    // POI's BOOK_in_capitals.xls has four of them among its margin
+    // records. Taken for end-of-stream padding, the first one ended the
+    // sheet before any of its cells.
+    const xls = oneSheetXls(
+      [generalXf()],
+      [label(0, 0, "before"), record(0, []), record(0, []), label(1, 0, "after")],
+    )
+
+    const wb = await readXls(xls)
+
+    expect(wb.sheets[0].rows).toEqual([["before"], ["after"]])
+    await expectStreamMatchesReadXls(xls)
+  })
+
+  it("finds the workbook stream whatever the case of its name", async () => {
+    // [MS-CFB] compares entry names case-insensitively, and some producers
+    // write "WORKBOOK" or "BOOK".
+    const stream = oneSheetStream([label(0, 0, "upper")])
+
+    for (const name of ["WORKBOOK", "workbook"]) {
+      const xls = writeCfb([{ name, data: stream }])
+      expect((await readXls(xls)).sheets[0].rows).toEqual([["upper"]])
+      expect((await read(xls)).sheets[0].rows).toEqual([["upper"]])
+    }
+  })
+
+  it("reads a container whose last sector is cut short", async () => {
+    // Some producers stop at the end of the last stream's data instead of
+    // padding its sector out (POI 47251.xls and others). The missing bytes
+    // are padding; they were read as "sector out of range".
+    const stream = oneSheetStream([label(0, 0, "cut short")])
+    const full = workbookLastCfb(stream)
+    const cut = full.subarray(0, full.length - 300)
+    expect(cut.length % 512).not.toBe(0)
+
+    expect((await readXls(full)).sheets[0].rows).toEqual([["cut short"]])
+    expect(await readXls(cut)).toEqual(await readXls(full))
+
+    // A cut into bytes the stream uses is still a truncated file.
+    await expect(readXls(full.subarray(0, full.length - 450))).rejects.toThrow(ParseError)
+  })
+
+  it("reads the root's Workbook stream, not one inside an embedded object's storage", async () => {
+    // An embedded Excel object keeps its own Workbook stream under a
+    // storage such as MBD00082648. With the hierarchy flattened, the
+    // embedded one came last and readXls returned its sheets.
+    const own = oneSheetStream([label(0, 0, "the file's own sheet")])
+    const embedded = oneSheetStream([label(0, 0, "an embedded object")])
+    const xls = writeCfb([
+      { name: "Workbook", data: own },
+      { name: "MBD00082648", data: embedded },
+    ])
+
+    // Turn the second stream into a storage holding a "Workbook" stream:
+    // the free directory slot after it becomes the child.
+    const view = new DataView(xls.buffer, xls.byteOffset, xls.byteLength)
+    const dir = (view.getUint32(48, true) + 1) * 512
+    const entry = (i: number): number => dir + i * 128
+    expect(view.getUint8(entry(2) + 66)).toBe(2)
+    expect(view.getUint8(entry(3) + 66)).toBe(0)
+    xls.copyWithin(entry(3), entry(2), entry(2) + 128)
+    const name = [...utf16("Workbook"), 0, 0]
+    xls.fill(0, entry(3), entry(3) + 64)
+    xls.set(name, entry(3))
+    view.setUint16(entry(3) + 64, name.length, true)
+    view.setUint8(entry(2) + 66, 1) // storage
+    view.setUint32(entry(2) + 76, 3, true) // child
+    view.setUint32(entry(2) + 116, 0, true)
+    view.setUint32(entry(2) + 120, 0, true)
+
+    const wb = await readXls(xls)
+
+    expect(wb.sheets[0].rows).toEqual([["the file's own sheet"]])
+  })
+})

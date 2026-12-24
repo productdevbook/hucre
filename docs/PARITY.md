@@ -1030,27 +1030,30 @@ _wrong_.
 ## Read options, per reader
 
 `ReadOptions` is one interface for `readXlsx`, `readOds`, `readXlsb`,
-`readXls` and `read`. Not every option means something to every format:
+`readXls`, `readSpreadsheetMl` and `read`. Not every option means
+something to every format:
 
-| option                 | `readXlsx` | `readOds` | `readXlsb` | `readXls` |
-| ---------------------- | :--------: | :-------: | :--------: | :-------: |
-| `maxInputBytes`        |    yes     |    yes    |    yes     |    yes    |
-| `maxTotalCells`        |    yes     |    yes    |     —      |    yes    |
-| `maxDecompressedBytes` |    yes     |    yes    |    yes     |    n/a    |
-| `maxSpinCount`         |    yes     |    n/a    |    yes     |    n/a    |
-| `sheets`               |    yes     |    yes    |     —      |     —     |
-| `readStyles`           |    yes     |    yes    |    n/a     |    n/a    |
-| `dateSystem`           |    yes     |    n/a    |    yes     |    yes    |
-| `dates`                |    yes     |    n/a    |    yes     |    yes    |
-| `password`             |    yes     |     —     |    yes     |     —     |
-| `maxRows`              |    yes     |    yes    |     —      |     —     |
-| `range`                |    yes     |    yes    |     —      |     —     |
-| `columnRanges`         |    yes     |    n/a    |    n/a     |    n/a    |
+| option                 | `readXlsx` | `readOds` | `readXlsb` | `readXls` | `readSpreadsheetMl` |
+| ---------------------- | :--------: | :-------: | :--------: | :-------: | :-----------------: |
+| `maxInputBytes`        |    yes     |    yes    |    yes     |    yes    |         yes         |
+| `maxTotalCells`        |    yes     |    yes    |     —      |    yes    |         yes         |
+| `maxDecompressedBytes` |    yes     |    yes    |    yes     |    n/a    |         n/a         |
+| `maxSpinCount`         |    yes     |    n/a    |    yes     |    n/a    |         n/a         |
+| `sheets`               |    yes     |    yes    |     —      |     —     |         yes         |
+| `readStyles`           |    yes     |    yes    |    n/a     |    n/a    |         n/a         |
+| `dateSystem`           |    yes     |    n/a    |    yes     |    yes    |         yes         |
+| `dates`                |    yes     |    n/a    |    yes     |    yes    |         yes         |
+| `password`             |    yes     |     —     |    yes     |     —     |         n/a         |
+| `maxRows`              |    yes     |    yes    |     —      |     —     |         yes         |
+| `range`                |    yes     |    yes    |     —      |     —     |          —          |
+| `columnRanges`         |    yes     |    n/a    |    n/a     |    n/a    |         n/a         |
 
 `n/a` means the option cannot apply: ODS stores ISO date strings, so
 there is no 1900/1904 system to pick and no serial to return, neither
-legacy reader surfaces styles at all, `.xls` is a CFB container rather
-than a ZIP, and ODS encryption is not implemented (#156). A `—` is a gap, not a decision.
+legacy reader nor the XML Spreadsheet 2003 reader surfaces styles at all,
+`.xls` and XML Spreadsheet 2003 are not ZIPs, the XML format has no
+encryption, and ODS encryption is not implemented (#156). A `—` is a gap,
+not a decision.
 
 ### Resource limits
 
@@ -1095,6 +1098,17 @@ one Windows code page: the file's CODEPAGE record names it, `codepage`
 stands in for a file that carries none (1C exports do this), and
 Windows-1252 is the last resort. Anything older is rejected outright
 rather than misread.
+
+## XML Spreadsheet 2003 — read only
+
+Excel's single-file XML format (`<?mso-application progid="Excel.Sheet"?>`,
+often saved as `.xls`) is read by `readSpreadsheetMl`, and `read()`
+detects it. It surfaces the same set as XLS: sheet names, strings,
+numbers, booleans, errors, dates, formula values, merges and sheet
+visibility. A date is read from a `DateTime` cell or from a `Number`
+under a date number format, honouring the file's `Date1904` flag. Styles,
+column widths, comments, the R1C1 formula text and named ranges are not
+read, and there is no writer.
 
 ## CSV / TSV
 
