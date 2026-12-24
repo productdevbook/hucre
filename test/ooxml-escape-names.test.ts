@@ -194,4 +194,49 @@ describe("a literal _xHHHH_ in names and formulas", () => {
     expect(sheet.cells!.get("0,4")!.hyperlink!.location).toBe("t_x0041_!A1")
     expect(workbook.pivotCaches![0]!.sourceSheet).toBe(NAME)
   })
+
+  it("reads print settings when the quoted sheet name holds a comma", async () => {
+    const pageSetup = {
+      printArea: "$A$1:$B$2,$D$1:$E$2",
+      printTitlesRow: "$1:$1",
+      printTitlesColumn: "$A:$A",
+    }
+    const names = ["A,B", "It's, 1"]
+    const plain = await writeXlsx({
+      sheets: names.map((name) => ({ name, rows: [[1]], pageSetup })),
+    })
+    // The same comma spelled as an escape, which only decoding turns back.
+    const escaped = await patch(plain, {
+      "xl/workbook.xml": (xml) => xml.replaceAll("A,B", "A_x002C_B"),
+    })
+
+    for (const bytes of [plain, escaped]) {
+      const { sheets } = await readXlsx(bytes)
+      expect(sheets.map((s) => s.name)).toEqual(names)
+      for (const sheet of sheets) expect(sheet.pageSetup).toMatchObject(pageSetup)
+    }
+  })
+
+  it("escapes a cached string formula result", async () => {
+    const bytes = await writeXlsx({
+      sheets: [
+        {
+          name: "S",
+          cells: new Map([
+            ["0,0", { value: null, formula: 'T("x")', formulaResult: "lit_x0041_" }],
+            [
+              "1,0",
+              { value: null, formula: "NA()", formulaResult: "#N/A", formulaResultType: "error" },
+            ],
+          ]),
+        },
+      ],
+    })
+
+    const xml = await part(bytes, "xl/worksheets/sheet1.xml")
+    expect(xml).toContain("<v>lit_x005F_x0041_</v>")
+    expect(xml).toContain("<v>#N/A</v>")
+    const cells = (await readXlsx(bytes, { readStyles: true })).sheets[0]!.cells!
+    expect(cells.get("0,0")!.formulaResult).toBe("lit_x0041_")
+  })
 })

@@ -1614,8 +1614,7 @@ function applyPrintDefinedNames(sheets: Sheet[], namedRanges: NamedRange[]): Nam
 
     const pageSetup = sheet.pageSetup ?? (sheet.pageSetup = {})
     if (isPrintArea) {
-      const area = nr.range
-        .split(",")
+      const area = splitRanges(nr.range)
         .map(stripSheetQualifier)
         .filter((part) => part.length > 0)
         .join(",")
@@ -1624,7 +1623,7 @@ function applyPrintDefinedNames(sheets: Sheet[], namedRanges: NamedRange[]): Nam
       // Print_Titles packs the repeat-rows and repeat-columns ranges into
       // one comma-separated value, in either order. A row range is all
       // digits ("$1:$1"), a column range all letters ("$A:$A").
-      for (const raw of nr.range.split(",")) {
+      for (const raw of splitRanges(nr.range)) {
         const part = stripSheetQualifier(raw)
         if (!part) continue
         if (/\d/.test(part)) pageSetup.printTitlesRow = part
@@ -1634,6 +1633,14 @@ function applyPrintDefinedNames(sheets: Sheet[], namedRanges: NamedRange[]): Nam
   }
 
   return remaining
+}
+
+/**
+ * Split a defined name's list of ranges on its commas. A comma inside a
+ * quoted sheet name (`'A,B'!$A$1`) belongs to the name (#702).
+ */
+function splitRanges(range: string): string[] {
+  return range.match(/(?:'[^']*'|[^,])+/g) ?? []
 }
 
 /**

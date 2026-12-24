@@ -1373,7 +1373,8 @@ export function serializeCell(
           formulaResultType === "error" &&
           (EXCEL_ERRORS.has(formulaResult) || EXTRA_CACHED_ERRORS.has(formulaResult))
         cellAttrs["t"] = isError ? "e" : "str"
-        children.push(xmlElement("v", undefined, xmlEscape(formulaResult)))
+        // The readers decode `_xHHHH_` here as in any other cell text (#702).
+        children.push(xmlElement("v", undefined, xmlEscape(escapeOoxmlUnderscore(formulaResult))))
       } else if (typeof formulaResult === "boolean") {
         cellAttrs["t"] = "b"
         children.push(xmlElement("v", undefined, formulaResult ? "1" : "0"))
