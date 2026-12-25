@@ -21,6 +21,7 @@ import { decodePart } from "../_decode"
 import { parseXml } from "../xml/parser"
 import { parseRange } from "../cell-utils"
 import { parseUtcDefaultDateTime } from "../_date"
+import { odsSeparatorsToExcel } from "./formula-separators"
 import { MAX_COL_INDEX, MAX_REPEAT_COUNT, MAX_ROW_INDEX, MAX_TOTAL_CELLS } from "../limits"
 
 /**
@@ -477,7 +478,7 @@ function odsAddressToExcel(part: string): string | undefined {
 
 /**
  * Convert an ODS formula to Excel-style formula.
- * ODS: "of:=SUM([.A1:.A10])" → "SUM(A1:A10)"
+ * ODS: "of:=SUM([.A1:.A10];2)" → "SUM(A1:A10,2)"
  */
 function odsFormulaToExcel(formula: string): string {
   // Strip "of:=" or "oooc:=" prefix
@@ -485,6 +486,9 @@ function odsFormulaToExcel(formula: string): string {
   if (f.startsWith("of:=")) f = f.slice(4)
   else if (f.startsWith("oooc:=")) f = f.slice(6)
   else if (f.startsWith("=")) f = f.slice(1)
+
+  // Before the references, while their brackets still mark them as such.
+  f = odsSeparatorsToExcel(f)
 
   // Convert [.A1:.B2] → A1:B2, [.A1] → A1, and the cross-sheet forms
   // LibreOffice writes — [$Sheet2.A1] / [Sheet2.A1] → Sheet2!A1,

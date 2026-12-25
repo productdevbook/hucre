@@ -25,6 +25,7 @@ import {
   xmlEscape as escapeXmlText,
 } from "../xml/writer"
 import { replaceA1Ranges, toRanges } from "../cell-utils"
+import { excelSeparatorsToOds } from "./formula-separators"
 import { splitInlineCellsInSheets, toCellValues } from "../_inline-cells"
 
 const encoder = /* @__PURE__ */ new TextEncoder()
@@ -901,7 +902,8 @@ function odsSheetLocator(sheet: string | undefined): string {
 
 /**
  * Convert an Excel-style formula to ODS formula syntax.
- * ODS formulas use `of:=` prefix and `[.A1]` cell references.
+ * ODS formulas use `of:=` prefix, `[.A1]` cell references and `;` between
+ * arguments.
  */
 export function excelFormulaToOds(formula: string): string {
   // Convert cell references like A1, $A$1, A1:B2 to ODS [.A1] notation,
@@ -912,7 +914,8 @@ export function excelFormulaToOds(formula: string): string {
   // The whole reference must be bracketed, sheet included — `Sheet2.[.A1]`
   // parses as nothing at all and LibreOffice refuses to evaluate the
   // formula. See #405.
-  const converted = replaceA1Ranges(formula, ({ sheet1, ref1, sheet2, ref2 }) => {
+  const separated = excelSeparatorsToOds(formula)
+  const converted = replaceA1Ranges(separated, ({ sheet1, ref1, sheet2, ref2 }) => {
     const start = `${odsSheetLocator(sheet1)}.${ref1}`
     // The second half of a range normally omits the sheet — it defaults to
     // the first half's — and only a 3-D range spells one out.
