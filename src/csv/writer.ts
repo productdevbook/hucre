@@ -207,7 +207,10 @@ function quoteField(value: string, opts: NormalizedWriteOptions): string {
     // The reader only skips *unquoted* leading comment chars, so quoting
     // is a complete fix — and it is applied wherever the value sits, since
     // a caller may reorder or concatenate what we hand back.
-    (opts.comment !== undefined && value.startsWith(opts.comment))
+    (opts.comment !== undefined && value.startsWith(opts.comment)) ||
+    // parseCsv strips a leading U+FEFF as a byte-order mark (skipBom), so
+    // an unquoted first cell that starts with one would lose it.
+    value.startsWith("\uFEFF")
 
   if (!needsQuoting) {
     return value
