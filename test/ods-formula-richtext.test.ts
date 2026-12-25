@@ -152,7 +152,7 @@ describe("ODS #405 — reading the cross-sheet forms LibreOffice writes", () => 
   })
 
   it("leaves a bracketed token inside a string literal alone", async () => {
-    expect(await readFormula('of:=IF([.A1]="[$Sheet2.A1]";1;2)')).toBe('IF(A1="[$Sheet2.A1]";1;2)')
+    expect(await readFormula('of:=IF([.A1]="[$Sheet2.A1]";1;2)')).toBe('IF(A1="[$Sheet2.A1]",1,2)')
   })
 
   it("round-trips a cross-sheet formula through write → read", async () => {
@@ -163,6 +163,46 @@ describe("ODS #405 — reading the cross-sheet forms LibreOffice writes", () => 
     ]
     const wb = await readOds(await writeOds({ sheets }))
     expect(wb.sheets[0]!.cells!.get("0,0")!.formula).toBe("Sheet2!A1+1")
+  })
+})
+
+// ── Argument, array and union separators ────────────────────────────
+//
+// The ODS column is what LibreOffice 26.8 writes for the Excel column when
+// it converts an .xlsx holding it, not what hucre happens to emit.
+
+describe("ODS formula separators", () => {
+  const PAIRS: Array<[what: string, excel: string, ods: string]> = [
+    ["arguments", "IF(A1>1,2,3)", "IF([.A1]>1;2;3)"],
+    ["nested calls", "ROUND(SUM(A1,A2)/3,2)", "ROUND(SUM([.A1];[.A2])/3;2)"],
+    ["an omitted argument", "IF(A1>1,,3)", "IF([.A1]>1;;3)"],
+    ["arguments after a grouping", "MAX((A1+A2)*2,A3)", "MAX(([.A1]+[.A2])*2;[.A3])"],
+    ["an array's columns and rows", "SUM({1,2;3,4})", "SUM({1;2|3;4})"],
+    ["an array among arguments", "INDEX({1,2;3,4},2,1)", "INDEX({1;2|3;4};2;1)"],
+    ["a reference union", "SUM((A1,A3),A5)", "SUM(([.A1]~[.A3]);[.A5])"],
+    ["text", 'CONCATENATE("a,b;c",A1)', 'CONCATENATE("a,b;c";[.A1])'],
+    ["a sheet name", "SUM('a,b'!A1,'it''s;'!A2)", "SUM([$'a,b'.A1];[$'it''s;'.A2])"],
+  ]
+
+  it.each(PAIRS)("writes %s the OpenFormula way", async (_what, excel, ods) => {
+    expect((await writeFormulaCell(excel))["table:formula"]).toBe(`of:=${ods}`)
+  })
+
+  it.each(PAIRS)("reads %s back the Excel way", async (_what, excel, ods) => {
+    expect(await readFormula(`of:=${ods}`)).toBe(excel)
+  })
+
+  it("leaves the inside of a structured reference alone", async () => {
+    const attrs = await writeFormulaCell("SUM(Sales[[#All],[Net, total]],1)")
+    expect(attrs["table:formula"]).toBe("of:=SUM(Sales[[#All],[Net, total]];1)")
+  })
+
+  it("reads the Excel spelling hucre used to write unchanged", async () => {
+    expect(await readFormula("of:=SUM({1,2;3,4},[.A1])")).toBe("SUM({1,2;3,4},A1)")
+  })
+
+  it("keeps a union that is not parenthesised, rather than splitting the argument", async () => {
+    expect(await readFormula("of:=RANK(1;[.A1]~[.A3])")).toBe("RANK(1,A1~A3)")
   })
 })
 
