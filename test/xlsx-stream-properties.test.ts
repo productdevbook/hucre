@@ -97,6 +97,7 @@ describe.each(writers)("$name document properties", ({ write }) => {
 
     expect(new ZipReader(bytes).entries()).not.toContain("docProps/custom.xml")
     expect(await part(bytes, "[Content_Types].xml")).not.toContain("custom.xml")
+    expect(await part(bytes, "_rels/.rels")).not.toContain("custom.xml")
     expect((await readXlsx(bytes)).properties?.creator).toBe("Jane")
   })
 
