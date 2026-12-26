@@ -455,6 +455,11 @@ export interface ConditionalRule {
      * `"FF638EC6"`.
      */
     color: string
+    /**
+     * `false` draws a solid bar, Excel's "Solid Fill". Left out or `true`,
+     * the bar fades to white, and a `true` reads back as left out.
+     */
+    gradient?: boolean
   }
   /** Icon set configuration */
   iconSet?: {

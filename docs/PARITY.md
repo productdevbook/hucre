@@ -718,7 +718,7 @@ column and applies to cells typed there later. Fixed in #616.
 
 ### Losses inside fields that otherwise round-trip
 
-Three cases where a field is carried but a particular _value_ is not.
+Cases where a field is carried but a particular _value_ is not.
 
 **An indexed colour outside the palette keeps its index and no RGB.**
 A colour may name a palette index rather than an RGB. hucre resolves those
@@ -780,6 +780,13 @@ because local midnight is 21:00 the previous day in UTC. hucre reads UTC
 components everywhere, which is what keeps the readers, the writers and
 `formatValue` consistent; it does not infer a calendar day from a
 timezone. Use `Date.UTC(...)` when you mean a day.
+
+**A data bar carries its fill and nothing else from the 2010 extension.**
+`dataBar.gradient: false` is written as an `<x14:dataBar>` and read back
+from one. The other attributes of that element are not modelled: minimum
+and maximum length, border, negative bar colours, axis and direction. A
+solid bar is always written with lengths 0 and 100, and an extension that
+only sets the others is dropped on rewrite. See #696.
 
 **Built-in number formats come back under their id only through
 `saveXlsx`.** A cell styled with a built-in id reads back with the id's
