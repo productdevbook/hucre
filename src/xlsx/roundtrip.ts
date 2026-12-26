@@ -321,6 +321,8 @@ export async function saveXlsx(
     name: sheet.name,
     columns: sheet.columns,
     columnRanges: sheet.columnRanges,
+    // Preserve the height of rows without an explicit row definition.
+    defaultRowHeight: sheet.defaultRowHeight,
     defaultColWidth: sheet.defaultColWidth,
     rows: sheet.rows,
     cells: cellsWithRowEdits(sheet),

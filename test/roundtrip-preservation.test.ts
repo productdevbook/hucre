@@ -3,6 +3,7 @@ import { writeXlsx } from "../src/xlsx/writer"
 import { readXlsx } from "../src/xlsx/reader"
 import { openXlsx, saveXlsx } from "../src/xlsx/roundtrip"
 import { ZipReader } from "../src/zip/reader"
+import { ZipWriter } from "../src/zip/writer"
 import type { WriteSheet, WriteOptions } from "../src/_types"
 
 // ── Helpers ──────────────────────────────────────────────────────────
@@ -25,6 +26,57 @@ function sheetWith(extra: Partial<WriteSheet>): WriteSheet {
     ...extra,
   }
 }
+
+const sheetPath = "xl/worksheets/sheet1.xml"
+
+async function sheetXml(bytes: Uint8Array): Promise<string> {
+  return new TextDecoder().decode(await new ZipReader(bytes).extract(sheetPath))
+}
+
+describe("openXlsx → saveXlsx preserves sheet format defaults", () => {
+  it("keeps the default row height", async () => {
+    const { saved, workbook } = await cycle({ sheets: [sheetWith({ defaultRowHeight: 14 })] })
+
+    expect(workbook.sheets[0].defaultRowHeight).toBe(14)
+    expect(await sheetXml(saved)).toContain('defaultRowHeight="14"')
+  })
+
+  it("keeps the default row height without an input customHeight flag", async () => {
+    const original = await writeXlsx({ sheets: [sheetWith({})] })
+    const entries = await new ZipReader(original).extractAll()
+    const xml = new TextDecoder()
+      .decode(entries.get(sheetPath)!)
+      .replace(/<sheetFormatPr\b[^>]*\/>/, '<sheetFormatPr defaultRowHeight="14"/>')
+    entries.set(sheetPath, new TextEncoder().encode(xml))
+    const zip = new ZipWriter()
+    for (const [path, data] of entries) zip.add(path, data)
+
+    const opened = await openXlsx(await zip.build())
+    expect(opened.sheets[0].defaultRowHeight).toBe(14)
+
+    const saved = await saveXlsx(opened)
+    expect((await readXlsx(saved)).sheets[0].defaultRowHeight).toBe(14)
+    expect(await sheetXml(saved)).toContain('defaultRowHeight="14"')
+  })
+
+  it("keeps the default row height and column width together", async () => {
+    const { saved, workbook } = await cycle({
+      sheets: [sheetWith({ defaultRowHeight: 14, defaultColWidth: 18 })],
+    })
+
+    expect(workbook.sheets[0]).toMatchObject({ defaultRowHeight: 14, defaultColWidth: 18 })
+    const xml = await sheetXml(saved)
+    expect(xml).toContain('defaultRowHeight="14"')
+    expect(xml).toContain('defaultColWidth="18"')
+  })
+
+  it("emits the Excel default without exposing it as a custom row height", async () => {
+    const { saved, workbook } = await cycle({ sheets: [sheetWith({})] })
+
+    expect(workbook.sheets[0].defaultRowHeight).toBeUndefined()
+    expect(await sheetXml(saved)).toContain('defaultRowHeight="15"')
+  })
+})
 
 // ═══════════════════════════════════════════════════════════════════════
 // Regression guard for #359 — saveXlsx rebuilt each sheet from a
