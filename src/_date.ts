@@ -306,11 +306,28 @@ const DAY_ABBR = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
  * Handles: yyyy, yy, mmmm, mmm, mm, m, dddd, ddd, dd, d,
  *          hh, h, mm (minutes when after h), ss, s, AM/PM, 0 (fractional seconds)
  *
- * @param date - JavaScript Date (UTC components are used)
+ * @param input - JavaScript Date (UTC components are used)
  * @param format - Excel number format string
  * @returns Formatted date string
  */
-export function formatDate(date: Date, format: string, serial?: number): string {
+export function formatDate(input: Date, format: string, serial?: number): string {
+  // Tokenize the format string to correctly distinguish month vs minute "m"/"mm".
+  // We parse left to right, tracking whether the last date/time token was "h"/"hh".
+  const { tokens, literals } = tokenize(format)
+
+  // Excel rounds a time to the precision the format shows, whole seconds
+  // unless there is a fractional-seconds token: 59.6 seconds shows as
+  // "00:01:00" under "hh:mm:ss", and 23:59:59.6 rolls over to the next day.
+  // Truncating instead gave "23:59:59" for 0.99999999, and the elapsed
+  // totals below, floored separately, could disagree with the rounded clock
+  // ("[mm]:ss" of 59.99999996 seconds came out "00:00").
+  const fractionDigits = tokens.reduce(
+    (n, token, t) => (!literals.has(t) && /^\.0+$/.test(token) ? Math.max(n, token.length - 1) : n),
+    0,
+  )
+  const unit = 1000 / 10 ** Math.min(fractionDigits, 3)
+  const date = new Date(Math.round(input.getTime() / unit) * unit)
+
   const year = date.getUTCFullYear()
   const month = date.getUTCMonth() // 0-based
   const day = date.getUTCDate()
@@ -331,16 +348,14 @@ export function formatDate(date: Date, format: string, serial?: number): string 
     if (displayHours === 0) displayHours = 12
   }
 
-  // Tokenize the format string to correctly distinguish month vs minute "m"/"mm".
-  // We parse left to right, tracking whether the last date/time token was "h"/"hh".
-  const { tokens, literals } = tokenize(format)
-
   // Elapsed-time totals (can exceed the usual ranges). Only meaningful when a
   // serial value is provided. Negative serials clamp to 0 for elapsed display.
+  // They are rounded the same way as the clock fields.
   const totalSerial = serial !== undefined && serial > 0 ? serial : 0
-  const totalHours = Math.floor(totalSerial * 24)
-  const totalMinutes = Math.floor(totalSerial * 24 * 60)
-  const totalSeconds = Math.floor(totalSerial * 24 * 60 * 60)
+  const totalMs = Math.round((totalSerial * 86_400_000) / unit) * unit
+  const totalHours = Math.floor(totalMs / 3_600_000)
+  const totalMinutes = Math.floor(totalMs / 60_000)
+  const totalSeconds = Math.floor(totalMs / 1_000)
 
   // Determine, for each "m"/"mm" token, whether it should render minutes.
   // Excel: "m" is minutes when adjacent to an h/hh token (before, ignoring

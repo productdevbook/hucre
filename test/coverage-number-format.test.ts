@@ -745,7 +745,8 @@ describe("formatDate — tokens", () => {
   it("renders fractional seconds at the requested precision", () => {
     expect(formatDate(MOMENT, "yyyy-mm-dd hh:mm:ss.000")).toBe("2021-03-05 14:07:09.250")
     expect(formatDate(MOMENT, "h:mm:ss.00")).toBe("14:07:09.25")
-    expect(formatDate(MOMENT, "mm:ss.0")).toBe("07:09.2")
+    // 9.25 seconds rounds half up to 9.3 at one decimal
+    expect(formatDate(MOMENT, "mm:ss.0")).toBe("07:09.3")
   })
 
   // A "." that is not followed by a zero is an ordinary separator — this
@@ -756,7 +757,8 @@ describe("formatDate — tokens", () => {
   })
 
   it("switches to a 12-hour clock when AM/PM is present", () => {
-    expect(formatDate(MOMENT, "h:mm:ss.0 AM/PM")).toBe("2:07:09.2 PM")
+    // 9.25 seconds rounds to 9.3 at one decimal, as Excel shows it
+    expect(formatDate(MOMENT, "h:mm:ss.0 AM/PM")).toBe("2:07:09.3 PM")
     expect(formatDate(MOMENT, "h:mm A/P")).toBe("2:07 P")
   })
 
