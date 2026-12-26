@@ -112,7 +112,8 @@ export function writeCustomProperties(props?: WorkbookProperties): string | null
     if (typeof value === "string") {
       vtElement = xmlElement("vt:lpwstr", undefined, xmlEscape(value))
     } else if (typeof value === "number") {
-      if (Number.isInteger(value)) {
+      // vt:i4 is a signed 32-bit integer; a larger one is only valid as vt:r8.
+      if (value === (value | 0)) {
         vtElement = xmlElement("vt:i4", undefined, String(value))
       } else {
         vtElement = xmlElement("vt:r8", undefined, String(value))

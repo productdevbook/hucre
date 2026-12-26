@@ -290,15 +290,21 @@ const CHUNK_THRESHOLD = 64 * 1024
 
 // ── Row Serialization Core ──────────────────────────────────────────
 
-/**
- * The `docProps` parts for `properties`, and the flags that declare them in
- * `[Content_Types].xml` and `_rels/.rels`. The streaming writers took no
- * properties, so a streamed workbook could not name its author.
- */
-function buildDocProps(properties: WorkbookProperties | undefined): {
+interface DocProps {
   parts: Array<{ path: string; xml: string }>
   declared: { hasCoreProps?: boolean; hasAppProps?: boolean; hasCustomProps?: boolean }
-} {
+}
+
+/**
+ * The `docProps` parts for `properties`, and the flags that declare them in
+ * `[Content_Types].xml` and `_rels/.rels`.
+ *
+ * Called once, before any row is read. An invalid date then throws at the
+ * call instead of breaking a stream whose first bytes are already out, and
+ * the `modified` time that defaults to now is the same however often
+ * `finish()` runs.
+ */
+function buildDocProps(properties: WorkbookProperties | undefined): DocProps {
   if (!properties) return { parts: [], declared: {} }
   const parts = [
     { path: "docProps/core.xml", xml: writeCoreProperties(properties) },
@@ -625,7 +631,7 @@ export class XlsxStreamWriter implements SpreadsheetStreamWriter {
   private freezePane: FreezePane | undefined
   private outlineProperties: OutlineProperties | undefined
   private dateSystem: "1900" | "1904"
-  private properties: WorkbookProperties | undefined
+  private docProps: DocProps
   private rowDefs: Map<number, RowDef> | undefined
   private merges: Array<MergeRange | string> | undefined
   private maxRowsPerSheet: number
@@ -651,7 +657,7 @@ export class XlsxStreamWriter implements SpreadsheetStreamWriter {
     this.freezePane = options.freezePane
     this.outlineProperties = options.outlineProperties
     this.dateSystem = options.dateSystem ?? "1900"
-    this.properties = options.properties
+    this.docProps = buildDocProps(options.properties)
     this.maxRowsPerSheet = options.maxRowsPerSheet ?? XLSX_MAX_ROWS_PER_SHEET
     this.repeatHeaders = options.repeatHeaders ?? true
     this.rowDefs = options.rowDefs
@@ -746,7 +752,7 @@ export class XlsxStreamWriter implements SpreadsheetStreamWriter {
   async finish(): Promise<Uint8Array> {
     const hasSharedStrings = this.serializer.sharedStrings.count() > 0
     const sheetCount = this.sheetFragments.length
-    const docProps = buildDocProps(this.properties)
+    const { docProps } = this
 
     // Build the same view/columns prelude for every emitted sheet.
     const sheetPrelude = buildSheetPrelude(
@@ -977,13 +983,16 @@ export function writeXlsxStreamSheets(
     }
   }
 
-  return zipStream(xlsxStreamEntries(sheets, options), { zip64: options.zip64 })
+  return zipStream(xlsxStreamEntries(sheets, options, buildDocProps(options.properties)), {
+    zip64: options.zip64,
+  })
 }
 
 /** Lazily produce the ZIP entries for a streamed workbook. */
 async function* xlsxStreamEntries(
   sheets: readonly XlsxStreamSheet[] | AsyncIterable<XlsxStreamSheet> | Iterable<XlsxStreamSheet>,
   options: XlsxWriteStreamWorkbookOptions,
+  docProps: DocProps,
 ): AsyncGenerator<ZipStreamEntry> {
   const dateSystem = options.dateSystem ?? "1900"
   const inlineStrings = options.inlineStrings ?? true
@@ -1168,7 +1177,6 @@ async function* xlsxStreamEntries(
     compress,
   }
 
-  const docProps = buildDocProps(options.properties)
   for (const part of docProps.parts) {
     yield { path: part.path, data: encoder.encode(part.xml), compress }
   }

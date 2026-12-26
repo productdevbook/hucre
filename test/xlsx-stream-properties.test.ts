@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import type { WorkbookProperties } from "../src/_types"
 import {
   XlsxStreamWriter,
@@ -54,6 +54,23 @@ const DOC_PROPS = ["docProps/core.xml", "docProps/app.xml", "docProps/custom.xml
 // writeXlsx took properties and the streaming writers did not, so moving an
 // export to a stream lost its author.
 describe.each(writers)("$name document properties", ({ write }) => {
+  it("writes an integer past 32 bits as a double, as writeXlsx does", async () => {
+    // vt:i4 is a signed 32-bit integer, so a larger one there is invalid XML.
+    const large = { custom: { Max: 2147483647, Over: 2147483648, Under: -2147483649 } }
+    const streamed = await write([["a"]], { name: "S", properties: large })
+    const buffered = await writeXlsx({
+      sheets: [{ name: "S", rows: [["a"]] }],
+      properties: large,
+    })
+
+    const custom = await part(streamed, "docProps/custom.xml")
+    expect(custom).toContain("<vt:i4>2147483647</vt:i4>")
+    expect(custom).toContain("<vt:r8>2147483648</vt:r8>")
+    expect(custom).toContain("<vt:r8>-2147483649</vt:r8>")
+    expect(custom).toBe(await part(buffered, "docProps/custom.xml"))
+    expect((await readXlsx(streamed)).properties?.custom).toEqual(large.custom)
+  })
+
   it("writes the same parts as writeXlsx", async () => {
     const streamed = await write([["a"]], { name: "S", properties })
     const buffered = await writeXlsx({ sheets: [{ name: "S", rows: [["a"]] }], properties })
@@ -90,5 +107,45 @@ describe.each(writers)("$name document properties", ({ write }) => {
       [],
     )
     expect(await part(bytes, "_rels/.rels")).not.toContain("docProps")
+  })
+})
+
+describe("when document properties are built", () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("keeps the default modified time when finish() runs again", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-01-01T00:00:00Z") })
+    const writer = new XlsxStreamWriter({ name: "S", properties: { creator: "Jane" } })
+    writer.addRow(["a"])
+    const first = await writer.finish()
+    vi.setSystemTime(new Date("2026-01-01T01:00:00Z"))
+
+    expect(await part(await writer.finish(), "docProps/core.xml")).toBe(
+      await part(first, "docProps/core.xml"),
+    )
+    expect(await part(await drain(writer.toStream()), "docProps/core.xml")).toBe(
+      await part(first, "docProps/core.xml"),
+    )
+  })
+
+  it.each<[string, WorkbookProperties]>([
+    ["created", { created: new Date("nope") }],
+    ["modified", { modified: new Date("nope") }],
+    ["custom", { custom: { Signed: new Date("nope") } }],
+  ])("throws on an invalid %s date before reading a row", (_name, invalid) => {
+    let pulled = 0
+    function* rows(): Generator<string[]> {
+      pulled++
+      yield ["a"]
+    }
+
+    expect(() => writeXlsxStream(rows(), { name: "S", properties: invalid })).toThrow(RangeError)
+    expect(() =>
+      writeXlsxStreamSheets([{ name: "S", rows: rows() }], { properties: invalid }),
+    ).toThrow(RangeError)
+    expect(() => new XlsxStreamWriter({ name: "S", properties: invalid })).toThrow(RangeError)
+    expect(pulled).toBe(0)
   })
 })
