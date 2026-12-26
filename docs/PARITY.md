@@ -802,6 +802,12 @@ custom everywhere, even for the cells that used the built-in id: the
 save cannot tell which of the two each cell meant, so a file holding id 14
 and a custom `m/d/yyyy` loses the locale behaviour on those id-14 cells.
 
+**A row height with `customHeight` omitted or false comes back marked as
+manually set.** When a non-default `<row ht>` has `customHeight` omitted or
+false, hucre reads it into `RowDef.height`. Saving emits `customHeight="1"`,
+marking the height as manually set in the output. `RowDef` has no field for
+the difference.
+
 ## ODS
 
 ODS reads and writes the same narrow model, so **ODS → ODS is lossless**.
