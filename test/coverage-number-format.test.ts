@@ -689,6 +689,15 @@ describe("formatValue — Excel parity", () => {
     expect(formatValue(1234, "?,##0")).toBe("1,234")
   })
 
+  it("never puts padding or a separator inside the number", () => {
+    // "0,5" would read as a decimal in half of Europe.
+    expect(formatValue(5, "0,##?")).toBe("5")
+    expect(formatValue(5, "0,##?", { locale: "de-DE" })).toBe("5")
+    expect(formatValue(5, "0,???")).toBe("  5")
+    expect(formatValue(5, "0,000?")).toBe("0,005")
+    expect(formatValue(1234, "0,##?")).toBe("1,234")
+  })
+
   it("groups by the locale when ? pads the digits before it", () => {
     const wide = "???,???,??0"
     expect(formatValue(1234567, wide, { locale: "de-DE" })).toBe("  1.234.567")

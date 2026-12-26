@@ -786,7 +786,8 @@ function formatNumber(value: number, fmt: string, locale?: LocaleFormat): string
 
   // Format integer part
   const intFmt = dotIndex >= 0 ? core.slice(0, dotIndex) : core
-  const formattedInt = formatIntegerPart(intStr, intFmt.replace(/,/g, ""), useThousandSep, locale)
+  const intRun = intFmt.replace(/,/g, "")
+  const formattedInt = formatIntegerPart(intStr, intRun, useThousandSep)
 
   // Format decimal part
   let formattedDec = ""
@@ -811,12 +812,18 @@ function formatNumber(value: number, fmt: string, locale?: LocaleFormat): string
     }
   }
 
+  const padding = integerPadding(
+    intRun,
+    formattedInt.replace(/,/g, "").length,
+    useThousandSep ? (locale?.groupSizes ?? [3]) : null,
+  )
+
   // Combine
   // With a single section the minus sign leads everything, literal text
   // included: "$#,##0.00" shows -1234.5 as "-$1,234.50" (as numfmt and SSF
   // do). A format that writes its own "-" is left to it.
   const sign = isNegative && !prefix.includes("-") ? "-" : ""
-  const result = sign + prefix + localizedInt + localizedDec + suffix
+  const result = sign + prefix + padding + localizedInt + localizedDec + suffix
 
   return result
 }
@@ -935,12 +942,7 @@ function splitNumber(value: number, decimalPlaces: number): [string, string] {
   return [fixed.slice(0, dotIdx), fixed.slice(dotIdx + 1)]
 }
 
-function formatIntegerPart(
-  intStr: string,
-  fmt: string,
-  useThousandSep: boolean,
-  locale?: LocaleFormat,
-): string {
+function formatIntegerPart(intStr: string, fmt: string, useThousandSep: boolean): string {
   // Count minimum digits from format (0s require digits, # are optional)
   const minDigits = (fmt.match(/0/g) || []).length
 
@@ -954,9 +956,6 @@ function formatIntegerPart(
 
   // Plain run of digit placeholders — pad and group as a single block.
   if (!/[^0#?]/.test(fmt)) {
-    if (fmt.includes("?")) {
-      return fillPaddedRun(digits, fmt, useThousandSep, locale)
-    }
     let padded = digits
     if (padded.length < minDigits) {
       padded = padded.padStart(minDigits, "0")
@@ -1000,40 +999,27 @@ function formatIntegerPart(
 }
 
 /**
- * Fill a run of placeholders that holds a "?".
+ * The blank space in front of a number whose format has a "?" it does not
+ * reach.
  *
- * Each "?" the number does not reach is a space, so digits line up down a
- * column — the same as after the decimal point, and between the literals of
- * an interleaved format. A group separator that follows such a space is a
- * space too, or "?,???" would leave 5 one column short of 1,234.
+ * Each of those "?" is a space, so digits line up down a column — the same
+ * as after the decimal point, and between the literals of an interleaved
+ * format. A group separator to the right of one is a space too, or "?,???"
+ * would leave 5 one column short of 1,234.
  *
- * Groups by the locale here rather than after: once the padding is in, the
- * positions of the separators depend on the group sizes.
+ * Kept apart from the digits: the number is written as it is without the
+ * "?", and the padding only ever goes in front of it.
  */
-function fillPaddedRun(
-  digits: string,
-  fmt: string,
-  useThousandSep: boolean,
-  locale?: LocaleFormat,
-): string {
-  const length = Math.max(fmt.length, digits.length)
-  const unused = length - digits.length
-  const separator = locale?.thousands ?? ","
-  const separatorsAt = useThousandSep ? groupEdges(length, locale?.groupSizes ?? [3]) : null
-  let out = ""
+function integerPadding(run: string, digitCount: number, groupSizes: number[] | null): string {
+  if (!/^[0#?]+$/.test(run)) return "" // interleaved with literals, which pads itself
 
-  for (let i = 0; i < length; i++) {
-    if (i >= unused) {
-      out += digits[i - unused]
-    } else if (fmt[i] !== "#") {
-      out += fmt[i] === "?" ? " " : "0"
-    }
-    if (out && separatorsAt?.has(length - i - 1)) {
-      out += out.endsWith(" ") ? " " : separator
-    }
+  const edges = groupSizes ? groupEdges(run.length, groupSizes) : null
+  let padding = ""
+  for (let i = 0; i < run.length - digitCount; i++) {
+    if (run[i] === "?") padding += " "
+    if (padding && edges?.has(run.length - i - 1)) padding += " "
   }
-
-  return out
+  return padding
 }
 
 /** How many digits stand to the right of each group separator in a run of `length` digits. */
