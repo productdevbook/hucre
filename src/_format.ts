@@ -938,16 +938,20 @@ function splitNumber(value: number, decimalPlaces: number): [string, string] {
 function formatIntegerPart(intStr: string, fmt: string, useThousandSep: boolean): string {
   // Count minimum digits from format (0s require digits, # are optional)
   const minDigits = (fmt.match(/0/g) || []).length
-  const hasHash = fmt.includes("#")
 
-  // If all # and value is 0, show nothing (e.g. "#.00" renders 0.5 as ".50")
+  // A zero nothing but "#" and "?" asks for is not shown: "#.00" renders 0.5
+  // as ".50", and the "??" of an accounting format's zero section holds two
+  // spaces after its dash rather than a "0".
   let digits = intStr
-  if (digits === "0" && minDigits === 0 && hasHash) {
+  if (digits === "0" && minDigits === 0 && /[#?]/.test(fmt)) {
     digits = ""
   }
 
   // Plain run of digit placeholders — pad and group as a single block.
   if (!/[^0#?]/.test(fmt)) {
+    if (fmt.includes("?")) {
+      return padUnusedPlaceholders(digits, fmt, useThousandSep)
+    }
     let padded = digits
     if (padded.length < minDigits) {
       padded = padded.padStart(minDigits, "0")
@@ -988,6 +992,20 @@ function formatIntegerPart(intStr: string, fmt: string, useThousandSep: boolean)
   }
 
   return out.reverse().join("")
+}
+
+/**
+ * Fill the placeholders to the left of `digits` in a run that holds a "?".
+ *
+ * Each "?" the number does not reach is a space, so digits line up down a
+ * column — the same as after the decimal point, and between the literals of
+ * an interleaved format. A group separator with no digit to its left is a
+ * space too, or "?,???" would leave 5 one column short of 1,234.
+ */
+function padUnusedPlaceholders(digits: string, fmt: string, useThousandSep: boolean): string {
+  const unused = fmt.slice(0, Math.max(0, fmt.length - digits.length))
+  const padded = unused.replace(/#/g, "").replace(/\?/g, " ") + digits
+  return useThousandSep ? addThousandSeparators(padded).replace(/ ,/g, "  ") : padded
 }
 
 function formatDecimalPart(decStr: string, fmt: string): string {
