@@ -24,6 +24,7 @@ import type {
   RichTextRun,
   RowDef,
   SpreadsheetStreamWriter,
+  WorkbookProperties,
 } from "../_types"
 import { toRanges } from "../cell-utils"
 import { ZipWriter } from "../zip/writer"
@@ -51,6 +52,7 @@ import {
 } from "./worksheet-writer"
 import type { SharedStringsCollector } from "./worksheet-writer"
 import { writeThemeXml } from "./theme-writer"
+import { writeAppProperties, writeCoreProperties, writeCustomProperties } from "./doc-props-writer"
 import { MAX_SHEET_NAME_LENGTH, validateSheetName, validateSheetNames } from "../_validate"
 import { InvalidArgumentError } from "../errors"
 import { xmlDocument, xmlDeclaration, xmlElement, xmlSelfClose } from "../xml/writer"
@@ -75,6 +77,12 @@ export interface StreamWriterOptions {
   outlineProperties?: OutlineProperties
   /** Date system. Default: "1900" */
   dateSystem?: "1900" | "1904"
+  /**
+   * Document properties — author, title, dates and custom entries — written
+   * as `writeXlsx` writes them. Without them the workbook has no `docProps`
+   * parts at all.
+   */
+  properties?: WorkbookProperties
   /**
    * When set, rows past this count are written into a new sheet named
    * `{name}_2`, `{name}_3`, ... (truncated to fit Excel's 31-char limit).
@@ -253,13 +261,15 @@ export interface XlsxStreamSheet {
  * `conditionalRules` — moves to
  * {@link XlsxStreamSheet}, since a multi-sheet workbook has one of each
  * *per sheet*. What is left is what
- * a workbook has exactly one of: the date system, the string strategy,
- * and the ZIP settings. `maxRowsPerSheet` and `repeatHeaders` stay here
+ * a workbook has exactly one of: the date system, the document
+ * properties, the string strategy, and the ZIP settings. `maxRowsPerSheet` and `repeatHeaders` stay here
  * as defaults every sheet inherits unless it sets its own.
  */
 export interface XlsxWriteStreamWorkbookOptions {
   /** Date system. Default: "1900" */
   dateSystem?: "1900" | "1904"
+  /** Document properties; see {@link StreamWriterOptions.properties}. */
+  properties?: WorkbookProperties
   /** Default rollover cap; see {@link XlsxWriteStreamOptions.maxRowsPerSheet}. */
   maxRowsPerSheet?: number
   /** Default header repetition; see {@link XlsxWriteStreamOptions.repeatHeaders}. */
@@ -279,6 +289,34 @@ export const XLSX_MAX_ROWS_PER_SHEET = 1_048_576
 const CHUNK_THRESHOLD = 64 * 1024
 
 // ── Row Serialization Core ──────────────────────────────────────────
+
+interface DocProps {
+  parts: Array<{ path: string; xml: string }>
+  declared: { hasCoreProps?: boolean; hasAppProps?: boolean; hasCustomProps?: boolean }
+}
+
+/**
+ * The `docProps` parts for `properties`, and the flags that declare them in
+ * `[Content_Types].xml` and `_rels/.rels`.
+ *
+ * Called once, before any row is read. An invalid date then throws at the
+ * call instead of breaking a stream whose first bytes are already out, and
+ * the `modified` time that defaults to now is the same however often
+ * `finish()` runs.
+ */
+function buildDocProps(properties: WorkbookProperties | undefined): DocProps {
+  if (!properties) return { parts: [], declared: {} }
+  const parts = [
+    { path: "docProps/core.xml", xml: writeCoreProperties(properties) },
+    { path: "docProps/app.xml", xml: writeAppProperties(properties) },
+  ]
+  const customXml = writeCustomProperties(properties)
+  if (customXml !== null) parts.push({ path: "docProps/custom.xml", xml: customXml })
+  return {
+    parts,
+    declared: { hasCoreProps: true, hasAppProps: true, hasCustomProps: customXml !== null },
+  }
+}
 
 interface RowSerializerOptions {
   columns?: ColumnDef[]
@@ -593,6 +631,7 @@ export class XlsxStreamWriter implements SpreadsheetStreamWriter {
   private freezePane: FreezePane | undefined
   private outlineProperties: OutlineProperties | undefined
   private dateSystem: "1900" | "1904"
+  private docProps: DocProps
   private rowDefs: Map<number, RowDef> | undefined
   private merges: Array<MergeRange | string> | undefined
   private maxRowsPerSheet: number
@@ -618,6 +657,7 @@ export class XlsxStreamWriter implements SpreadsheetStreamWriter {
     this.freezePane = options.freezePane
     this.outlineProperties = options.outlineProperties
     this.dateSystem = options.dateSystem ?? "1900"
+    this.docProps = buildDocProps(options.properties)
     this.maxRowsPerSheet = options.maxRowsPerSheet ?? XLSX_MAX_ROWS_PER_SHEET
     this.repeatHeaders = options.repeatHeaders ?? true
     this.rowDefs = options.rowDefs
@@ -712,6 +752,7 @@ export class XlsxStreamWriter implements SpreadsheetStreamWriter {
   async finish(): Promise<Uint8Array> {
     const hasSharedStrings = this.serializer.sharedStrings.count() > 0
     const sheetCount = this.sheetFragments.length
+    const { docProps } = this
 
     // Build the same view/columns prelude for every emitted sheet.
     const sheetPrelude = buildSheetPrelude(
@@ -728,11 +769,14 @@ export class XlsxStreamWriter implements SpreadsheetStreamWriter {
     // [Content_Types].xml
     zip.add(
       "[Content_Types].xml",
-      encoder.encode(writeContentTypes({ sheetCount, hasSharedStrings })),
+      encoder.encode(writeContentTypes({ sheetCount, hasSharedStrings, ...docProps.declared })),
     )
 
     // _rels/.rels
-    zip.add("_rels/.rels", encoder.encode(writeRootRels()))
+    zip.add("_rels/.rels", encoder.encode(writeRootRels(docProps.declared)))
+
+    // docProps/*.xml (if the workbook was given properties)
+    for (const part of docProps.parts) zip.add(part.path, encoder.encode(part.xml))
 
     // xl/_rels/workbook.xml.rels
     zip.add(
@@ -939,13 +983,16 @@ export function writeXlsxStreamSheets(
     }
   }
 
-  return zipStream(xlsxStreamEntries(sheets, options), { zip64: options.zip64 })
+  return zipStream(xlsxStreamEntries(sheets, options, buildDocProps(options.properties)), {
+    zip64: options.zip64,
+  })
 }
 
 /** Lazily produce the ZIP entries for a streamed workbook. */
 async function* xlsxStreamEntries(
   sheets: readonly XlsxStreamSheet[] | AsyncIterable<XlsxStreamSheet> | Iterable<XlsxStreamSheet>,
   options: XlsxWriteStreamWorkbookOptions,
+  docProps: DocProps,
 ): AsyncGenerator<ZipStreamEntry> {
   const dateSystem = options.dateSystem ?? "1900"
   const inlineStrings = options.inlineStrings ?? true
@@ -1130,14 +1177,18 @@ async function* xlsxStreamEntries(
     compress,
   }
 
-  yield { path: "_rels/.rels", data: encoder.encode(writeRootRels()), compress }
+  for (const part of docProps.parts) {
+    yield { path: part.path, data: encoder.encode(part.xml), compress }
+  }
+
+  yield { path: "_rels/.rels", data: encoder.encode(writeRootRels(docProps.declared)), compress }
 
   // [Content_Types].xml lands last: the sheet count isn't known until the
   // rows run out. ZIP consumers resolve parts through the central
   // directory, so package order doesn't matter.
   yield {
     path: "[Content_Types].xml",
-    data: encoder.encode(writeContentTypes({ sheetCount, hasSharedStrings })),
+    data: encoder.encode(writeContentTypes({ sheetCount, hasSharedStrings, ...docProps.declared })),
     compress,
   }
 }
