@@ -1539,12 +1539,17 @@ up to `Number.MAX_SAFE_INTEGER`, while retaining the format's padding width.
 ### Cell Utilities
 
 ```ts
-import { parseCellRef, cellRef, colToLetter, rangeRef } from "hucre"
+import { parseCellRef, cellRef, colToLetter, rangeRef, resolveSharedFormula } from "hucre"
 
 parseCellRef("AA15") // { row: 14, col: 26 }
 cellRef(14, 26) // "AA15"
 colToLetter(26) // "AA"
 rangeRef(0, 0, 9, 3) // "A1:D10"
+
+// A shared-formula follower's formula text, translated from its group's
+// master — readXlsx keeps followers as formula: "" because that is what
+// the file stores. undefined means the pairing cannot be established.
+resolveSharedFormula(sheet, 36, 4) // "C37/($C$21+($C$33*2))"
 ```
 
 ### Builder API
@@ -2071,6 +2076,7 @@ hucre (~114 KB gzipped for the whole barrel; 2–64 KB for the common
 │   ├── reader      Shared strings, styles, worksheets, relationships
 │   ├── writer      Styles, shared strings, drawing, tables, comments
 │   ├── roundtrip   Open → modify → save with preservation
+│   ├── shared-formula  A shared-formula follower's text, translated from its master
 │   ├── stream-*    Streaming reader (AsyncGenerator) + incremental/streaming writers
 │   └── auto-width  Font-aware column width calculation
 ├── ods/            OpenDocument Spreadsheet read/write
@@ -2219,18 +2225,19 @@ Zero dependencies. Pure TypeScript. The ZIP engine uses `CompressionStream`/`Dec
 
 ### Formatting & Utilities
 
-| Function                                     | Description                              |
-| -------------------------------------------- | ---------------------------------------- |
-| `formatValue(value, numFmt, options?)`       | Apply Excel number format (locale-aware) |
-| `validateWithSchema(rows, schema, options?)` | Validate & coerce data with schema       |
-| `serialToDate(serial, is1904?)`              | Excel serial → Date (UTC)                |
-| `dateToSerial(date, is1904?)`                | Date → Excel serial                      |
-| `isDateFormat(numFmt)`                       | Check if format string is date           |
-| `formatDate(date, format)`                   | Format Date with Excel format string     |
-| `parseCellRef(ref)`                          | "AA15" → `{ row: 14, col: 26 }`          |
-| `cellRef(row, col)`                          | `(14, 26)` → "AA15"                      |
-| `colToLetter(col)`                           | `26` → "AA"                              |
-| `rangeRef(r1, c1, r2, c2)`                   | `(0,0,9,3)` → "A1:D10"                   |
+| Function                                     | Description                                                                                                      |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `formatValue(value, numFmt, options?)`       | Apply Excel number format (locale-aware)                                                                         |
+| `validateWithSchema(rows, schema, options?)` | Validate & coerce data with schema                                                                               |
+| `serialToDate(serial, is1904?)`              | Excel serial → Date (UTC)                                                                                        |
+| `dateToSerial(date, is1904?)`                | Date → Excel serial                                                                                              |
+| `isDateFormat(numFmt)`                       | Check if format string is date                                                                                   |
+| `formatDate(date, format)`                   | Format Date with Excel format string                                                                             |
+| `parseCellRef(ref)`                          | "AA15" → `{ row: 14, col: 26 }`                                                                                  |
+| `cellRef(row, col)`                          | `(14, 26)` → "AA15"                                                                                              |
+| `colToLetter(col)`                           | `26` → "AA"                                                                                                      |
+| `rangeRef(r1, c1, r2, c2)`                   | `(0,0,9,3)` → "A1:D10"                                                                                           |
+| `resolveSharedFormula(sheet, row, col)`      | A shared-formula follower's text, translated from its master; `undefined` when the pairing cannot be established |
 
 ### Accessibility (a11y)
 
