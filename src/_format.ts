@@ -786,7 +786,7 @@ function formatNumber(value: number, fmt: string, locale?: LocaleFormat): string
 
   // Format integer part
   const intFmt = dotIndex >= 0 ? core.slice(0, dotIndex) : core
-  const formattedInt = formatIntegerPart(intStr, intFmt.replace(/,/g, ""), useThousandSep)
+  const formattedInt = formatIntegerPart(intStr, intFmt.replace(/,/g, ""), useThousandSep, locale)
 
   // Format decimal part
   let formattedDec = ""
@@ -935,7 +935,12 @@ function splitNumber(value: number, decimalPlaces: number): [string, string] {
   return [fixed.slice(0, dotIdx), fixed.slice(dotIdx + 1)]
 }
 
-function formatIntegerPart(intStr: string, fmt: string, useThousandSep: boolean): string {
+function formatIntegerPart(
+  intStr: string,
+  fmt: string,
+  useThousandSep: boolean,
+  locale?: LocaleFormat,
+): string {
   // Count minimum digits from format (0s require digits, # are optional)
   const minDigits = (fmt.match(/0/g) || []).length
 
@@ -950,7 +955,7 @@ function formatIntegerPart(intStr: string, fmt: string, useThousandSep: boolean)
   // Plain run of digit placeholders — pad and group as a single block.
   if (!/[^0#?]/.test(fmt)) {
     if (fmt.includes("?")) {
-      return padUnusedPlaceholders(digits, fmt, useThousandSep)
+      return fillPaddedRun(digits, fmt, useThousandSep, locale)
     }
     let padded = digits
     if (padded.length < minDigits) {
@@ -995,17 +1000,51 @@ function formatIntegerPart(intStr: string, fmt: string, useThousandSep: boolean)
 }
 
 /**
- * Fill the placeholders to the left of `digits` in a run that holds a "?".
+ * Fill a run of placeholders that holds a "?".
  *
  * Each "?" the number does not reach is a space, so digits line up down a
  * column — the same as after the decimal point, and between the literals of
- * an interleaved format. A group separator with no digit to its left is a
+ * an interleaved format. A group separator that follows such a space is a
  * space too, or "?,???" would leave 5 one column short of 1,234.
+ *
+ * Groups by the locale here rather than after: once the padding is in, the
+ * positions of the separators depend on the group sizes.
  */
-function padUnusedPlaceholders(digits: string, fmt: string, useThousandSep: boolean): string {
-  const unused = fmt.slice(0, Math.max(0, fmt.length - digits.length))
-  const padded = unused.replace(/#/g, "").replace(/\?/g, " ") + digits
-  return useThousandSep ? addThousandSeparators(padded).replace(/ ,/g, "  ") : padded
+function fillPaddedRun(
+  digits: string,
+  fmt: string,
+  useThousandSep: boolean,
+  locale?: LocaleFormat,
+): string {
+  const length = Math.max(fmt.length, digits.length)
+  const unused = length - digits.length
+  const separator = locale?.thousands ?? ","
+  const separatorsAt = useThousandSep ? groupEdges(length, locale?.groupSizes ?? [3]) : null
+  let out = ""
+
+  for (let i = 0; i < length; i++) {
+    if (i >= unused) {
+      out += digits[i - unused]
+    } else if (fmt[i] !== "#") {
+      out += fmt[i] === "?" ? " " : "0"
+    }
+    if (out && separatorsAt?.has(length - i - 1)) {
+      out += out.endsWith(" ") ? " " : separator
+    }
+  }
+
+  return out
+}
+
+/** How many digits stand to the right of each group separator in a run of `length` digits. */
+function groupEdges(length: number, sizes: number[]): Set<number> {
+  const edges = new Set<number>()
+  let edge = sizes[0]!
+  for (let i = 1; edge < length; i++) {
+    edges.add(edge)
+    edge += sizes[Math.min(i, sizes.length - 1)]!
+  }
+  return edges
 }
 
 function formatDecimalPart(decStr: string, fmt: string): string {

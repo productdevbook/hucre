@@ -684,7 +684,19 @@ describe("formatValue — Excel parity", () => {
     expect(formatValue(123, "?,??0")).toBe("  123")
     expect(formatValue(1234, "?,??0")).toBe("1,234")
     expect(formatValue(1234567, "?,??0")).toBe("1,234,567")
-    expect(formatValue(1234, "?,??0", { locale: "de-DE" })).toBe("1.234")
+    // A "#" the number does not reach holds no place, the separator after "?" does.
+    expect(formatValue(5, "?,##0")).toBe("  5")
+    expect(formatValue(1234, "?,##0")).toBe("1,234")
+  })
+
+  it("groups by the locale when ? pads the digits before it", () => {
+    const wide = "???,???,??0"
+    expect(formatValue(1234567, wide, { locale: "de-DE" })).toBe("  1.234.567")
+    // Nine digits group as 12,34,56,789, so seven of them take three spaces.
+    expect(formatValue(123456789, wide, { locale: "hi-IN" })).toBe("12,34,56,789")
+    expect(formatValue(1234567, wide, { locale: "hi-IN" })).toBe("   12,34,567")
+    expect(formatValue(5, wide, { locale: "hi-IN" })).toBe("           5")
+    expect(formatValue(12345678901, wide, { locale: "hi-IN" })).toBe("12,34,56,78,901")
   })
 
   // Excel's Special formats (SSN, phone number) put literal characters
