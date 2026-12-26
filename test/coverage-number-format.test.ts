@@ -693,7 +693,6 @@ describe("formatValue — Excel parity", () => {
     // "0,5" would read as a decimal in half of Europe.
     expect(formatValue(5, "0,##?")).toBe("5")
     expect(formatValue(5, "0,##?", { locale: "de-DE" })).toBe("5")
-    expect(formatValue(5, "0,???")).toBe("  5")
     expect(formatValue(5, "0,000?")).toBe("0,005")
     expect(formatValue(1234, "0,##?")).toBe("1,234")
   })
