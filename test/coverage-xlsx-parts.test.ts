@@ -637,12 +637,13 @@ describe("parseTimelineCache", () => {
 
 describe("parseComments", () => {
   // Excel splits comment text into runs so the author name can be bold;
-  // the reader concatenates every <t> in the <text> element.
+  // the reader concatenates every <t> into `text` and preserves the runs in `richText`.
   it("concatenates the text runs of a comment", () => {
     const xml = `${XML_DECL}<comments xmlns="${NS_MAIN}"><authors><author>Ada Lovelace</author></authors><commentList><comment ref="A1" authorId="0"><text><r><rPr><b/></rPr><t>Ada Lovelace:</t></r><r><t xml:space="preserve"> check this</t></r></text></comment></commentList></comments>`
     expect(parseComments(xml).get("A1")).toEqual({
       author: "Ada Lovelace",
       text: "Ada Lovelace: check this",
+      richText: [{ text: "Ada Lovelace:", font: { bold: true } }, { text: " check this" }],
     })
   })
 

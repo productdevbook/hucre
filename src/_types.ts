@@ -188,6 +188,11 @@ export interface HyperlinkValue {
 export interface CellComment {
   author?: string
   text: string
+  /**
+   * Formatted runs of the comment. Written only when the runs' text, joined,
+   * equals `text`; otherwise `text` is written as a single plain run, so an
+   * edit to `text` alone is not undone by stale runs.
+   */
   richText?: RichTextRun[]
 }
 
