@@ -786,7 +786,8 @@ function formatNumber(value: number, fmt: string, locale?: LocaleFormat): string
 
   // Format integer part
   const intFmt = dotIndex >= 0 ? core.slice(0, dotIndex) : core
-  const formattedInt = formatIntegerPart(intStr, intFmt.replace(/,/g, ""), useThousandSep)
+  const intRun = intFmt.replace(/,/g, "")
+  const formattedInt = formatIntegerPart(intStr, intRun, useThousandSep)
 
   // Format decimal part
   let formattedDec = ""
@@ -811,12 +812,18 @@ function formatNumber(value: number, fmt: string, locale?: LocaleFormat): string
     }
   }
 
+  const padding = integerPadding(
+    intRun,
+    formattedInt.replace(/,/g, "").length,
+    useThousandSep ? (locale?.groupSizes ?? [3]) : null,
+  )
+
   // Combine
   // With a single section the minus sign leads everything, literal text
   // included: "$#,##0.00" shows -1234.5 as "-$1,234.50" (as numfmt and SSF
   // do). A format that writes its own "-" is left to it.
   const sign = isNegative && !prefix.includes("-") ? "-" : ""
-  const result = sign + prefix + localizedInt + localizedDec + suffix
+  const result = sign + prefix + padding + localizedInt + localizedDec + suffix
 
   return result
 }
@@ -938,11 +945,12 @@ function splitNumber(value: number, decimalPlaces: number): [string, string] {
 function formatIntegerPart(intStr: string, fmt: string, useThousandSep: boolean): string {
   // Count minimum digits from format (0s require digits, # are optional)
   const minDigits = (fmt.match(/0/g) || []).length
-  const hasHash = fmt.includes("#")
 
-  // If all # and value is 0, show nothing (e.g. "#.00" renders 0.5 as ".50")
+  // A zero nothing but "#" and "?" asks for is not shown: "#.00" renders 0.5
+  // as ".50", and the "??" of an accounting format's zero section holds two
+  // spaces after its dash rather than a "0".
   let digits = intStr
-  if (digits === "0" && minDigits === 0 && hasHash) {
+  if (digits === "0" && minDigits === 0 && /[#?]/.test(fmt)) {
     digits = ""
   }
 
@@ -988,6 +996,41 @@ function formatIntegerPart(intStr: string, fmt: string, useThousandSep: boolean)
   }
 
   return out.reverse().join("")
+}
+
+/**
+ * The blank space in front of a number whose format has a "?" it does not
+ * reach.
+ *
+ * Each of those "?" is a space, so digits line up down a column — the same
+ * as after the decimal point, and between the literals of an interleaved
+ * format. A group separator to the right of one is a space too, or "?,???"
+ * would leave 5 one column short of 1,234.
+ *
+ * Kept apart from the digits: the number is written as it is without the
+ * "?", and the padding only ever goes in front of it.
+ */
+function integerPadding(run: string, digitCount: number, groupSizes: number[] | null): string {
+  if (!/^[0#?]+$/.test(run)) return "" // interleaved with literals, which pads itself
+
+  const edges = groupSizes ? groupEdges(run.length, groupSizes) : null
+  let padding = ""
+  for (let i = 0; i < run.length - digitCount; i++) {
+    if (run[i] === "?") padding += " "
+    if (padding && edges?.has(run.length - i - 1)) padding += " "
+  }
+  return padding
+}
+
+/** How many digits stand to the right of each group separator in a run of `length` digits. */
+function groupEdges(length: number, sizes: number[]): Set<number> {
+  const edges = new Set<number>()
+  let edge = sizes[0]!
+  for (let i = 1; edge < length; i++) {
+    edges.add(edge)
+    edge += sizes[Math.min(i, sizes.length - 1)]!
+  }
+  return edges
 }
 
 function formatDecimalPart(decStr: string, fmt: string): string {
