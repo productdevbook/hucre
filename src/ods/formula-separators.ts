@@ -27,7 +27,10 @@ const CALLEE_END = /[\p{L}\p{N}_.)]/u
  * `[…]` — a structured reference in Excel, a cell reference in
  * OpenFormula — are copied through untouched.
  */
-function mapPunctuation(formula: string, replace: (char: string, scope: Scope) => string): string {
+function mapPunctuation(
+  formula: string,
+  replace: (char: string, scope: Scope, index: number) => string,
+): string {
   const scopes: Scope[] = []
   let out = ""
   let i = 0
@@ -51,7 +54,7 @@ function mapPunctuation(formula: string, replace: (char: string, scope: Scope) =
     else if (char === "{") scopes.push("array")
     else if (char === ")" || char === "}") scopes.pop()
 
-    out += replace(char, scopes.at(-1) ?? "group")
+    out += replace(char, scopes.at(-1) ?? "group", i)
     i++
   }
   return out
@@ -90,13 +93,13 @@ export function excelSeparatorsToOds(formula: string): string {
  * Excel's spelling — hucre up to 1.4.0 wrote those — and is returned as it
  * is. Translating it would flatten its `{1,2;3,4}` into a single row.
  *
- * A `~` directly in an argument list stays: as a comma it would split one
- * argument into two.
+ * An argument that is a bare union gets parentheses, without which Excel's
+ * comma would split it in two: `RANK(1;[.A1]~[.A3])` → `RANK(1,([.A1],[.A3]))`.
  */
 export function odsSeparatorsToExcel(formula: string): string {
   if (!/[;|~]/.test(formula)) return formula
   let isExcel = false
-  const converted = mapPunctuation(formula, (char, scope) => {
+  const converted = mapPunctuation(parenthesizeUnions(formula), (char, scope) => {
     if (char === ",") isExcel = true
     if (char === ";") return ","
     if (char === "|" && scope === "array") return ";"
@@ -104,4 +107,38 @@ export function odsSeparatorsToExcel(formula: string): string {
     return char
   })
   return isExcel ? formula : converted
+}
+
+/** Put parentheses around every argument that has a `~` directly in it. */
+function parenthesizeUnions(formula: string): string {
+  if (!formula.includes("~")) return formula
+  const parens: Array<{ at: number; paren: string }> = []
+  // The bracket around the current character, and its argument so far.
+  const open: Array<{ isCall: boolean; start: number; isUnion: boolean }> = []
+
+  mapPunctuation(formula, (char, scope, index) => {
+    if (char === "(" || char === "{") {
+      open.push({ isCall: scope === "call", start: index + 1, isUnion: false })
+      return char
+    }
+    const current = open.at(-1)
+    if (!current) return char
+    if (char === "~") current.isUnion = true
+    if (char === ";" || char === ")" || char === "}") {
+      if (current.isCall && current.isUnion) {
+        parens.push({ at: current.start, paren: "(" }, { at: index, paren: ")" })
+      }
+      if (char === ";") Object.assign(current, { start: index + 1, isUnion: false })
+      else open.pop()
+    }
+    return char
+  })
+
+  let out = ""
+  let from = 0
+  for (const { at, paren } of parens.sort((a, b) => a.at - b.at)) {
+    out += formula.slice(from, at) + paren
+    from = at
+  }
+  return out + formula.slice(from)
 }

@@ -201,8 +201,15 @@ describe("ODS formula separators", () => {
     expect(await readFormula("of:=SUM({1,2;3,4},[.A1])")).toBe("SUM({1,2;3,4},A1)")
   })
 
-  it("keeps a union that is not parenthesised, rather than splitting the argument", async () => {
-    expect(await readFormula("of:=RANK(1;[.A1]~[.A3])")).toBe("RANK(1,A1~A3)")
+  it.each([
+    ["RANK(1;[.A1]~[.A3])", "RANK(1,(A1,A3))"],
+    ["RANK(1;[.A1]~[.A3];0)", "RANK(1,(A1,A3),0)"],
+    ["SUM([.A1]~[.A3]~[.A5])", "SUM((A1,A3,A5))"],
+    ["SUM(AREAS([.A1]~[.A3]);[.B1]~[.B3])", "SUM(AREAS((A1,A3)),(B1,B3))"],
+    ["SUM(INDEX([.A1]~[.A3];1;1;1)~[.B1])", "SUM((INDEX((A1,A3),1,1,1),B1))"],
+    ['IF([.A1]="a~b";([.A1]~[.A3]);1)', 'IF(A1="a~b",(A1,A3),1)'],
+  ])("reads the union in %s as one argument", async (ods, excel) => {
+    expect(await readFormula(`of:=${ods}`)).toBe(excel)
   })
 })
 
