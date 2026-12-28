@@ -1989,6 +1989,15 @@ label.btn:has(:focus-visible) {
   height: auto;
   border-radius: 10px;
 }
+.sponsors .wide img.neon {
+  width: min(157px, 100%);
+  border-radius: 0;
+}
+@media (min-width: 901px) {
+  .sponsors .open {
+    grid-column: span 3;
+  }
+}
 .sponsors .open {
   padding: 10px;
 }

@@ -11,6 +11,11 @@ export const Sponsors = () => (
           <img src="/namespace.svg" width="203" height="32" alt="CI powered by Namespace" />
         </a>
       </li>
+      <li className="wide">
+        <a href={links.neon} rel="sponsored">
+          <img className="neon" src="/neon.svg" width="157" height="45" alt="Sponsored by Neon" />
+        </a>
+      </li>
       {sponsors.map(({ name, url, picture }) => (
         <li key={name}>
           <a href={url} rel="sponsored">
