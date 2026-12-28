@@ -192,6 +192,34 @@ describe("formatValue — Locale prefix", () => {
   })
 })
 
+// ── Rounding ────────────────────────────────────────────────────────
+
+describe("formatValue — Rounding halves", () => {
+  // None of these has an exact binary form, and each one times its power of
+  // ten lands just below the half: 1.005 * 100 is 100.49999999999999.
+  it("rounds a decimal half up, as the typed digits read", () => {
+    expect(formatValue(1.005, "0.00")).toBe("1.01")
+    expect(formatValue(8.325, "0.00")).toBe("8.33")
+    expect(formatValue(141.045, "$#,##0.00")).toBe("$141.05")
+    expect(formatValue(0.66865, "0.00%")).toBe("66.87%")
+  })
+
+  it("rounds a negative half away from zero", () => {
+    expect(formatValue(-141.545, "#,##0.00")).toBe("-141.55")
+    expect(formatValue(-0.77225, "0.00%")).toBe("-77.23%")
+  })
+
+  it("still rounds down just below the half", () => {
+    expect(formatValue(1.00499, "0.00")).toBe("1.00")
+    expect(formatValue(8.3249999, "0.00")).toBe("8.32")
+  })
+
+  it("leaves values with more than 15 digits alone", () => {
+    expect(formatValue(1234567890123456, "0")).toBe("1234567890123456")
+    expect(formatValue(123456789.1234567, "0.0000000")).toBe("123456789.1234567")
+  })
+})
+
 // ── Fractions ───────────────────────────────────────────────────────
 
 describe("formatValue — Fractions", () => {

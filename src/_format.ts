@@ -922,6 +922,13 @@ function assertFormatPrecision(decimals: number): void {
 }
 
 function roundToDecimal(value: number, decimals: number): number {
+  // Round the decimal digits the value prints as, not a product: 1.005 * 100
+  // is 100.49999999999999, so scaling first turned 1.005 into "1.00" under
+  // "0.00". Moving the decimal point in the digits keeps the half intact.
+  const [digits, exponent] = value.toExponential().split("e")
+  const shifted = Math.round(Number(`${digits}e${Number(exponent) + decimals}`))
+  if (shifted < 1e15) return Number(`${shifted}e-${decimals}`)
+
   const factor = Math.pow(10, decimals)
   return Math.round(value * factor) / factor
 }
