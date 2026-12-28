@@ -79,6 +79,8 @@ const VALUE_RECORDS: ReadonlySet<number> = new Set([
   SID.LABEL,
   SID.RSTRING,
   SID.FORMULA,
+  SID.FORMULA_BIFF3,
+  SID.FORMULA_BIFF4,
 ])
 
 /**
@@ -94,6 +96,11 @@ function inRowOrder(stream: Uint8Array, pos: number): boolean {
   for (let at = cursor.skip(); at >= 0; at = cursor.skip()) {
     const id = view.getUint16(at, true)
     if (id === SID.EOF) break
+    // An embedded chart's records are not the sheet's; decodeCells skips them too.
+    if (id === SID.BOF) {
+      cursor.skipSubstream()
+      continue
+    }
     // A value record too short to name its row is malformed, which decoding it reports.
     if (!VALUE_RECORDS.has(id) || view.getUint16(at + 2, true) < 2 || at + 6 > stream.length) {
       continue

@@ -229,6 +229,7 @@ exports[`export surface snapshot > root 1`] = `
   "readObjects",
   "readOds",
   "readOdsObjects",
+  "readSpreadsheetMl",
   "readXls",
   "readXlsb",
   "readXlsx",

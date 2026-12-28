@@ -27,12 +27,25 @@ interface DirEntry {
   type: number // 0 unknown, 1 storage, 2 stream, 5 root
   startSector: number
   size: number
+  left: number
+  right: number
+  child: number
 }
 
+/** "No entry" in a directory entry's sibling and child ids. */
+const NOSTREAM = 0xffffffff
+
 /**
- * Parse a CFB container and return its named streams. Storage hierarchy
- * is flattened — we only deal with top-level streams, which is all an
- * encrypted workbook has.
+ * Parse a CFB container and return the streams directly under its root,
+ * by name.
+ *
+ * Only the root's own streams: every reader here wants a top-level stream
+ * (`Workbook`, `EncryptionInfo`, …), and a nested storage can hold one by
+ * the same name. An .xls with an embedded Excel object keeps that object's
+ * `Workbook` under a storage such as `MBD00082648`; when the hierarchy was
+ * flattened, whichever entry came last in the directory won, and readXls
+ * returned the embedded object's sheets instead of the file's, with no
+ * error.
  */
 export function readCfb(data: Uint8Array): Map<string, Uint8Array> {
   if (data.length < 512) throw new ParseError("CFB: file too small")
@@ -54,10 +67,22 @@ export function readCfb(data: Uint8Array): Map<string, Uint8Array> {
 
   const sectorOffset = (sector: number): number => (sector + 1) * sectorSize
 
-  const readSector = (sector: number): Uint8Array => {
+  /**
+   * A sector, of which the first `needed` bytes have to be in the file.
+   *
+   * Some producers stop writing at the end of the last stream's data
+   * instead of padding its sector out, and Excel opens those files. The
+   * bytes missing there are padding past the stream's end, so they read as
+   * zeros. A sector missing bytes the stream does use is still a truncated
+   * file, and still refused.
+   */
+  const readSector = (sector: number, needed = sectorSize): Uint8Array => {
     const off = sectorOffset(sector)
-    if (off + sectorSize > data.length) throw new ParseError("CFB: sector out of range")
-    return data.subarray(off, off + sectorSize)
+    if (off + sectorSize <= data.length) return data.subarray(off, off + sectorSize)
+    if (off + needed > data.length) throw new ParseError("CFB: sector out of range")
+    const padded = new Uint8Array(sectorSize)
+    padded.set(data.subarray(off))
+    return padded
   }
 
   // Collect FAT sector locations: first 109 from the header DIFAT, then
@@ -115,7 +140,9 @@ export function readCfb(data: Uint8Array): Map<string, Uint8Array> {
     const buf = new Uint8Array(sectors.length * sectorSize)
     let off = 0
     for (const s of sectors) {
-      buf.set(readSector(s), off)
+      // Of a stream's last sector, only the bytes up to its size are data.
+      const needed = size >= 0 ? Math.min(sectorSize, Math.max(0, size - off)) : sectorSize
+      buf.set(readSector(s, needed), off)
       off += sectorSize
     }
     return size >= 0 ? buf.subarray(0, size) : buf
@@ -124,10 +151,15 @@ export function readCfb(data: Uint8Array): Map<string, Uint8Array> {
   // Directory entries (each 128 bytes).
   const dirBytes = readChain(firstDirSector, -1)
   const dirView = new DataView(dirBytes.buffer, dirBytes.byteOffset, dirBytes.byteLength)
-  const entries: DirEntry[] = []
+  // Indexed by directory position, unused slots included, because sibling
+  // and child links are directory positions.
+  const entries: Array<DirEntry | undefined> = []
   for (let off = 0; off + 128 <= dirBytes.length; off += 128) {
     const type = dirBytes[off + 66]
-    if (type === 0) continue // unused entry
+    if (type === 0) {
+      entries.push(undefined) // unused entry
+      continue
+    }
     const nameLen = dirView.getUint16(off + 64, true)
     let name = ""
     for (let i = 0; i + 1 < nameLen; i += 2) {
@@ -137,10 +169,13 @@ export function readCfb(data: Uint8Array): Map<string, Uint8Array> {
     }
     const startSector = dirView.getUint32(off + 116, true)
     const size = dirView.getUint32(off + 120, true) // low 32 bits (streams here are < 4 GB)
-    entries.push({ name, type, startSector, size })
+    const left = dirView.getUint32(off + 68, true)
+    const right = dirView.getUint32(off + 72, true)
+    const child = dirView.getUint32(off + 76, true)
+    entries.push({ name, type, startSector, size, left, right, child })
   }
 
-  const root = entries.find((e) => e.type === 5)
+  const root = entries.find((e) => e?.type === 5)
   if (!root) throw new ParseError("CFB: missing root entry")
 
   // Mini-stream container lives in the regular FAT, anchored on the root.
@@ -176,7 +211,7 @@ export function readCfb(data: Uint8Array): Map<string, Uint8Array> {
   }
 
   const streams = new Map<string, Uint8Array>()
-  for (const e of entries) {
+  for (const e of rootChildren(entries, root)) {
     if (e.type !== 2) continue
     const cutoff = miniCutoff || MINI_CUTOFF
     streams.set(
@@ -185,6 +220,27 @@ export function readCfb(data: Uint8Array): Map<string, Uint8Array> {
     )
   }
   return streams
+}
+
+/**
+ * The entries directly under the root: its child and that child's
+ * siblings, which [MS-CFB] keeps as a red-black tree through the left and
+ * right links. Links are untrusted, so each entry is visited once.
+ */
+function rootChildren(entries: Array<DirEntry | undefined>, root: DirEntry): DirEntry[] {
+  const out: DirEntry[] = []
+  const seen = new Set<number>()
+  const pending = [root.child]
+  while (pending.length > 0) {
+    const id = pending.pop()!
+    if (id === NOSTREAM || seen.has(id)) continue
+    seen.add(id)
+    const entry = entries[id]
+    if (!entry) continue
+    out.push(entry)
+    pending.push(entry.left, entry.right)
+  }
+  return out
 }
 
 // ── Writer ───────────────────────────────────────────────────────────

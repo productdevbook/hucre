@@ -1759,15 +1759,15 @@ export type SheetFilter = (info: SheetFilterInfo, index: number) => boolean
  * Support is not uniform, and the type cannot express that — so it is
  * stated here rather than left for a caller to discover:
  *
- * | option       | xlsx | ods | xlsb | xls |
- * | ------------ | ---- | --- | ---- | --- |
- * | `sheets`     | yes  | yes | no   | no  |
- * | `dateSystem` | yes  | no  | yes  | yes |
- * | `dates`      | yes  | no  | yes  | yes |
- * | `readStyles` | yes  | yes | no   | no  |
- * | `password`   | yes  | no  | yes  | no  |
- * | `maxRows`    | yes  | no  | no   | no  |
- * | `range`      | yes  | no  | no   | no  |
+ * | option       | xlsx | ods | xlsb | xls | xml 2003 |
+ * | ------------ | ---- | --- | ---- | --- | -------- |
+ * | `sheets`     | yes  | yes | no   | no  | yes      |
+ * | `dateSystem` | yes  | no  | yes  | yes | yes      |
+ * | `dates`      | yes  | no  | yes  | yes | yes      |
+ * | `readStyles` | yes  | yes | no   | no  | no       |
+ * | `password`   | yes  | no  | yes  | no  | no       |
+ * | `maxRows`    | yes  | no  | no   | no  | yes      |
+ * | `range`      | yes  | no  | no   | no  | no       |
  *
  * `maxInputBytes` applies wherever the input is a `ReadableStream`.
  *
