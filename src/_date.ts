@@ -174,6 +174,22 @@ export function isBuiltinDateFormatId(id: number): boolean {
 }
 
 /**
+ * The parts of a format whose letters are not date tokens: escaped and
+ * quoted text, and brackets such as `[$-409]` and `[Red]`.
+ *
+ * Text comes first, so the bracket in `"[$ "yyyy"]"` or `\[$ yyyy\]`
+ * is read as text and does not open a label that swallows the year.
+ *
+ * What follows the `$` is a currency label, and Excel puts any text in it:
+ * `[$USD ]`, `[$ DKK]`, `[$Din.-81A]`. Matching word characters only left
+ * those in, and their "d", "s" or "y" made an amount read back as a date.
+ *
+ * A label stops at the next `[` too. Without that, a long run of unclosed
+ * `[$` is scanned to its end once per bracket, which is quadratic.
+ */
+const TEXT_OR_BRACKETS = /\\.|"[^"]*"|\[(?:\$[^[\]]*|[$\-\w]*)\]/g
+
+/**
  * Check if an Excel number format string represents a date/time format.
  * Used to distinguish dates from plain numbers when reading cells.
  *
@@ -195,17 +211,10 @@ export function isDateFormat(numFmt: string): boolean {
   }
 
   // Normalize: strip locale prefix [$-xxx], color directives [Red], etc.
-  let cleaned = numFmt.replace(/\[[$\-\w]*\]/g, "")
-
   // Literals become a space, not nothing: h"h"mm must not collapse into hmm
-  cleaned = cleaned.replace(/\\./g, " ")
-  cleaned = cleaned.replace(/"[^"]*"/g, " ")
+  let cleaned = numFmt.replace(TEXT_OR_BRACKETS, (part) => (part.startsWith("[") ? "" : " "))
   // Excel reads the m runs on both sides of a literal as one month token
-  const joined = numFmt
-    .replace(/\[[$\-\w]*\]/g, "")
-    .replace(/\\.|"[^"]*"/g, "")
-    .replace(/[*_]./g, "")
-    .toLowerCase()
+  const joined = numFmt.replace(TEXT_OR_BRACKETS, "").replace(/[*_]./g, "").toLowerCase()
 
   // Strip fill/repeat characters (*x, _x)
   cleaned = cleaned.replace(/[*_]./g, "")
