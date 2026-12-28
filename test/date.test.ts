@@ -395,6 +395,12 @@ describe("isDateFormat", () => {
       expect(isDateFormat("[$-409]d\\-mmm\\-yyyy;@")).toBe(true)
     })
 
+    it("takes a bracket in quoted or escaped text as text", () => {
+      expect(isDateFormat('"[$ "yyyy"]"')).toBe(true)
+      expect(isDateFormat("\\[$ yyyy\\]")).toBe(true)
+      expect(isDateFormat('"[$ "0.00" day]"')).toBe(false)
+    })
+
     it("scans a run of unclosed labels once", () => {
       // The format comes from the file, and nothing caps its length on read.
       const start = performance.now()
