@@ -430,13 +430,16 @@ function applyNumberSection(
     return formatDate(date, section, value) // Pass original section + serial for elapsed time
   }
 
+  // A quoted or escaped "%" or "e1" is text: 0.00"%" shows 21 as 21.00%.
+  const tokens = maskLiterals(cleaned)
+
   // Percentage: multiply by 100
-  if (cleaned.includes("%")) {
+  if (tokens.includes("%")) {
     return formatPercentage(value, cleaned, locale)
   }
 
   // Scientific notation
-  if (/[eE][+-]/.test(cleaned) || /[eE]\d/.test(cleaned)) {
+  if (/[eE][+-]/.test(tokens) || /[eE]\d/.test(tokens)) {
     return formatScientific(value, cleaned, locale)
   }
 
@@ -452,11 +455,17 @@ function applyNumberSection(
 // ── Percentage ──────────────────────────────────────────────────────
 
 function formatPercentage(value: number, fmt: string, locale?: LocaleFormat): string {
-  const percentValue = value * 100
-  // Remove the % sign, format the number, then add % back
-  const numFmt = fmt.replace(/%/g, "")
-  const formatted = formatNumber(percentValue, numFmt, locale)
-  return formatted + "%"
+  // Excel multiplies by 100 for every "%" and shows each one where it stands,
+  // so 0%;(0%) gives (25%) and 0%% shows 0.5 as 5000%%. Turning them into
+  // quoted text leaves the placement to formatNumber.
+  // The first two alternatives step over literals, as maskLiterals does.
+  let percentValue = value
+  const numFmt = fmt.replace(/"[^"]*"?|\\.|%/g, (token) => {
+    if (token !== "%") return token
+    percentValue *= 100
+    return '"%"'
+  })
+  return formatNumber(percentValue, numFmt, locale)
 }
 
 // ── Scientific Notation ─────────────────────────────────────────────
