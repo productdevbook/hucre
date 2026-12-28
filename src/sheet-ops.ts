@@ -1218,8 +1218,8 @@ export function cloneSheet(sheet: Sheet, newName: string): Sheet {
       }
       if (rule.dataBar) {
         clonedRule.dataBar = {
+          ...rule.dataBar,
           cfvo: rule.dataBar.cfvo.map((c) => ({ ...c })),
-          color: rule.dataBar.color,
         }
       }
       if (rule.iconSet) {

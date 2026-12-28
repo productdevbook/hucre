@@ -47,6 +47,7 @@ import {
   serializeAutoFilter,
   serializeCell,
   serializeConditionalFormatting,
+  serializeDataBarExt,
   type ResolvedCell,
 } from "./worksheet-writer"
 import type { SharedStringsCollector } from "./worksheet-writer"
@@ -1068,6 +1069,8 @@ async function* xlsxStreamEntries(
       }
       if (part === 0 && sheet.conditionalRules?.length) {
         sheetTail += serializeConditionalFormatting(sheet.conditionalRules, styles).join("")
+        const dataBarExt = serializeDataBarExt(sheet.conditionalRules)
+        if (dataBarExt) sheetTail += `<extLst>${dataBarExt}</extLst>`
       }
       sheetTail += "</worksheet>"
       const closeChunk = chunker.push(sheetTail)
