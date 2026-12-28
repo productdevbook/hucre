@@ -653,6 +653,60 @@ describe("formatValue — Excel parity", () => {
     expect(formatValue(0.5, "0.???")).toBe("0.5  ")
   })
 
+  // The zero section of Excel's accounting formats (ids 41 to 44) is a dash
+  // and "??": two digit positions that a zero leaves blank. Rendering the
+  // zero there showed "-0" on every empty amount of an accounting column.
+  it("shows a dash for zero in Excel's accounting formats", () => {
+    const usd = '_("$"* #,##0.00_);_("$"* \\(#,##0.00\\);_("$"* "-"??_);_(@_)'
+    const plain = '_(* #,##0.00_);_(* \\(#,##0.00\\);_(* "-"??_);_(@_)'
+    const euro = '_-* #,##0.00 €_-;-* #,##0.00 €_-;_-* "-"?? €_-;_-@_-'
+
+    expect(formatValue(0, plain)).toBe("-  ")
+    expect(formatValue(0, usd)).toBe("$-  ")
+    expect(formatValue(0, euro)).toBe("-   €")
+    expect(formatValue(1234.5, plain)).toBe("1,234.50")
+    expect(formatValue(-1234.5, plain)).toBe("(1,234.50)")
+  })
+
+  it("pads integer digits with spaces for a ? placeholder", () => {
+    expect(formatValue(0, "??")).toBe("  ")
+    expect(formatValue(5, "??")).toBe(" 5")
+    expect(formatValue(12, "??")).toBe("12")
+    expect(formatValue(1234, "??")).toBe("1234")
+    expect(formatValue(5, "??0")).toBe("  5")
+    expect(formatValue(0, "??0")).toBe("  0")
+    expect(formatValue(5, "#??")).toBe(" 5")
+    expect(formatValue(0.5, "???.???")).toBe("   .5  ")
+  })
+
+  it("keeps a group separator's place when ? pads the digits before it", () => {
+    expect(formatValue(5, "?,??0")).toBe("    5")
+    expect(formatValue(123, "?,??0")).toBe("  123")
+    expect(formatValue(1234, "?,??0")).toBe("1,234")
+    expect(formatValue(1234567, "?,??0")).toBe("1,234,567")
+    // A "#" the number does not reach holds no place, the separator after "?" does.
+    expect(formatValue(5, "?,##0")).toBe("  5")
+    expect(formatValue(1234, "?,##0")).toBe("1,234")
+  })
+
+  it("never puts padding or a separator inside the number", () => {
+    // "0,5" would read as a decimal in half of Europe.
+    expect(formatValue(5, "0,##?")).toBe("5")
+    expect(formatValue(5, "0,##?", { locale: "de-DE" })).toBe("5")
+    expect(formatValue(5, "0,000?")).toBe("0,005")
+    expect(formatValue(1234, "0,##?")).toBe("1,234")
+  })
+
+  it("groups by the locale when ? pads the digits before it", () => {
+    const wide = "???,???,??0"
+    expect(formatValue(1234567, wide, { locale: "de-DE" })).toBe("  1.234.567")
+    // Nine digits group as 12,34,56,789, so seven of them take three spaces.
+    expect(formatValue(123456789, wide, { locale: "hi-IN" })).toBe("12,34,56,789")
+    expect(formatValue(1234567, wide, { locale: "hi-IN" })).toBe("   12,34,567")
+    expect(formatValue(5, wide, { locale: "hi-IN" })).toBe("           5")
+    expect(formatValue(12345678901, wide, { locale: "hi-IN" })).toBe("12,34,56,78,901")
+  })
+
   // Excel's Special formats (SSN, phone number) put literal characters
   // *between* digit placeholders. Placeholders are filled right-to-left and
   // the literals stay where the format put them.
