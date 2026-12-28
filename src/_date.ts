@@ -174,6 +174,18 @@ export function isBuiltinDateFormatId(id: number): boolean {
 }
 
 /**
+ * Brackets whose letters are not date tokens: `[$-409]`, `[Red]`.
+ *
+ * What follows the `$` is a currency label, and Excel puts any text in it:
+ * `[$USD ]`, `[$ DKK]`, `[$Din.-81A]`. Matching word characters only left
+ * those in, and their "d", "s" or "y" made an amount read back as a date.
+ *
+ * A label stops at the next `[` too. Without that, a long run of unclosed
+ * `[$` is scanned to its end once per bracket, which is quadratic.
+ */
+const BRACKETS = /\[(?:\$[^[\]]*|[$\-\w]*)\]/g
+
+/**
  * Check if an Excel number format string represents a date/time format.
  * Used to distinguish dates from plain numbers when reading cells.
  *
@@ -195,14 +207,14 @@ export function isDateFormat(numFmt: string): boolean {
   }
 
   // Normalize: strip locale prefix [$-xxx], color directives [Red], etc.
-  let cleaned = numFmt.replace(/\[[$\-\w]*\]/g, "")
+  let cleaned = numFmt.replace(BRACKETS, "")
 
   // Literals become a space, not nothing: h"h"mm must not collapse into hmm
   cleaned = cleaned.replace(/\\./g, " ")
   cleaned = cleaned.replace(/"[^"]*"/g, " ")
   // Excel reads the m runs on both sides of a literal as one month token
   const joined = numFmt
-    .replace(/\[[$\-\w]*\]/g, "")
+    .replace(BRACKETS, "")
     .replace(/\\.|"[^"]*"/g, "")
     .replace(/[*_]./g, "")
     .toLowerCase()

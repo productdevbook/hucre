@@ -374,6 +374,35 @@ describe("isDateFormat", () => {
     }
   })
 
+  describe("should return false for amounts with a currency label", () => {
+    // The label is free text, so it can hold spaces, dots and date letters.
+    const numFmts = [
+      "#,##0.00\\ [$USD]",
+      "#,##0.00\\ [$USD ]",
+      "[$ DKK]\\ #,##0.00",
+      "#,##0.00\\ [$Din.-81A]",
+      "[$S/.-280A]\\ #,##0.00",
+    ]
+
+    for (const fmt of numFmts) {
+      it(`"${fmt}" → false`, () => {
+        expect(isDateFormat(fmt)).toBe(false)
+      })
+    }
+
+    it("still sees the date tokens next to a label", () => {
+      expect(isDateFormat("[$ DKK]yyyy")).toBe(true)
+      expect(isDateFormat("[$-409]d\\-mmm\\-yyyy;@")).toBe(true)
+    })
+
+    it("scans a run of unclosed labels once", () => {
+      // The format comes from the file, and nothing caps its length on read.
+      const start = performance.now()
+      expect(isDateFormat("[$".repeat(100_000))).toBe(false)
+      expect(performance.now() - start).toBeLessThan(1000)
+    })
+  })
+
   describe("should return false for empty/invalid inputs", () => {
     it('"" → false', () => {
       expect(isDateFormat("")).toBe(false)
