@@ -458,14 +458,24 @@ function formatPercentage(value: number, fmt: string, locale?: LocaleFormat): st
   // Excel multiplies by 100 for every "%" and shows each one where it stands,
   // so 0%;(0%) gives (25%) and 0%% shows 0.5 as 5000%%. Turning them into
   // quoted text leaves the placement to formatNumber.
-  // The first two alternatives step over literals, as maskLiterals does.
+  // A "%" between two digit placeholders goes last instead, because
+  // formatDecimalPart drops the text it finds there: 0.0%0 would lose it.
+  const tokens = maskLiterals(fmt)
+  const firstDigit = tokens.search(/[0#?]/)
+  const lastDigit = tokens.search(/[0#?][^0#?]*$/)
   let percentValue = value
-  const numFmt = fmt.replace(/"[^"]*"?|\\.|%/g, (token) => {
+  let trailing = ""
+  // The first two alternatives step over literals, as maskLiterals does.
+  const numFmt = fmt.replace(/"[^"]*"?|\\.|%/g, (token, at: number) => {
     if (token !== "%") return token
     percentValue *= 100
+    if (at > firstDigit && at < lastDigit) {
+      trailing += "%"
+      return ""
+    }
     return '"%"'
   })
-  return formatNumber(percentValue, numFmt, locale)
+  return formatNumber(percentValue, numFmt, locale) + trailing
 }
 
 // ── Scientific Notation ─────────────────────────────────────────────

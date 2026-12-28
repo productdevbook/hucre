@@ -123,6 +123,12 @@ describe("formatValue — Percentage", () => {
   it("multiplies by 100 for every %", () => {
     expect(formatValue(0.5, "0%%")).toBe("5000%%")
   })
+
+  it("keeps a % that stands between two digits", () => {
+    expect(formatValue(0.2512, "0.0%0")).toBe("25.12%")
+    expect(formatValue(0.2512, "0%.00")).toBe("25.12%")
+    expect(formatValue(0.25, "0%0")).toBe("25%")
+  })
 })
 
 // ── Scientific Notation ─────────────────────────────────────────────
