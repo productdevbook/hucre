@@ -6,16 +6,27 @@ import { MAX_DECOMPRESSED_BYTES } from "../limits"
 
 // ── CRC-32 ──────────────────────────────────────────────────────────
 
-const crcTable = /* @__PURE__ */ (() => {
-  const table = new Uint32Array(256)
+/**
+ * Eight tables for slicing-by-8. `crcTables[0]` is the usual byte table;
+ * `crcTables[k][b]` is byte `b` followed by `k` zero bytes, which is what lets
+ * eight bytes be folded in at once.
+ */
+const crcTables = /* @__PURE__ */ (() => {
+  const tables = Array.from({ length: 8 }, () => new Uint32Array(256))
   for (let i = 0; i < 256; i++) {
     let c = i
     for (let j = 0; j < 8; j++) {
       c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
     }
-    table[i] = c
+    tables[0]![i] = c
   }
-  return table
+  for (let k = 1; k < 8; k++) {
+    for (let i = 0; i < 256; i++) {
+      const previous = tables[k - 1]![i]!
+      tables[k]![i] = tables[0]![previous & 0xff]! ^ (previous >>> 8)
+    }
+  }
+  return tables
 })()
 
 /** Seed value for an incremental CRC-32 run. */
@@ -23,9 +34,34 @@ export const CRC32_INIT = 0xffffffff
 
 /** Fold one more chunk into a running CRC-32 state. */
 export function crc32Update(state: number, data: Uint8Array): number {
+  const [t0, t1, t2, t3, t4, t5, t6, t7] = crcTables as [
+    Uint32Array,
+    Uint32Array,
+    Uint32Array,
+    Uint32Array,
+    Uint32Array,
+    Uint32Array,
+    Uint32Array,
+    Uint32Array,
+  ]
   let crc = state
-  for (let i = 0; i < data.length; i++) {
-    crc = crcTable[(crc ^ data[i]) & 0xff] ^ (crc >>> 8)
+  let i = 0
+  // Every byte of a part passes through here when it is written or read whole,
+  // and a byte at a time that was about a tenth of the time either took.
+  for (const end = data.length - 7; i < end; i += 8) {
+    crc ^= data[i]! | (data[i + 1]! << 8) | (data[i + 2]! << 16) | (data[i + 3]! << 24)
+    crc =
+      t7[crc & 0xff]! ^
+      t6[(crc >>> 8) & 0xff]! ^
+      t5[(crc >>> 16) & 0xff]! ^
+      t4[crc >>> 24]! ^
+      t3[data[i + 4]!]! ^
+      t2[data[i + 5]!]! ^
+      t1[data[i + 6]!]! ^
+      t0[data[i + 7]!]!
+  }
+  for (; i < data.length; i++) {
+    crc = t0[(crc ^ data[i]!) & 0xff]! ^ (crc >>> 8)
   }
   return crc >>> 0
 }
