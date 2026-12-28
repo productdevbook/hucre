@@ -460,6 +460,13 @@ return new Response(
   },
 )
 
+// Document properties, on any of the streaming writers — the author, title,
+// dates and custom entries writeXlsx takes. Left out, the file has none.
+writeXlsxStream(rows(), {
+  name: "Export",
+  properties: { creator: "Jane Doe", title: "Q3 Report", created: new Date() },
+})
+
 // Incremental write — serializes each row on arrival, but holds the
 // serialized parts until finish() returns one buffer. Use it when you
 // need a Uint8Array anyway; use writeXlsxStream for constant memory.
