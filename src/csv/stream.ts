@@ -334,7 +334,11 @@ class CsvRowFormatter {
       return n.toFixed(0)
     }
     if (Math.abs(n) > 0 && Math.abs(n) < 1e-6) {
-      return n.toFixed(20).replace(/0+$/, "").replace(/\.$/, ".0")
+      // `toFixed(20)` keeps twenty decimal places, so a smaller value would come
+      // out as "0.0". Use the plain form only when it is the same number, as
+      // the buffered writer does (see src/csv/writer.ts, #474).
+      const plain = n.toFixed(20).replace(/0+$/, "").replace(/\.$/, ".0")
+      if (Number(plain) === n) return plain
     }
     return String(n)
   }
