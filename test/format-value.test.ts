@@ -108,6 +108,27 @@ describe("formatValue — Percentage", () => {
   it("0.00% format: with decimals", () => {
     expect(formatValue(0.1567, "0.00%")).toBe("15.67%")
   })
+
+  // The expected text of the next three tests was read from Excel for Mac.
+  it("takes a quoted or escaped % as text", () => {
+    expect(formatValue(21, '0.00"%"')).toBe("21.00%")
+    expect(formatValue(25.5, "0.0\\%")).toBe("25.5%")
+  })
+
+  it("shows the % where the format has it", () => {
+    expect(formatValue(0.25, '0%\\ "VAT"')).toBe("25% VAT")
+    expect(formatValue(-0.25, "0%;(0%)")).toBe("(25%)")
+  })
+
+  it("multiplies by 100 for every %", () => {
+    expect(formatValue(0.5, "0%%")).toBe("5000%%")
+  })
+
+  it("keeps a % that stands between two digits", () => {
+    expect(formatValue(0.2512, "0.0%0")).toBe("25.12%")
+    expect(formatValue(0.2512, "0%.00")).toBe("25.12%")
+    expect(formatValue(0.25, "0%0")).toBe("25%")
+  })
 })
 
 // ── Scientific Notation ─────────────────────────────────────────────
@@ -119,6 +140,11 @@ describe("formatValue — Scientific", () => {
 
   it("0.00E+00 with small number", () => {
     expect(formatValue(0.005, "0.00E+00")).toBe("5.00E-03")
+  })
+
+  it("takes a quoted e and digit as text", () => {
+    // Read from Excel for Mac.
+    expect(formatValue(1234.5, '#,##0.00\\ "Fee2"')).toBe("1,234.50 Fee2")
   })
 })
 
