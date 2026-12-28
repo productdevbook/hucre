@@ -743,6 +743,13 @@ and `x_0041_` are written exactly as given, and the text reads back
 unchanged (#666). It was once left unescaped for fear of mangling
 ordinary underscored text; escaping just that underscore does not.
 
+Sheet names, defined names and formulas carry the same escape, so a sheet
+named `t_x0041_` and whatever points at it are escaped on write and decoded
+on read together: cell, data validation, conditional formatting and table
+formulas, table and column names, pivot sources and hyperlink locations
+(#702). Chart and sparkline references are written as given; whether Excel
+escapes those has not been checked.
+
 The convention is OOXML's alone. ODF has no
 `_xHHHH_`, so the same string round-trips through ODS unchanged. The ODS
 writer used to borrow the spelling for carriage returns, which meant

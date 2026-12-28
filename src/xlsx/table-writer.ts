@@ -4,7 +4,13 @@
 import type { TableDefinition } from "../_types"
 import { parseRange } from "../cell-utils"
 import { InvalidArgumentError } from "../errors"
-import { xmlDocument, xmlElement, xmlSelfClose, xmlEscape } from "../xml/writer"
+import {
+  xmlDocument,
+  xmlElement,
+  xmlSelfClose,
+  xmlEscape,
+  escapeOoxmlUnderscore,
+} from "../xml/writer"
 import { addFuturePrefixes } from "./formula-prefix"
 
 const NS_SPREADSHEET = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -42,8 +48,10 @@ export function writeTable(
   const tableAttrs: Record<string, string | number> = {
     xmlns: NS_SPREADSHEET,
     id: tableId,
-    name: table.name,
-    displayName,
+    // Structured references name the table and its columns, so these are
+    // escaped the way the formulas that use them are (#702).
+    name: escapeOoxmlUnderscore(table.name),
+    displayName: escapeOoxmlUnderscore(displayName),
     ref,
   }
 
@@ -68,7 +76,7 @@ export function writeTable(
     const col = table.columns[i]
     const colAttrs: Record<string, string | number> = {
       id: i + 1,
-      name: col.name,
+      name: escapeOoxmlUnderscore(col.name),
     }
 
     if (showTotalRow && col.totalFunction) {
@@ -85,7 +93,7 @@ export function writeTable(
       const formulaChild = xmlElement(
         "totalsRowFormula",
         undefined,
-        xmlEscape(addFuturePrefixes(col.totalFormula)),
+        xmlEscape(escapeOoxmlUnderscore(addFuturePrefixes(col.totalFormula))),
       )
       colElements.push(xmlElement("tableColumn", colAttrs, [formulaChild]))
     } else {

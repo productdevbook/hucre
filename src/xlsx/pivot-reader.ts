@@ -12,7 +12,7 @@ import type {
   PivotFieldAxis,
   PivotTable,
 } from "../_types"
-import { parseXml } from "../xml/parser"
+import { parseXml, decodeOoxmlEscapes } from "../xml/parser"
 import type { XmlElement } from "../xml/parser"
 import { childElements, findChild, parseIntSafe } from "../xml/tree"
 
@@ -50,8 +50,10 @@ export function parsePivotCacheDefinition(xml: string): PivotCache | undefined {
       // `ref` is the cell range. `name` (a defined name) is the
       // alternative — both stash into `sourceRef`. `sheet` is optional.
       if (worksheetSource.attrs.ref) cache.sourceRef = worksheetSource.attrs.ref
-      else if (worksheetSource.attrs.name) cache.sourceRef = worksheetSource.attrs.name
-      if (worksheetSource.attrs.sheet) cache.sourceSheet = worksheetSource.attrs.sheet
+      else if (worksheetSource.attrs.name)
+        cache.sourceRef = decodeOoxmlEscapes(worksheetSource.attrs.name)
+      if (worksheetSource.attrs.sheet)
+        cache.sourceSheet = decodeOoxmlEscapes(worksheetSource.attrs.sheet)
     }
   }
 

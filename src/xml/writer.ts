@@ -76,8 +76,11 @@ export type CrSpelling = "ooxml" | "charRef"
  * Escape the underscore that opens a literal `_xHHHH_` as `_x005F_`, which is
  * how Excel keeps the reader from decoding it. Only that underscore is
  * touched, so ordinary underscored text is written as it is.
+ *
+ * Cell text is not the only place: Excel decodes sheet names, defined names and
+ * formulas too, so a name and every reference to it are escaped together (#702).
  */
-function escapeOoxmlUnderscore(text: string): string {
+export function escapeOoxmlUnderscore(text: string): string {
   return text.indexOf("_x") === -1 ? text : text.replace(/_(?=x[0-9A-Fa-f]{4}_)/g, "_x005F_")
 }
 
@@ -104,8 +107,8 @@ export function xmlEscape(text: string, cr: CrSpelling = "ooxml"): string {
         break
       default:
         // Strip/encode XML-1.0-illegal control chars so output is always
-        // well-formed. A literal `_xHHHH_` is escaped by xmlTextElement, the
-        // one caller whose reader decodes it.
+        // well-formed. A literal `_xHHHH_` is left to the callers whose reader
+        // decodes it, through escapeOoxmlUnderscore.
         if (isIllegalXmlChar(code)) {
           replacement = cr === "charRef" ? "" : xEscape(code)
         }

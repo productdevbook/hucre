@@ -15,7 +15,7 @@
 // (PivotCache).
 
 import type { CellValue, PivotDataFieldFunction, WritePivotTable } from "../_types"
-import { xmlDocument, xmlElement, xmlSelfClose } from "../xml/writer"
+import { xmlDocument, xmlElement, xmlSelfClose, escapeOoxmlUnderscore } from "../xml/writer"
 
 // ── Namespaces ────────────────────────────────────────────────────────
 
@@ -293,7 +293,7 @@ function buildCacheDefinition(source: ResolvedPivotSource, meta: PivotFieldsMeta
   const cacheSourceEl = xmlElement("cacheSource", { type: "worksheet" }, [
     xmlSelfClose("worksheetSource", {
       ref: source.ref,
-      sheet: source.sheetName,
+      sheet: escapeOoxmlUnderscore(source.sheetName),
     }),
   ])
 

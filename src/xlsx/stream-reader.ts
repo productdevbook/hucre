@@ -120,7 +120,7 @@ function parseWorkbookXml(
         if (typeof sheetChild === "string") continue
         const sheetLocal = sheetChild.local || sheetChild.tag
         if (sheetLocal === "sheet") {
-          const name = sheetChild.attrs["name"] ?? ""
+          const name = decodeOoxmlEscapes(sheetChild.attrs["name"] ?? "")
           const sheetId = Number(sheetChild.attrs["sheetId"] ?? "0")
           const rId =
             findRIdAttr(sheetChild.attrs, [doc.attrs, child.attrs, sheetChild.attrs]) ?? ""

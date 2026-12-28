@@ -251,6 +251,12 @@ export function cellCarriesData(
   )
 }
 
+/** A `<cfvo val>`, which can be a formula and is escaped like one (#702) */
+function cfvoValue(attrs: Record<string, string>): string | undefined {
+  const val = attrs["val"]
+  return val === undefined ? undefined : decodeOoxmlEscapes(val)
+}
+
 function readDataTableAttrs(attrs: Record<string, string>): DataTableFormula {
   const table: DataTableFormula = {}
   if (attrs["r1"] !== undefined) table.r1 = attrs["r1"]
@@ -959,7 +965,7 @@ function worksheetParser(
             // r:id for external hyperlinks
             const rId = attrs["r:id"] ?? attrs["R:id"]
             if (rId) hl.rId = rId
-            if (attrs["location"]) hl.location = attrs["location"]
+            if (attrs["location"]) hl.location = decodeOoxmlEscapes(attrs["location"])
             if (attrs["tooltip"]) hl.tooltip = attrs["tooltip"]
             if (attrs["display"]) hl.display = attrs["display"]
             rawHyperlinks.push(hl)
@@ -991,11 +997,11 @@ function worksheetParser(
           break
         case "cfvo":
           if (inColorScale) {
-            csCfvos.push({ type: attrs["type"] ?? "min", value: attrs["val"] })
+            csCfvos.push({ type: attrs["type"] ?? "min", value: cfvoValue(attrs) })
           } else if (inDataBar) {
-            dbCfvos.push({ type: attrs["type"] ?? "min", value: attrs["val"] })
+            dbCfvos.push({ type: attrs["type"] ?? "min", value: cfvoValue(attrs) })
           } else if (inIconSet) {
-            isCfvos.push({ type: attrs["type"] ?? "min", value: attrs["val"] })
+            isCfvos.push({ type: attrs["type"] ?? "min", value: cfvoValue(attrs) })
           }
           break
         case "dataBar":
@@ -1418,7 +1424,7 @@ function worksheetParser(
           break
         case "formula":
           if (inCfFormula) {
-            cfFormulas.push(cfFormulaText)
+            cfFormulas.push(decodeOoxmlEscapes(cfFormulaText))
             inCfFormula = false
           }
           break
@@ -1427,7 +1433,11 @@ function worksheetParser(
           break
         case "dataValidation":
           if (inDataValidation) {
-            const dv = buildDataValidation(dvAttrs, dvFormula1Text, dvFormula2Text)
+            const dv = buildDataValidation(
+              dvAttrs,
+              decodeOoxmlEscapes(dvFormula1Text),
+              decodeOoxmlEscapes(dvFormula2Text),
+            )
             if (dv) {
               dataValidations.push(dv)
             }
@@ -2149,7 +2159,7 @@ function processCell(
 
   // Handle formula (including shared formula slave cells with no text)
   if (formulaText) {
-    formula = formulaText
+    formula = decodeOoxmlEscapes(formulaText)
   } else if (formulaType === "shared" && formulaSi !== undefined && formulaSi >= 0) {
     // Shared formula slave cell: no formula text, but has si attribute
     formula = ""
