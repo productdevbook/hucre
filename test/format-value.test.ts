@@ -212,6 +212,11 @@ describe("formatValue — Rounding halves", () => {
   it("still rounds down just below the half", () => {
     expect(formatValue(1.00499, "0.00")).toBe("1.00")
     expect(formatValue(8.3249999, "0.00")).toBe("8.32")
+    expect(formatValue(104.25, "0.0")).toBe("104.3")
+    expect(formatValue(104.24999999999999, "0.0")).toBe("104.2")
+    expect(formatValue(0.004, "0.00")).toBe("0.00")
+    expect(formatValue(0.0005, "0.00")).toBe("0.00")
+    expect(formatValue(9.996, "0.00")).toBe("10.00")
   })
 
   it("leaves values with more than 15 digits alone", () => {

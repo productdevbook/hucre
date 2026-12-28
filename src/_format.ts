@@ -922,15 +922,18 @@ function assertFormatPrecision(decimals: number): void {
 }
 
 function roundToDecimal(value: number, decimals: number): number {
+  // The only caller passes a finite value without its sign.
   // Round the decimal digits the value prints as, not a product: 1.005 * 100
   // is 100.49999999999999, so scaling first turned 1.005 into "1.00" under
-  // "0.00". Moving the decimal point in the digits keeps the half intact.
-  const [digits, exponent] = value.toExponential().split("e")
-  const shifted = Math.round(Number(`${digits}e${Number(exponent) + decimals}`))
-  if (shifted < 1e15) return Number(`${shifted}e-${decimals}`)
-
-  const factor = Math.pow(10, decimals)
-  return Math.round(value * factor) / factor
+  // "0.00". Looking at the first dropped digit keeps 1.005 and 104.25 apart
+  // from 104.24999999999999, which is below the half and must round down.
+  const [mantissa = "", exponent] = value.toExponential().split("e")
+  const digits = mantissa.replace(".", "")
+  const kept = Number(exponent) + decimals + 1
+  if (!(kept < digits.length)) return value
+  const up = kept >= 0 && digits.charAt(kept) >= "5" ? 1 : 0
+  const rounded = Number(digits.slice(0, Math.max(kept, 0))) + up
+  return Number(`${rounded}e-${decimals}`)
 }
 
 function splitNumber(value: number, decimalPlaces: number): [string, string] {
