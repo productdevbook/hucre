@@ -58,6 +58,18 @@ describe("writeCsvStream", () => {
     expect(await collect(writeCsvStream(rows))).toBe(writeCsv(rows))
   })
 
+  it("keeps a value smaller than twenty decimal places as the same number", async () => {
+    // `toFixed(20)` turned 1e-21 and Number.MIN_VALUE into "0.0".
+    const small = [1e-21, Number.MIN_VALUE, Number.EPSILON, -1e-21, 1e-7]
+    const rows: CellValue[][] = small.map((n) => [n])
+
+    const out = await collect(writeCsvStream(rows))
+
+    expect(out).toBe(writeCsv(rows))
+    expect(buffered(rows)).toBe(writeCsv(rows))
+    expect(parseCsv(out).map((row) => Number(row[0]))).toEqual(small)
+  })
+
   it("matches the buffered writer across option combinations", async () => {
     const rows: CellValue[][] = [
       [1, "plain"],
