@@ -319,7 +319,9 @@ class CsvRowFormatter {
       value.includes("\r") ||
       // A leading comment character is quoted so a reader configured with
       // `comment` keeps the row rather than dropping the line (#408).
-      (this.comment !== undefined && value.startsWith(this.comment))
+      (this.comment !== undefined && value.startsWith(this.comment)) ||
+      // A leading U+FEFF is read back as a byte-order mark and stripped.
+      value.startsWith("\uFEFF")
 
     if (!needsQuoting) {
       return value

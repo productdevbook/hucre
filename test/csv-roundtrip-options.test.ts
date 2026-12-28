@@ -166,6 +166,35 @@ describe("comment character on write", () => {
   })
 })
 
+// ── leading byte-order mark ──────────────────────────────────────────
+
+describe("a value that starts with U+FEFF", () => {
+  // parseCsv strips a leading byte-order mark by default (skipBom), so an
+  // unquoted first cell that starts with one lost that character.
+  it("is quoted so the reader keeps it", () => {
+    const rows = [
+      ["\uFEFFid", "name"],
+      ["1", "a"],
+    ]
+    const written = writeCsv(rows)
+    expect(written).toBe('"\uFEFFid",name\r\n1,a')
+    expect(parseCsv(written)).toEqual(rows)
+  })
+
+  it("keeps the mark that bom adds separate from the value", () => {
+    const rows = [["\uFEFFid"]]
+    expect(parseCsv(writeCsv(rows, { bom: true }))).toEqual(rows)
+  })
+
+  it("is quoted by the streaming writers", async () => {
+    const writer = new CsvStreamWriter()
+    writer.addRow(["\uFEFFid", "a"])
+    expect(writer.finish()).toBe('"\uFEFFid",a')
+    const out = await collect(writeCsvStream([["\uFEFFid", "a"]]))
+    expect(out).toBe('"\uFEFFid",a')
+  })
+})
+
 // ── Documented one-way options ───────────────────────────────────────
 
 describe("write options documented as one-way", () => {
