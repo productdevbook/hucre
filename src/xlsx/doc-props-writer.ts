@@ -2,6 +2,7 @@
 // Generates docProps/core.xml and docProps/app.xml for XLSX packages.
 
 import type { WorkbookProperties } from "../_types"
+import { InvalidArgumentError } from "../errors"
 import { xmlDocument, xmlElement, xmlEscape } from "../xml/writer"
 
 // ── Namespaces ──────────────────────────────────────────────────────
@@ -16,7 +17,11 @@ const NS_EXTENDED_PROPERTIES =
 
 // ── Helpers ─────────────────────────────────────────────────────────
 
-function formatW3CDTF(date: Date): string {
+function formatW3CDTF(date: Date, field: string): string {
+  // toISOString throws a bare RangeError without identifying the property.
+  if (!Number.isFinite(date.getTime())) {
+    throw new InvalidArgumentError(`properties.${field} must be a valid Date`)
+  }
   return date.toISOString().replace(/\.\d{3}Z$/, "Z")
 }
 
@@ -59,14 +64,22 @@ export function writeCoreProperties(props?: WorkbookProperties): string {
 
   if (props?.created) {
     children.push(
-      xmlElement("dcterms:created", { "xsi:type": "dcterms:W3CDTF" }, formatW3CDTF(props.created)),
+      xmlElement(
+        "dcterms:created",
+        { "xsi:type": "dcterms:W3CDTF" },
+        formatW3CDTF(props.created, "created"),
+      ),
     )
   }
 
   // Always include modified date
   const modified = props?.modified ?? new Date()
   children.push(
-    xmlElement("dcterms:modified", { "xsi:type": "dcterms:W3CDTF" }, formatW3CDTF(modified)),
+    xmlElement(
+      "dcterms:modified",
+      { "xsi:type": "dcterms:W3CDTF" },
+      formatW3CDTF(modified, "modified"),
+    ),
   )
 
   return xmlDocument(
@@ -120,7 +133,7 @@ export function writeCustomProperties(props?: WorkbookProperties): string | null
     } else if (typeof value === "boolean") {
       vtElement = xmlElement("vt:bool", undefined, value ? "true" : "false")
     } else if (value instanceof Date) {
-      vtElement = xmlElement("vt:filetime", undefined, formatW3CDTF(value))
+      vtElement = xmlElement("vt:filetime", undefined, formatW3CDTF(value, `custom.${name}`))
     } else {
       continue
     }
