@@ -79,8 +79,8 @@ async function run() {
   )
 }
 
-if (!SCENARIOS.includes(scenario)) {
-  console.error(`unknown scenario "${scenario}" — one of: ${SCENARIOS.join(", ")}`)
+if (!SCENARIOS.includes(scenario) || !Number.isSafeInteger(rowCount) || rowCount <= 0) {
+  console.error(`usage: node bench/write.mjs <${SCENARIOS.join("|")}> [rows]`)
   process.exitCode = 1
 } else {
   await run()

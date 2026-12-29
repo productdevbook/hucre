@@ -2,7 +2,7 @@
 //
 //   node bench/read.mjs [scenario] [fixture] [rows]
 //
-// The fixture is written by a child process and read here, so the read's
+// The fixture is written here and read by a child process, so the read's
 // peak RSS is not the write's. The two fixtures differ in one line — the
 // number of *distinct* strings — which is what the streaming reader's
 // memory actually tracks. See bench/README.md.
@@ -108,7 +108,9 @@ async function run() {
       [fileURLToPath(import.meta.url), scenario, fixture, String(rowCount)],
       { stdio: "inherit", env: { ...process.env, HUCRE_BENCH_READY: "1" } },
     )
-    process.exitCode = result.status ?? 0
+    if (result.error) throw result.error
+    if (result.signal) throw new Error(`Benchmark child terminated by ${result.signal}`)
+    process.exitCode = result.status ?? 1
     return
   }
 
@@ -151,7 +153,12 @@ async function run() {
   )
 }
 
-if (!SCENARIOS.includes(scenario) || !FIXTURES.includes(fixture)) {
+if (
+  !SCENARIOS.includes(scenario) ||
+  !FIXTURES.includes(fixture) ||
+  !Number.isSafeInteger(rowCount) ||
+  rowCount <= 0
+) {
   console.error(
     `usage: node bench/read.mjs <${SCENARIOS.join("|")}> <${FIXTURES.join("|")}> [rows]`,
   )
