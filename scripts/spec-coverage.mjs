@@ -37,7 +37,7 @@
 // Either may be omitted; the report covers what it was given.
 
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
-import { join, extname } from "node:path"
+import { join, extname, resolve } from "node:path"
 
 // ── Arguments ────────────────────────────────────────────────────────
 
@@ -50,6 +50,14 @@ const odfPath = args.get("odf")
 const outPath = args.get("out") ?? "docs/SPEC-COVERAGE.md"
 const srcDir = args.get("src") ?? "src"
 const fixturesDir = args.get("fixtures") ?? "test/fixtures"
+
+// Offline test evidence is independent of the schema vocabulary report.
+//   node scripts/spec-coverage.mjs --list-tests
+//   node scripts/spec-coverage.mjs --evidence evidence.json [--vitest vitest.json]
+if (args.has("list-tests") || args.has("evidence") || args.has("vitest")) {
+  testEvidence()
+  process.exit(process.exitCode ?? 0)
+}
 
 if (!smlPath && !odfPath) {
   console.error("usage: node scripts/spec-coverage.mjs --sml <sml.xsd> --odf <odf.rng>")
@@ -81,7 +89,7 @@ function sourceLiterals(dir) {
         const text = readFileSync(p, "utf8")
         corpusText += text + "\n"
         // A quoted literal — `case "sheetPr"` — is how a reader switches.
-        for (const m of text.matchAll(/["'`]([A-Za-z_][\w:.\-]*)["'`]/g)) exact.add(m[1])
+        for (const m of text.matchAll(/["'`]([A-Za-z_][\w:.-]*)["'`]/g)) exact.add(m[1])
         // An object key — `xmlSelfClose("calcPr", { calcId: 0 })` — is how
         // a writer emits an attribute. Missing this form reported a dozen
         // attributes hucre writes on every workbook as unknown to it.
@@ -524,3 +532,163 @@ if (odfPath) {
 
 writeFileSync(outPath, lines.join("\n"))
 console.log(`wrote ${outPath} (${lines.length} lines)`)
+
+// A clause here is a reference used in this repository. A test exercises
+// one behavior related to it. Do not infer either the number of normative
+// requirements or the correctness of the references from this inventory.
+function testEvidence() {
+  const ecma = "ECMA-376 Part 1"
+  const inventory = [
+    [ecma, "18.2.27", "writer-spec-compliance", "emits workbookProtection before bookViews"],
+    [ecma, "18.3.1.4", "xlsx-empty-cell-no-style", "is read as the same cell as one with s=0"],
+    [ecma, "18.3.1.32", "roundtrip-validation-without-type", "is read as type none"],
+    [ecma, "18.3.1.73", "row-style", "writes s and customFormat on <row>, beside the height"],
+    [
+      ecma,
+      "18.3.1.99",
+      "writer-spec-compliance",
+      "emits picture before tableParts, with sparkline extLst strictly last",
+    ],
+    [
+      ecma,
+      "18.4.8",
+      "rich-text-shared-strings",
+      "reads the rich text back from the shared string table",
+    ],
+    [ecma, "18.8.27", "indexed-color-palette", "is the 64 entries §18.8.27 defines"],
+    [
+      ecma,
+      "18.8.30",
+      "styles-parser",
+      "must let a redefined built-in id override the date-id table",
+    ],
+    [ecma, "18.18.11", "iso-date-cells", "a plain ISO date", "honours a zone the cell does name"],
+    [
+      ecma,
+      "21.2.2.30",
+      "coverage-chart-series",
+      "walks <c:bubbleSize><c:numRef><c:f> to the formula text",
+    ],
+    [
+      ecma,
+      "21.2.2.52",
+      "coverage-chart-series",
+      "requires a well-formed <c:idx> selector on every point",
+    ],
+    [
+      ecma,
+      "21.2.2.55",
+      "coverage-chart-series",
+      "requires all three ST_Err* selectors before admitting the block",
+    ],
+    [
+      ecma,
+      "21.2.2.211",
+      "coverage-chart-series",
+      "requires a recognized ST_TrendlineType before admitting the block",
+    ],
+    [
+      ecma,
+      "21.2.3.34",
+      "coverage-chart-series",
+      "reads every ST_Shape token Excel's 3-D bar UI exposes",
+    ],
+    [
+      "MS-XLSX",
+      "2.2.2",
+      "formula-future-prefix",
+      "prefixes dotted names and the dynamic-array family",
+    ],
+    ["MS-XLSB", "2.5.9", "xlsb-short-records", "a styled cell, which uses the full record form"],
+    ["MS-XLSB", "2.5.10", "xlsb-short-records", "carries each cell type through its short form"],
+    [
+      "MS-XLS",
+      "2.4.265",
+      "coverage-binary-formats",
+      "decodes every SST string flavour, including one split across CONTINUE",
+    ],
+    ["ODF", "3.3", "ods-third-party", "does not put mimetype first, and hucre reads it anyway"],
+    ["XML 1.0", "2.3", "xml-names", "round-trips a non-ASCII name through the reader"],
+    ["XML 1.0", "2.11", "xml-eol-normalization", "CRLF becomes LF", "a lone CR becomes LF"],
+  ]
+  const path = (name) => `test/${name}.test.ts`
+  if (args.has("list-tests")) {
+    if (process.argv.length !== 3) throw new Error("Use --list-tests on its own")
+    for (const file of new Set(inventory.map(([, , name]) => path(name)))) console.log(file)
+    return
+  }
+  const output = args.get("evidence")
+  const results = args.get("vitest")
+  if (
+    !output ||
+    output.startsWith("--") ||
+    (args.has("vitest") && !results) ||
+    args.size !== (results ? 2 : 1) ||
+    process.argv.length !== 2 + args.size * 2
+  ) {
+    throw new Error(
+      "usage: node scripts/spec-coverage.mjs --evidence evidence.json [--vitest vitest.json]",
+    )
+  }
+  const report = results ? JSON.parse(readFileSync(results, "utf8")) : undefined
+  const clauses = inventory.map(([standard, clause, name, ...titles]) => {
+    const file = path(name)
+    const source = readFileSync(file, "utf8").split("\n")
+    const citations = source.flatMap((line, i) =>
+      [...line.matchAll(/§([\d.]*\d)/g)].some((m) => m[1] === clause) ? [i + 1] : [],
+    )
+    if (!citations.length) throw new Error(`Missing §${clause} reference in ${file}`)
+    const suites =
+      report?.testResults.filter((suite) => resolve(suite.name) === resolve(file)) ?? []
+    const tests = titles.map((title) => {
+      const lines = source.flatMap((line, i) =>
+        line.trimStart().startsWith(`it(${JSON.stringify(title)},`) ? [i + 1] : [],
+      )
+      if (lines.length !== 1) throw new Error(`Expected one test named "${title}" in ${file}`)
+      const matches = suites.flatMap((suite) =>
+        suite.assertionResults.filter((t) => t.title === title),
+      )
+      // Ambiguous matches, skipped tests and missing results give no pass evidence.
+      const status = matches.some((t) => t.status === "failed")
+        ? "failed"
+        : matches.length === 1 && matches[0].status === "passed"
+          ? "passed"
+          : "unverified"
+      return { file, title, line: lines[0], status }
+    })
+    const status = tests.some((t) => t.status === "failed")
+      ? "failed"
+      : tests.every((t) => t.status === "passed")
+        ? "passed"
+        : "unverified"
+    return { standard, clause, citations, tests, status }
+  })
+  function summarize(rows) {
+    const tests = rows.flatMap((row) => row.tests)
+    const count = (list, status) => list.filter((item) => item.status === status).length
+    return {
+      clauses: rows.length,
+      mappings: tests.length,
+      passed: count(tests, "passed"),
+      failed: count(tests, "failed"),
+      unverified: count(tests, "unverified"),
+      passedClauses: count(rows, "passed"),
+      failedClauses: count(rows, "failed"),
+      unverifiedClauses: count(rows, "unverified"),
+    }
+  }
+  const summary = summarize(clauses)
+  const standards = new Set(clauses.map((row) => row.standard))
+  const byStandard = Object.fromEntries(
+    [...standards].map((s) => [s, summarize(clauses.filter((row) => row.standard === s))]),
+  )
+  const scope =
+    "Selected clause citations in repository tests. A passed clause means all mapped tests passed in the supplied Vitest report. Full standards coverage and conformance are unmeasured."
+  const runSuccess = results ? report?.success === true : null
+  writeFileSync(
+    output,
+    JSON.stringify({ schemaVersion: 1, scope, runSuccess, summary, byStandard, clauses }, null, 2) +
+      "\n",
+  )
+  if (results && (summary.failed || summary.unverified || !runSuccess)) process.exitCode = 1
+}
