@@ -8,6 +8,65 @@ and [ODF validation](../scripts/validate-odf.mjs) check selected generated
 parts against schemas. Each answers a different question. None supplies
 a denominator for all requirements of a standard.
 
+## Reading a CI run
+
+Open the [CI runs for v2](https://github.com/productdevbook/hucre/actions/workflows/ci.yml?query=branch%3Av2)
+and select a commit. Its summary and `compatibility-<sha>` artifact separate four measures.
+
+| Question                               | Evidence                                                                             | How to count what remains                                                                                                                        |
+| -------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Did the selected behaviors pass?       | `clauses.json` lists each mapped test and standard reference.                        | Subtract passed clauses from selected clauses. Unmapped requirements have no count yet.                                                          |
+| Are the generated parts valid?         | `xlsx-parts.json` and `ods-parts.json` list individual parts.                        | Inspect failures and exclusions separately. The OOXML suite uses Transitional schemas. The ODF run omits ID/IDREF checking.                      |
+| Which schema names need investigation? | `sml.json` and `odf.json` compare declarations with source and fixtures.             | Start with the two `*-review.json` files. They list names in real samples with no source match. A match can occur in comments or unrelated code. |
+| Which applications ran?                | `compatibility.md` and `compatibility.json` show the consumer, scope and job result. | Check skipped jobs independently. Visual review stays unverified and full conformance stays null.                                                |
+
+To expand the selection, link a specific version and clause to a focused
+test in [the inventory](../scripts/spec-coverage.mjs). Verify the failure
+case as well as a positive example. Keep the report with the commit so
+a changed denominator is visible. Reproduce the behavior check locally with
+
+```sh
+bun x vitest run --reporter=json --outputFile=spec-tests.json $(node scripts/spec-coverage.mjs --list-tests)
+node scripts/spec-coverage.mjs --vitest spec-tests.json --evidence clauses.json
+```
+
+The `excel-fixtures-<sha>` artifact contains batch, edited, stream and
+incremental XLSX files plus `CHECKLIST.md`. Record the Excel build, any
+repair warning, chart appearance and recalculated values after reopening.
+For the automated desktop check use a dedicated interactive Windows runner
+with licensed Excel, VBScript and labels `self-hosted`, `Windows`, `X64` and
+`hucre-excel`. Restrict it to trusted code and set repository variable
+`HUCRE_EXCEL_RUNNER=true` only when available. The job runs on pushes
+only. A skipped job leaves `allJobsPassed` false.
+
+## Snapshot at 3c79037
+
+[CI run 52491456364](https://github.com/productdevbook/hucre/actions/runs/52491456364)
+recorded 49 of 49 selected clauses passing from 45 tests and 52 mappings.
+The [report](https://github.com/productdevbook/hucre/actions/runs/52491456364/artifacts/18132606615)
+contains 144 valid XLSX parts, one excluded VML drawing and 15 valid ODS
+parts. The [desktop samples](https://github.com/productdevbook/hucre/actions/runs/52491456364/artifacts/18132430984)
+still need an Excel run. CI artifacts expire. Use the same workflow to
+regenerate the evidence.
+
+| Schema                 |       Source mentions | No match | In fixtures without a match | Distinct names to investigate |
+| ---------------------- | --------------------: | -------: | --------------------------: | ----------------------------: |
+| SpreadsheetML          | 1,317 / 2,117 (62.2%) |      800 |                          30 |                            22 |
+| ODF spreadsheet subset |     156 / 377 (41.4%) |      221 |                           8 |                             8 |
+
+A name such as `tabSelected` occurs under more than one schema type.
+Check its XML parent before assigning a gap to a feature. For each
+candidate compare a freshly generated export and a saved edit of an
+existing file. An opaque part may survive the edit without parser support.
+
+| Review first            | Candidates from the reports                                                                                                                                             | Observable behavior                                                                                            |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Text and dates          | `quotePrefix`, `table:null-year`                                                                                                                                        | Compare the stored type and displayed text of a leading-zero identifier and a two-digit year.                  |
+| Formula evaluation      | `table:calculation-settings`, `table:automatic-find-labels`, `table:case-sensitive`, `table:maximum-difference`, `table:use-regular-expressions`, `table:use-wildcards` | Recalculate in Calc and compare the results with the original after changing one precedent.                    |
+| Visible state           | `activeCell`, `tabSelected`, `firstSheet`, `baseColWidth`, `outlineLevelRow`, `outlineLevelCol`, `zoomToFit`, `number:fill-character`                                   | Check the selected sheet, active cell, outline levels, widths and displayed padding after reopen.              |
+| Other workbook settings | `minimized`, `showHorizontalScroll`, `showVerticalScroll`, `showSheetTabs`, `tabRatio`, `pivotButton`, `autoFilterDateGrouping`                                         | Compare window controls, pivot controls and date filters in the original application.                          |
+| Producer metadata       | `fileVersion`, `appName`, `lastEdited`, `lowestEdited`, `rupBuild`, `filterPrivacy`, `defaultThemeVersion`                                                              | Record which values survive a save and which are intentionally regenerated. Check privacy behavior separately. |
+
 ## Review of the original 21 mappings
 
 The review retained 20 clause references after correcting three identifiers.
@@ -46,13 +105,13 @@ Existing adjacent tests make useful starting points. Test a valid input
 and the smallest change that would expose a silent loss. Record expected
 values independently of Hücre's output.
 
-| Area                                                                 | Existing evidence                                                                                                         | Missing check and acceptance criterion                                                                                                                                                                                                                |
-| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| OOXML packaging and markup compatibility, [ECMA-376 Parts 2–4][ecma] | [Strict relationship matching](../test/reader-parity.test.ts) and [OOXML examples](../test/ooxml-spec-compliance.test.ts) | Add packages with an unsupported `mc:Choice` and an equivalent fallback containing distinguishable values. Both readers must return exactly the expected branch. Repeat with a supported choice and verify no duplicate rows.                         |
-| SpreadsheetML styles and DrawingML                                   | [Row styles](../test/row-style.test.ts) and [chart round trips](../test/chart-roundtrip.test.ts)                          | Open a workbook with a format ID override and a bubble chart in Excel and Calc. Record displayed text, source ranges and bubble sizes before and after a value edit. Verify rendered changes independently of XML order.                              |
-| [ODF 1.3 Part 3][odf-schema]                                         | [Workbook names](../test/ods-named-ranges.test.ts) and [column styles](../test/ods-column-default-style.test.ts)          | Add a Calc workbook with two sheet-local names sharing a spelling and a column inheriting a named style from `styles.xml`. Check the resolved ranges and rendered formats after editing an unrelated cell. Track unsupported preservation explicitly. |
-| [OpenFormula, ODF 1.3 Part 4][formula]                               | [Formula serialization](../test/ods-formula-richtext.test.ts)                                                             | Use Calc to recalculate a formula spanning quoted sheet names and a scoped name after editing its precedent. Assert the new cached value and formula references on reopen.                                                                            |
-| [Excel implementation notes][office] and [MS-XLSX formulas][xlsx]    | [Dynamic array metadata](../test/formulas-advanced.test.ts) and [future prefixes](../test/formula-future-prefix.test.ts)  | Recalculate a dynamic array in desktop Excel with a blocked spill, then clear the obstruction. Check the error, recovered range, saved values and any repair log after reopening.                                                                     |
+| Area                                                              | Existing evidence                                                                                                                          | Missing check and acceptance criterion                                                                                                                                            |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| OOXML markup compatibility, [ECMA-376 Part 3][ecma]               | [Worksheet branch selection](../test/xlsx-alternate-content.test.ts) checks choices and fallbacks in both readers.                         | Check alternate content outside worksheets and account for extension namespaces before broadening the supported set.                                                              |
+| SpreadsheetML styles and DrawingML                                | [Bubble chart edit](../scripts/office-roundtrip.mjs) checks references and color in Calc and ONLYOFFICE using a converted scatter fixture. | Compare rendered bubble sizes and displayed format overrides before and after a value edit in Excel and Calc.                                                                     |
+| [ODF 1.3 Part 3][odf-schema]                                      | [Local names](../test/ods-named-ranges.test.ts) and [column styles](../test/ods-column-default-style.test.ts)                              | Preserve a relative range with a non-A1 base. Verify a column inheriting a named style from styles.xml after an unrelated edit.                                                   |
+| [OpenFormula, ODF 1.3 Part 4][formula]                            | [Calc recalculation](../scripts/libreoffice.mjs) checks quoted sheet names, a global name and two local names after a quantity edit.       | Check formula names and references across sheet renames, including an escaped apostrophe.                                                                                         |
+| [Excel implementation notes][office] and [MS-XLSX formulas][xlsx] | [Dynamic array metadata](../test/formulas-advanced.test.ts) and [future prefixes](../test/formula-future-prefix.test.ts)                   | Recalculate a dynamic array in desktop Excel with a blocked spill, then clear the obstruction. Check the error, recovered range, saved values and any repair log after reopening. |
 
 ## Application evidence
 
@@ -62,8 +121,9 @@ input fixture, operation, expected result and observed result for each run.
 Keep skipped checks visible when an application is unavailable.
 
 - **Excel desktop.** Run [the Excel harness](../scripts/excel.mjs) with Excel installed. Capture repair warnings and inspect chart layout after resave. The Open XML SDK path checks package structure and programmatic edits.
-- **Calc and ONLYOFFICE.** Extend [the edit and reopen cases](../scripts/office-roundtrip.mjs) with the ODF and chart examples above. Record UI recalculation separately from cached values returned by a converter. Retain the existing Sales chart observations as evidence for that example alone.
-- **Other consumers.** There is no comparable reviewed run here for Gnumeric, Apple Numbers or Google Sheets. Before claiming compatibility, use a non-sensitive fixture and record imported types, date epoch, formula results and references after export and reopen.
+- **Calc and ONLYOFFICE.** Extend [the edit and reopen cases](../scripts/office-roundtrip.mjs) with visual comparisons of the bubble chart. Record UI recalculation separately from cached values returned by a converter. Retain the existing Sales chart observations as evidence for that example alone.
+- **Gnumeric.** [The conversion test](../scripts/gnumeric.mjs) seeds incorrect cached totals in both formats and requires ssconvert to recalculate the expected values. Check styles and chart rendering separately.
+- **Other consumers.** There is no comparable reviewed run here for Apple Numbers or Google Sheets. Before claiming compatibility, use a non-sensitive fixture and record imported types, date epoch, formula results and references after export and reopen.
 
 [ecma]: https://ecma-international.org/publications-and-standards/standards/ecma-376/
 [workbook]: https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.sheets?view=openxml-3.0.1

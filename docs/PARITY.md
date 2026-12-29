@@ -342,9 +342,8 @@ An error result and a text result are told apart. Both hold a string in
 the error, so the token alone cannot say which it is. A cached `t="e"`
 result now reads with `formulaResultType: "error"`, and the writer emits
 `t="e"` for it rather than `t="str"`; before #599 every error result was
-written back as text. `writeXlsxStream` has no way to say a streamed
-formula's result is an error, so it still writes string results as
-`t="str"`.
+written back as text. Set `formulaResultType: "error"` on a streamed formula
+cell to write a recognized error cache. Unmarked string results stay text.
 
 The flag is honoured only when the cached string is a known error token
 (the standard seven plus `#GETTING_DATA`, `#SPILL!`, `#CALC!`, `#FIELD!`,
@@ -807,8 +806,8 @@ and a custom `m/d/yyyy` loses the locale behaviour on those id-14 cells.
 
 ## ODS
 
-ODS reads and writes the same narrow model, so **ODS → ODS is lossless**.
-The loss is in conversion _into_ ODS from a format that models more.
+An ODS round trip preserves only the modeled fields. Saving a workbook
+can discard content even if the input and output are both ODS.
 
 Carried: cell values, formulas (including cross-sheet references), merges,
 hyperlinks on any cell type, rich text, multi-section number formats,
@@ -822,13 +821,13 @@ formatting, auto-filter, tables, images, page setup, sheet protection,
 tab colour, hidden sheets, and `time` cells (which read back as the raw
 ISO duration string).
 
-Named ranges left that list: `<table:named-expressions>` carries them
-both ways. Only workbook-level ones — ODF scopes a name to a sheet by
-putting the block inside that `<table:table>`, which `NamedRange.scope`
-could drive and does not yet, so a scoped name is written as a workbook
-one. A `<table:named-expression>` — a formula rather than a range — has
-no field in `NamedRange` to land in and is skipped rather than
-half-read.
+Workbook and sheet-local ranges use `<table:named-expressions>`.
+A local block belongs to the table identified by `NamedRange.scope`.
+Names on different sheets may share a spelling. A sheet filter leaves
+the name inventory intact. The writer omits a local name if its owner
+is absent. It anchors local relative references at the owner's A1.
+Other base cells and formula names (`<table:named-expression>`) are
+outside the model.
 
 Number format is carried, but not every Excel code has an ODF spelling.
 These do not survive intact. Every row was measured through the round
