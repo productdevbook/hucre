@@ -117,6 +117,25 @@ describe("writeComments", () => {
     expect(result!.vmlXml).toContain('ObjectType="Note"')
   })
 
+  // ISO/IEC 29500-1 (1st ed.) §14.4.2.3 uses zero-based anchor coordinates.
+  it("keeps VML comment boxes inside the worksheet without moving their target cells", () => {
+    for (const [row, col, top, left, ref] of [
+      [0, 0, 0, 1, "A1"],
+      [1048575, 16383, 1048571, 16381, "XFD1048576"],
+      [0, 16383, 0, 16381, "XFD1"],
+      [1048575, 0, 1048571, 1, "A1048576"],
+    ] as const) {
+      const result = writeComments(new Map([[`${row},${col}`, { comment: { text: "Note" } }]]), 0)!
+      expect(result.commentsXml).toContain(`ref="${ref}"`)
+      expect(result.vmlXml).toContain(`<x:Row>${row}</x:Row>`)
+      expect(result.vmlXml).toContain(`<x:Column>${col}</x:Column>`)
+      expect(result.vmlXml).toContain(
+        `<x:Anchor>${left},15,${top},2,${left + 2},31,${top + 4},4</x:Anchor>`,
+      )
+      expect(result.vmlXml).toContain(`margin-left:${left * 48}pt;margin-top:${top * 15}pt`)
+    }
+  })
+
   it("generates VML with correct positions for multiple comments", () => {
     const cells = new Map<string, Partial<Cell>>()
     cells.set("0,0", {

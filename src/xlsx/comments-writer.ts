@@ -2,6 +2,7 @@
 // Generates xl/commentsN.xml and xl/drawings/vmlDrawingN.vml for XLSX.
 
 import type { Cell } from "../_types"
+import { MAX_COL_INDEX, MAX_ROW_INDEX } from "../limits"
 import { xmlDocument, xmlElement, xmlEscape } from "../xml/writer"
 import { cellRef } from "../_cell-address"
 
@@ -135,17 +136,16 @@ function buildVmlDrawing(
     const entry = entries[i]
     const shapeId = baseShapeId + i
 
-    // Calculate anchor position:
-    // Anchor format: leftCol, leftColOffset, topRow, topRowOffset, rightCol, rightColOffset, bottomRow, bottomRowOffset
-    // Position the comment box to the right of and below the cell
-    const anchorCol = entry.col + 1
-    const anchorRow = entry.row
+    // Shift the whole box inward at sheet edges so both anchor corners
+    // stay on the grid. The note still belongs to the original cell.
+    const anchorCol = Math.min(entry.col + 1, MAX_COL_INDEX - 2)
+    const anchorRow = Math.min(entry.row, MAX_ROW_INDEX - 4)
     const rightCol = anchorCol + 2
     const bottomRow = anchorRow + 4
 
-    // Calculate margin-left based on column position (approximate: 48pt per column)
-    const marginLeft = (entry.col + 1) * 48
-    const marginTop = entry.row * 15
+    // Approximate default column width and row height in points.
+    const marginLeft = anchorCol * 48
+    const marginTop = anchorRow * 15
 
     parts.push(
       `<v:shape id="_x0000_s${shapeId}" type="#_x0000_t202"`,
