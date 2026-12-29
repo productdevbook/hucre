@@ -10,6 +10,15 @@ on:
       - "src/_opened-values.ts"
       - "src/xlsx/roundtrip.ts"
       - "src/xlsx/cell-decoder.ts"
+      - "src/xlsx/alternate-content.ts"
+      - "src/xlsx/row-resolution.ts"
+      - "src/xlsx/cell-overrides.ts"
+      - "src/xlsx/font-reader.ts"
+      - "src/xlsx/stream-reader.ts"
+      - "src/xlsx/worksheet.ts"
+      - "src/ods/reader.ts"
+      - "src/ods/stream.ts"
+      - "src/ods/writer.ts"
       - ".github/workflows/v2-bench.yml"
 
 permissions:

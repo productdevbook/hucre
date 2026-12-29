@@ -342,7 +342,7 @@ const REVIEWED_ODF = new Map(
 
     // Worth attention, and open.
     "table:named-expressions":
-      "read and written since #557, workbook-level. ODF scopes a name to a sheet by putting the block inside that `<table:table>`, which is not done yet; `<table:named-expression>` — a formula rather than a range — has no field to land in",
+      "workbook and sheet-local ranges are supported. Formula names and arbitrary relative base cells remain outside the model",
     "table:default-cell-style-name":
       "read since #558 — a column's default fills in for cells that name no style of their own, which is where LibreOffice puts a column's number format. A column naming a style from `styles.xml` still resolves to nothing, and `PARITY.md` says so",
   }),
@@ -648,6 +648,24 @@ function testEvidence() {
       "9.1.9",
       "ods-stream-parity",
       "reads print headers and nested row groups in order without annotation text",
+    ],
+    [
+      odf,
+      "9.4.11",
+      "ods-named-ranges",
+      "keeps identically named ranges local to each sheet even with a sheet filter",
+    ],
+    [
+      odf,
+      "9.4.12",
+      "ods-named-ranges",
+      "writes local named ranges after their table rows and before the table closes",
+    ],
+    [
+      odf,
+      "19.597.8",
+      "ods-named-ranges",
+      "anchors a relative local range at A1 on its owning sheet",
     ],
     [odf, "19.371", "ods", "writes boolean cells with office:boolean-value attribute"],
     [odf, "19.374", "ods", "writes date cells with office:date-value attribute in ISO 8601 format"],
