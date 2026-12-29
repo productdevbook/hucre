@@ -15,7 +15,9 @@ import type {
   RichTextRun,
 } from "../_types"
 import { ZipWriter } from "../zip/writer"
-import { validPropertyDate, validateSheetNames } from "../_validate"
+import { validPropertyDate, validateColumnIndex, validateSheetNames } from "../_validate"
+import { MAX_ROW_INDEX } from "../limits"
+import { InvalidArgumentError } from "../errors"
 import { unwrapCellValue } from "../xlsx/hyperlink"
 import {
   dropIllegalXmlChars,
@@ -1076,7 +1078,10 @@ export function cellToOds(
 // ── Merge helpers ───────────────────────────────────────────────────
 
 /** Build a set of covered cell positions from merge ranges */
-function buildMergeMap(merges: MergeRange[] | undefined): {
+function buildMergeMap(
+  merges: MergeRange[] | undefined,
+  lastCols: Map<number, number>,
+): {
   /** Cells that are the start of a merge: "row,col" → { colSpan, rowSpan } */
   starts: Map<string, { colSpan: number; rowSpan: number }>
   /** Cells covered by a merge (not the start cell) */
@@ -1093,6 +1098,7 @@ function buildMergeMap(merges: MergeRange[] | undefined): {
     starts.set(`${m.startRow},${m.startCol}`, { colSpan, rowSpan })
 
     for (let r = m.startRow; r <= m.endRow; r++) {
+      if (m.endCol > (lastCols.get(r) ?? -1)) lastCols.set(r, m.endCol)
       for (let c = m.startCol; c <= m.endCol; c++) {
         if (r === m.startRow && c === m.startCol) continue
         covered.add(`${r},${c}`)
@@ -1111,33 +1117,15 @@ function rowToOds(
   sheet: WriteSheet,
   mergeMap: { starts: Map<string, { colSpan: number; rowSpan: number }>; covered: Set<string> },
   styleCollector: StyleCollector,
-  maxCol: number,
+  lastExtraCol: number,
 ): string {
   const cellElements: string[] = []
 
-  // We need to emit cells for the full width including merge-covered columns
-  const effectiveMax = Math.max(row.length - 1, maxCol)
-
-  // Find the last column that has meaningful content (value, merge start, covered cell)
+  // Trim only plain trailing blanks. Overrides and covered cells may
+  // extend a row beyond its last value, even on a sheet with no grid.
   let lastMeaningful = row.length - 1
-  while (
-    lastMeaningful >= 0 &&
-    (row[lastMeaningful] === null || row[lastMeaningful] === undefined)
-  ) {
-    lastMeaningful--
-  }
-  // Also consider merge starts, covered cells, and per-cell overrides
-  // beyond the last data value. An override carries a formula, a style or
-  // a comment that the row array cannot express, so stopping at the last
-  // non-null value dropped it silently — and the XLSX writer grows its
-  // grid for exactly this case, so one WriteSheet produced different
-  // documents per format. See #393.
-  for (let c = lastMeaningful + 1; c <= effectiveMax; c++) {
-    const key = `${rowIndex},${c}`
-    if (mergeMap.starts.has(key) || mergeMap.covered.has(key) || sheet.cells?.has(key)) {
-      lastMeaningful = c
-    }
-  }
+  while (lastMeaningful > lastExtraCol && row[lastMeaningful] == null) lastMeaningful--
+  lastMeaningful = Math.max(lastMeaningful, lastExtraCol)
 
   let i = 0
   while (i <= lastMeaningful) {
@@ -1259,47 +1247,33 @@ function writeContentXml(options: WriteOptions): string {
       }
     }
 
-    // Grow the grid to reach any per-cell override that sits past the
-    // last row. The row loop below iterates `rows`, so an override at a
-    // higher row index was never visited — the row-wise half of the same
-    // defect as the trailing-column case in serializeRow. See #393.
-    if (sheet.cells && sheet.cells.size > 0) {
-      let maxOverrideRow = -1
+    // Track the last merge or override each row must retain when trimmed.
+    // Using the sheet width here misses overrides beyond the grid and
+    // makes every short row scan to the end of the widest one.
+    const lastCols = new Map<number, number>()
+    const merges = toRanges(sheet.merges)
+    const mergeMap = buildMergeMap(merges, lastCols)
+    let rowCount = rows.length
+    let colCount = 0
+    for (const row of rows) colCount = Math.max(colCount, row.length)
+    for (const merge of merges ?? []) {
+      rowCount = Math.max(rowCount, merge.endRow + 1)
+      colCount = Math.max(colCount, merge.endCol + 1)
+    }
+    if (sheet.cells) {
       for (const key of sheet.cells.keys()) {
         const comma = key.indexOf(",")
         if (comma === -1) continue
         const r = Number(key.slice(0, comma))
-        if (Number.isInteger(r) && r > maxOverrideRow) maxOverrideRow = r
-      }
-      if (maxOverrideRow >= rows.length) {
-        if (rows === sheet.rows) rows = [...rows]
-        while (rows.length <= maxOverrideRow) rows.push([])
-      }
-    }
-
-    // A `WriteSheet` merge may be an A1 string; normalise once, here,
-    // rather than at each of the three places below. See #474.
-    const merges = toRanges(sheet.merges)
-
-    // Build merge map
-    const mergeMap = buildMergeMap(merges)
-
-    // Determine column count (max width across all rows, considering merges)
-    let colCount = 0
-    for (const row of rows) {
-      if (row.length > colCount) colCount = row.length
-    }
-    if (merges) {
-      for (const m of merges) {
-        if (m.endCol + 1 > colCount) colCount = m.endCol + 1
-      }
-    }
-
-    // Determine max row needed (considering merges)
-    let rowCount = rows.length
-    if (merges) {
-      for (const m of merges) {
-        if (m.endRow + 1 > rowCount) rowCount = m.endRow + 1
+        const c = Number(key.slice(comma + 1))
+        if (!Number.isInteger(r) || r < 0) continue
+        if (r > MAX_ROW_INDEX)
+          throw new InvalidArgumentError(`Row index ${r} exceeds the sheet grid`)
+        validateColumnIndex(c)
+        if (rows[r]?.[c] != null) continue
+        rowCount = Math.max(rowCount, r + 1)
+        colCount = Math.max(colCount, c + 1)
+        if (c > (lastCols.get(r) ?? -1)) lastCols.set(r, c)
       }
     }
 
@@ -1316,10 +1290,24 @@ function writeContentXml(options: WriteOptions): string {
       }
     }
 
-    // Emit rows (extend to cover merged rows beyond data)
+    const emptyRow: CellValue[] = []
     for (let r = 0; r < rowCount; r++) {
-      const row = r < rows.length ? rows[r] : []
-      children.push(rowToOds(row, r, sheet, mergeMap, styleCollector, colCount - 1))
+      // A distant cell can leave a gap of nearly a million rows. Keep
+      // their positions without buffering one XML element per empty row.
+      if (r >= rows.length && !lastCols.has(r)) {
+        const first = r
+        while (r + 1 < rowCount && !lastCols.has(r + 1)) r++
+        if (r > first) {
+          children.push(
+            xmlElement("table:table-row", { "table:number-rows-repeated": String(r - first + 1) }, [
+              xmlSelfClose("table:table-cell"),
+            ]),
+          )
+          continue
+        }
+      }
+      const row = rows[r] ?? emptyRow
+      children.push(rowToOds(row, r, sheet, mergeMap, styleCollector, lastCols.get(r) ?? -1))
     }
 
     sheetXmlParts.push(children)
