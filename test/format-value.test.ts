@@ -110,6 +110,34 @@ describe("formatValue — Percentage", () => {
   })
 })
 
+// ── Time rounding ───────────────────────────────────────────────────
+
+describe("formatValue — time rounding", () => {
+  const SECOND = 1 / 86_400
+
+  it("rounds to the nearest second", () => {
+    expect(formatValue(0.5 + 0.6 * SECOND, "hh:mm:ss")).toBe("12:00:01")
+    expect(formatValue(0.5 + 0.4 * SECOND, "hh:mm:ss")).toBe("12:00:00")
+  })
+
+  it("carries a rounded second into the minute, hour and day", () => {
+    expect(formatValue(0.99999999, "hh:mm:ss")).toBe("00:00:00")
+    expect(formatValue(45351.99999999, "yyyy-mm-dd hh:mm:ss")).toBe("2024-03-01 00:00:00")
+  })
+
+  it("rounds elapsed totals the same way as the clock fields", () => {
+    expect(formatValue(59.99999996 * SECOND, "[mm]:ss")).toBe("01:00")
+    expect(formatValue(1.5 + 0.6 * SECOND, "[h]:mm:ss")).toBe("36:00:01")
+    expect(formatValue(1.5 + 0.6 * SECOND, "[ss]")).toBe("129601")
+  })
+
+  it("rounds to the displayed fraction of a second", () => {
+    expect(formatValue(0.5 + 0.44 * SECOND, "hh:mm:ss.0")).toBe("12:00:00.4")
+    expect(formatValue(0.5 + 0.46 * SECOND, "hh:mm:ss.0")).toBe("12:00:00.5")
+    expect(formatValue(0.5 + 0.96 * SECOND, "hh:mm:ss.0")).toBe("12:00:01.0")
+  })
+})
+
 // ── Scientific Notation ─────────────────────────────────────────────
 
 describe("formatValue — Scientific", () => {
