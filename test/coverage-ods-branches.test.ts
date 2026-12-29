@@ -1416,3 +1416,29 @@ describe("readOdsObjects / writeOdsObjects", () => {
     ])
   })
 })
+
+// ODF 1.3 Part 3 §19.679.3 repeats the cell, not the first column's default.
+it("resolves column defaults within repeated cells and trims unstyled tails", async () => {
+  const styles =
+    '<style:style style:name="B" style:family="table-cell"><style:text-properties fo:font-weight="bold"/></style:style>'
+  const bytes = await odsFile({
+    content: contentXml(
+      `<table:table table:name="S">
+    <table:table-column/><table:table-column table:default-cell-style-name="B"/><table:table-column/>
+    <table:table-row><table:table-cell table:number-columns-repeated="3" office:value-type="float" office:value="7"/></table:table-row>
+    <table:table-row><table:table-cell table:number-columns-repeated="16384"/></table:table-row>
+    <table:table-row><table:table-cell table:number-columns-repeated="3" table:style-name="unknown" office:value-type="float" office:value="2"/></table:table-row>
+    </table:table>`,
+      styles,
+    ),
+  })
+  const sheet = (await readOds(bytes, { readStyles: true, maxTotalCells: 9 })).sheets[0]!
+  expect(sheet.rows).toEqual([
+    [7, 7, 7],
+    [null, null],
+    [2, 2, 2],
+  ])
+  expect([...sheet.cells!.keys()]).toEqual(["0,1", "1,1"])
+  expect(sheet.cells!.get("0,1")!.style?.font?.bold).toBe(true)
+  expect((await readOds(bytes)).sheets[0]!.rows).toEqual([[7, 7, 7], [], [2, 2, 2]])
+})

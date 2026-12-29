@@ -472,26 +472,20 @@ function odsFormulaToExcel(formula: string): string {
 
 // ── Content XML Parsing ─────────────────────────────────────────────
 
-/**
- * The default cell style of each column, expanded by its repeat count.
- *
- * `table:default-cell-style-name` names an automatic style in
- * `content.xml`, which this reader parses — so the format it points at is
- * reachable. A column naming a style from `styles.xml` instead
- * (LibreOffice writes `"Default"` on the columns it did not format)
- * resolves to nothing, which is the right answer: that style *is* the
- * absence of formatting, and `PARITY.md` records that `styles.xml` is not
- * opened.
- */
-function readColumnDefaultStyles(table: XmlElement): Array<string | undefined> {
-  const out: Array<string | undefined> = []
+// Keep only resolved defaults. A repeated cell may span columns with
+// different styles, so resolve its fallback by destination column.
+function readColumnDefaultStyles(table: XmlElement, styles: Map<string, OdsStyleDef>) {
+  const out: OdsStyleDef[] = []
+  let index = 0
   for (const column of findChildren(table, "table-column")) {
-    const style = column.attrs["table:default-cell-style-name"]
-    const repeat = Math.min(
-      Math.max(Number(column.attrs["table:number-columns-repeated"] ?? "1") || 1, 1),
+    const style = styles.get(column.attrs["table:default-cell-style-name"]!)
+    const end = Math.min(
       MAX_COL_INDEX + 1,
+      index + (Math.ceil(Number(column.attrs["table:number-columns-repeated"])) || 1),
     )
-    for (let i = 0; i < repeat && out.length <= MAX_COL_INDEX; i++) out.push(style)
+    if (style) for (let i = index; i < end; i++) out[i] = style
+    index = Math.max(index + 1, end)
+    if (index > MAX_COL_INDEX) break
   }
   return out
 }
@@ -593,7 +587,8 @@ function parseContentXml(
     // where `ce1` names the data style. A date column's `yyyy-mm-dd` lives
     // there and nowhere else, so a document read without this came back
     // with its values and none of its formats. See #464.
-    const columnDefaultStyles = readColumnDefaultStyles(table)
+    const defaults = readStyles ? readColumnDefaultStyles(table, styleDefs) : []
+    const padding = styleDefs.get("Default")
 
     let pendingEmptyRows = 0
     let maxWidth = 0
@@ -622,13 +617,13 @@ function parseContentXml(
         repeat: number
         colSpan: number
         rowSpan: number
-        styleName?: string
+        // Undefined inherits the column. Null suppresses inheritance.
+        style?: OdsStyleDef | null
         formula?: string
         hyperlink?: Hyperlink
       }> = []
 
-      // Which column the next entry starts at, so a cell that names no
-      // style can be given its column's default.
+      // Total width before trimming trailing empty repeats.
       let width = 0
 
       for (const child of tableRow.children) {
@@ -648,7 +643,7 @@ function parseContentXml(
           const value = decodeOdsCell(child.attrs, text)
           // A cell's own style wins; the column's default only fills in
           // for cells that named none.
-          const styleName = child.attrs["table:style-name"] ?? columnDefaultStyles[width]
+          const styleName = child.attrs["table:style-name"]
           const formulaAttr = child.attrs["table:formula"]
           const formula = formulaAttr ? odsFormulaToExcel(formulaAttr) : undefined
           cellEntries.push({
@@ -656,12 +651,12 @@ function parseContentXml(
             repeat,
             colSpan,
             rowSpan,
-            styleName,
+            style: styleName === undefined ? undefined : (styleDefs.get(styleName) ?? null),
             formula,
             hyperlink,
           })
         } else {
-          cellEntries.push({ value: null, repeat, colSpan: 1, rowSpan: 1 })
+          cellEntries.push({ value: null, repeat, colSpan: 1, rowSpan: 1, style: null })
         }
         // Covered cells also occupy columns when resolving later default styles.
         width += repeat
@@ -673,18 +668,26 @@ function parseContentXml(
       // unknown style turns five values into 16,384 cells. See #464.
       while (cellEntries.length > 0) {
         const last = cellEntries[cellEntries.length - 1]!
-        const hasStyle = readStyles && last.styleName && styleDefs.has(last.styleName)
         if (
           last.value !== null ||
           last.colSpan !== 1 ||
           last.rowSpan !== 1 ||
-          hasStyle ||
+          (last.style && last.style !== padding) ||
           last.formula ||
           last.hyperlink
-        ) {
+        )
           break
+        const start = width - last.repeat
+        if (last.style === undefined && start < defaults.length) {
+          let end = Math.min(width, defaults.length)
+          while (end > start && (!defaults[end - 1] || defaults[end - 1] === padding)) end--
+          if (end > start) {
+            last.repeat = end - start
+            width = end
+            break
+          }
         }
-        width -= last.repeat
+        width = start
         cellEntries.pop()
       }
 
@@ -740,12 +743,8 @@ function parseContentXml(
             }
 
             // Collect cell metadata (formulas, hyperlinks, styles)
-            const hasMetadata =
-              entry.formula ||
-              entry.hyperlink ||
-              (readStyles && entry.styleName && styleDefs.has(entry.styleName))
-
-            if (hasMetadata) {
+            const style = entry.style === undefined ? defaults[col] : entry.style
+            if (entry.formula || entry.hyperlink || style) {
               const cellData: Cell = {
                 value,
                 type: entry.formula
@@ -761,12 +760,7 @@ function parseContentXml(
               if (entry.hyperlink) {
                 cellData.hyperlink = { ...entry.hyperlink }
               }
-              if (readStyles && entry.styleName) {
-                const styleDef = styleDefs.get(entry.styleName)
-                if (styleDef) {
-                  cellData.style = odsStyleToCellStyle(styleDef)
-                }
-              }
+              if (style) cellData.style = odsStyleToCellStyle(style)
 
               cells.set(`${row},${col}`, cellData)
             }
