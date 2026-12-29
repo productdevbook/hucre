@@ -1063,13 +1063,11 @@ describe("streamOdsRows — options and failure modes", () => {
       ),
   )
 
-  it("streams every sheet when the filter names sheets it cannot resolve", async () => {
-    // The SAX pass never sees table names, so a name-only filter degrades to
-    // "stream everything" rather than silently yielding nothing.
+  it("matches names and indices together without duplicating selected sheets", async () => {
     const data = await odsFile({ content: twoSheets })
     const rows: StreamRow[] = []
-    for await (const row of streamOdsRows(data, { sheets: ["Beta"] })) rows.push(row)
-    expect(rows.length).toBe(3)
+    for await (const row of streamOdsRows(data, { sheets: ["Beta", 0, "Alpha"] })) rows.push(row)
+    expect(rows.map((r) => r.values[0])).toEqual(["a1", "a2", "b1"])
   })
 
   it("restricts streaming to the requested sheet index", async () => {

@@ -6,8 +6,8 @@ import { ParseError, XmlError, ZipError } from "../errors"
 import { assertNotEncrypted, readInputToUint8Array } from "../_input"
 import { ZipReader } from "../zip/reader"
 import { createSaxDecoder, type SaxHandlers } from "../xml/parser"
-import { parseOdsDateTime } from "./reader"
-import { MAX_COL_INDEX, MAX_REPEAT_COUNT, MAX_ROW_INDEX } from "../limits"
+import { clampRepeat, decodeOdsCell } from "./cell-decoder"
+import { MAX_COL_INDEX, MAX_ROW_INDEX } from "../limits"
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
@@ -32,20 +32,6 @@ export interface OdsStreamReadOptions {
   maxDecompressedBytes?: number
 }
 
-/**
- * Resolve the sheet filter to a set of indices, or `undefined` for "all".
- *
- * Names cannot be resolved from the row stream alone — the SAX pass does
- * not surface table names — so only numeric entries are honoured for now
- * and a name-only filter falls back to streaming everything rather than
- * silently yielding nothing.
- */
-function normalizeSheetFilter(sheets: Array<number | string> | undefined): Set<number> | undefined {
-  if (!sheets || sheets.length === 0) return undefined
-  const indices = sheets.filter((s): s is number => typeof s === "number")
-  return indices.length > 0 ? new Set(indices) : undefined
-}
-
 // ── Row parser via SAX ──────────────────────────────────────────────
 
 /**
@@ -68,18 +54,19 @@ async function* parseContentRows(
     values: CellValue[]
     repeat: number
   }> = []
-  const wanted = normalizeSheetFilter(options?.sheets)
+  const wanted = options?.sheets?.length ? new Set(options.sheets) : undefined
   const maxRows = options?.maxRows ?? 0
   let emitted = 0
   const tags: string[] = []
 
   let inBody = false
-  let inSpreadsheet = false
+  let spreadsheetDepth = 0
+  let skippedTableDepth = 0
   let inTable = false
   let inRow = false
   let inCell = false
   let inP = false
-  let inAnnotation = false
+  let cellDepth = 0
 
   let sheetIndex = -1
   let currentRowIndex = -1
@@ -100,14 +87,12 @@ async function* parseContentRows(
    * line: `join("\n")` over `["a", "", "b"]` is `"a\n\nb"`.
    */
   let cellParagraphs = 0
-  let cellValueType = ""
-  let cellValue = ""
-  let cellBoolValue = ""
-  let cellDateValue = ""
+  let cellAttrs: Record<string, string> = {}
 
   const handlers: SaxHandlers = {
     onOpenTag(tag, attrs) {
       tags.push(tag)
+      if (skippedTableDepth) return
       const local = tag.includes(":") ? tag.slice(tag.indexOf(":") + 1) : tag
 
       switch (local) {
@@ -115,17 +100,25 @@ async function* parseContentRows(
           inBody = true
           break
         case "spreadsheet":
-          if (inBody) inSpreadsheet = true
+          if (inBody) spreadsheetDepth = tags.length
           break
         case "table":
-          if (inSpreadsheet) {
-            inTable = true
+          // An embedded chart can have its own data table. Only direct
+          // children of office:spreadsheet count toward sheet indices.
+          if (!spreadsheetDepth || tags.length !== spreadsheetDepth + 1) {
+            skippedTableDepth = tags.length
+          } else {
             sheetIndex++
+            inTable =
+              !wanted ||
+              wanted.has(sheetIndex) ||
+              wanted.has(attrs["table:name"] ?? `Sheet${sheetIndex + 1}`)
+            if (!inTable) skippedTableDepth = tags.length
             currentRowIndex = -1
           }
           break
         case "table-row":
-          if (inTable && (!wanted || wanted.has(sheetIndex))) {
+          if (inTable) {
             inRow = true
             // Clamp against a hostile huge number-rows-repeated on a row.
             rowRepeat = Math.min(
@@ -145,10 +138,8 @@ async function* parseContentRows(
             )
             cellText = ""
             cellParagraphs = 0
-            cellValueType = attrs["office:value-type"] ?? attrs["calcext:value-type"] ?? ""
-            cellValue = attrs["office:value"] ?? ""
-            cellBoolValue = attrs["office:boolean-value"] ?? ""
-            cellDateValue = attrs["office:date-value"] ?? ""
+            cellAttrs = attrs
+            cellDepth = tags.length
           }
           break
         case "covered-table-cell":
@@ -160,16 +151,10 @@ async function* parseContentRows(
             pendingNulls += repeat > 0 ? Math.ceil(repeat) : 0
           }
           break
-        case "annotation":
-          // A cell comment carries its own <text:p>. The batch reader
-          // takes only direct children of the cell, so folding the
-          // annotation into the value made the two readers disagree —
-          // the divergence test/ods-stream-parity.test.ts exists to
-          // catch. See #393.
-          inAnnotation = true
-          break
         case "p":
-          if (inCell && !inAnnotation) {
+          // Only direct paragraphs belong to the cell. Drawings and
+          // annotations can contain their own paragraphs.
+          if (inCell && tags.length === cellDepth + 1) {
             // A cell's paragraphs are its lines. The batch reader joins
             // them with "\n"; here the newline goes in as each paragraph
             // after the first opens. Without it a two-paragraph cell —
@@ -185,12 +170,7 @@ async function* parseContentRows(
         // the streaming and batch readers return the same string for a cell.
         case "s":
           if (inP && inCell) {
-            // Same cap as the batch reader — an uncapped text:c reaches
-            // a raw RangeError. See #363.
-            const raw = Number(attrs["text:c"] ?? "1")
-            const count =
-              !Number.isFinite(raw) || raw < 1 ? 1 : Math.min(Math.trunc(raw), MAX_REPEAT_COUNT)
-            cellText += " ".repeat(count)
+            cellText += " ".repeat(clampRepeat(attrs["text:c"]))
           }
           break
         case "line-break":
@@ -203,7 +183,7 @@ async function* parseContentRows(
     },
 
     onText(text) {
-      if (inP && inCell) {
+      if (!skippedTableDepth && inP && inCell) {
         cellText += text
       }
     },
@@ -211,25 +191,20 @@ async function* parseContentRows(
     onCloseTag(tag) {
       const expected = tags.pop()
       if (tag !== expected) throw new XmlError(`Unexpected closing tag </${tag}>`)
+      if (skippedTableDepth) {
+        if (tags.length < skippedTableDepth) skippedTableDepth = 0
+        return
+      }
 
       const local = tag.includes(":") ? tag.slice(tag.indexOf(":") + 1) : tag
 
       switch (local) {
-        case "annotation":
-          inAnnotation = false
-          break
         case "p":
-          inP = false
+          if (tags.length === cellDepth) inP = false
           break
         case "table-cell":
           if (inCell) {
-            const value = resolveCellValue(
-              cellValueType,
-              cellValue,
-              cellBoolValue,
-              cellDateValue,
-              cellText,
-            )
+            const value = decodeOdsCell(cellAttrs, cellText)
             // Calc can pad every row to the last column. Materialize
             // only the holes that precede an actual value.
             if (value === null) pendingNulls += cellRepeat > 0 ? Math.ceil(cellRepeat) : 0
@@ -261,7 +236,7 @@ async function* parseContentRows(
           inTable = false
           break
         case "spreadsheet":
-          inSpreadsheet = false
+          spreadsheetDepth = 0
           break
         case "body":
           inBody = false
@@ -295,35 +270,6 @@ async function* parseContentRows(
   } finally {
     await reader.cancel().catch(() => {})
     reader.releaseLock()
-  }
-}
-
-function resolveCellValue(
-  valueType: string,
-  value: string,
-  boolValue: string,
-  dateValue: string,
-  text: string,
-): CellValue {
-  switch (valueType) {
-    case "float":
-    case "currency":
-    case "percentage":
-      if (value) return Number(value)
-      return null
-    case "boolean":
-      if (boolValue === "true") return true
-      if (boolValue === "false") return false
-      return null
-    case "date":
-      // Same UTC reading as readOds — a streamed row must not disagree with
-      // the same file read whole. See #415.
-      if (dateValue) return parseOdsDateTime(dateValue) ?? null
-      return null
-    case "string":
-      return text || ""
-    default:
-      return text || null
   }
 }
 

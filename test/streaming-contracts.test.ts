@@ -139,13 +139,12 @@ describe("streamOdsRows input and options", () => {
     expect(rows.map((r) => r.values[0])).toEqual(["b1", "b2", "b3"])
   })
 
-  it("streams everything when the filter names no resolvable sheet", async () => {
-    // The SAX pass does not surface table names, so a name-only filter
-    // cannot be resolved. Streaming everything is the safe fallback —
-    // yielding nothing would look like an empty file.
+  it("resolves sheet names before applying maxRows and skips unknown names", async () => {
     const buf = await writeOds({ sheets: twoSheets })
-    const rows = await drain(streamOdsRows(buf, { sheets: ["Second"] }))
-    expect(rows.length).toBe(5)
+    const rows = await drain(streamOdsRows(buf, { sheets: ["Second"], maxRows: 1 }))
+    expect(rows).toEqual([{ sheetIndex: 1, index: 0, values: ["b1"] }])
+    expect(await drain(streamOdsRows(buf, { sheets: ["Other"] }))).toEqual([])
+    expect(await drain(streamOdsRows(buf, { sheets: [] }))).toHaveLength(5)
   })
 
   it("combines the filters", async () => {

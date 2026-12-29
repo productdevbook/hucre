@@ -23,6 +23,36 @@ async function odsFromContent(bodyXml: string): Promise<Uint8Array> {
 }
 
 describe("streamOdsRows — text element parity with batch reader", () => {
+  it("preserves attribute-only strings and durations in repeated cells", async () => {
+    const buf = await odsFromContent(
+      `<table:table table:name="S"><table:table-row table:number-rows-repeated="2">` +
+        `<table:table-cell office:value-type="string" office:string-value="a &amp; b" table:number-columns-repeated="2"/>` +
+        `<table:table-cell office:value-type="string" office:string-value="cached"><text:p>shown</text:p></table:table-cell>` +
+        `<table:table-cell office:value-type="time" office:time-value="PT12H30M"><text:p>12:30</text:p></table:table-cell>` +
+        `<table:table-cell office:value-type="time" office:time-value="PT2S"/>` +
+        `</table:table-row></table:table>`,
+    )
+    const expected = ["a & b", "a & b", "shown", "PT12H30M", "PT2S"]
+    const rows = []
+    for await (const row of streamOdsRows(buf)) rows.push(row.values)
+    expect((await readOds(buf)).sheets[0]!.rows).toEqual([expected, expected])
+    expect(rows).toEqual([expected, expected])
+  })
+
+  it("keeps shape text out of a cell's rich text", async () => {
+    const buf = await odsFromContent(
+      `<table:table table:name="S"><table:table-row><table:table-cell office:value-type="string">` +
+        `<draw:frame xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0">` +
+        `<draw:text-box><text:p>label</text:p></draw:text-box></draw:frame>` +
+        `<text:p>cell<text:span><text:s/>value</text:span></text:p>` +
+        `</table:table-cell></table:table-row></table:table>`,
+    )
+    const rows = []
+    for await (const row of streamOdsRows(buf)) rows.push(row.values)
+    expect((await readOds(buf)).sheets[0]!.rows).toEqual([["cell value"]])
+    expect(rows).toEqual([["cell value"]])
+  })
+
   it("expands text:s / line-break / tab like collectText", async () => {
     const buf = await odsFromContent(
       `<table:table table:name="S"><table:table-row><table:table-cell office:value-type="string">` +
@@ -87,6 +117,26 @@ describe("streamOdsRows — text element parity with batch reader", () => {
 })
 
 describe("streamOdsRows — sheet index", () => {
+  it("ignores an embedded chart data table without losing the enclosing row", async () => {
+    const buf = await odsFromContent(
+      `<table:table table:name="S"><table:table-row><table:table-cell office:value-type="string">` +
+        `<chart:chart xmlns:chart="urn:oasis:names:tc:opendocument:xmlns:chart:1.0">` +
+        `<table:table table:name="local-table"><table:table-row>` +
+        `<table:table-cell office:value-type="float" office:value="42"/>` +
+        `</table:table-row></table:table></chart:chart>` +
+        `<text:p>outer</text:p></table:table-cell></table:table-row></table:table>` +
+        `<table:table><table:table-row><table:table-cell office:value-type="float" office:value="7"/>` +
+        `</table:table-row></table:table>`,
+    )
+    const rows = []
+    for await (const row of streamOdsRows(buf, { sheets: ["S", "Sheet2"] })) rows.push(row)
+    expect(rows).toEqual([
+      { sheetIndex: 0, index: 0, values: ["outer"] },
+      { sheetIndex: 1, index: 0, values: [7] },
+    ])
+    expect((await readOds(buf)).sheets.map((sheet) => sheet.rows)).toEqual([[["outer"]], [[7]]])
+  })
+
   it("tags rows with their sheet index", async () => {
     const buf = await writeOds({
       sheets: [

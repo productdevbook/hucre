@@ -18,22 +18,12 @@ import { ParseError, ZipError } from "../errors"
 import { assertNotEncrypted, readInputToUint8Array } from "../_input"
 import { BufferedZipReader } from "../zip/reader"
 import { decodePart } from "../_decode"
-import { parseXml } from "../xml/parser"
+import { parseXml, type XmlElement } from "../xml/parser"
 import { parseRange } from "../cell-utils"
-import { parseUtcDefaultDateTime } from "../_date"
+import { clampRepeat, decodeOdsCell, parseOdsDateTime } from "./cell-decoder"
 import { MAX_COL_INDEX, MAX_REPEAT_COUNT, MAX_ROW_INDEX, MAX_TOTAL_CELLS } from "../limits"
 
-/**
- * Bound a repeat count taken from the file so it can drive
- * `String.repeat` safely. Non-numeric and non-positive values collapse
- * to 1, matching the ODF default for an omitted `text:c`.
- */
-function clampRepeat(raw: string | undefined): number {
-  const value = Number(raw ?? "1")
-  if (!Number.isFinite(value) || value < 1) return 1
-  return Math.min(Math.trunc(value), MAX_REPEAT_COUNT)
-}
-import type { XmlElement } from "../xml/parser"
+export { parseOdsDateTime }
 
 // ── Helpers ─────────────────────────────────────────────────────────
 
@@ -513,82 +503,6 @@ function odsFormulaToExcel(formula: string): string {
   return parts.join("")
 }
 
-// ── Date Parsing ────────────────────────────────────────────────────
-
-/**
- * Parse an ODF date (`xsd:date` / `xsd:dateTime`), whose zone designator is
- * optional.
- *
- * `new Date(text)` cannot be used directly: ECMAScript reads an unqualified
- * date-*time* as local but a date-*only* string as UTC. The writer builds
- * `office:date-value` out of UTC components, so the reader used to shift
- * every value by the machine's offset — and because the shifted value was
- * written back out the same way, the error accumulated with each save.
- * Silent on a UTC machine, one day off after four round trips in Tokyo.
- * See #415.
- *
- * An explicit offset (`...+02:00`, `...Z`) is what the file says and is
- * honoured; only an unqualified time is taken to mean UTC.
- */
-export function parseOdsDateTime(text: string): Date | undefined {
-  return parseUtcDefaultDateTime(text)
-}
-
-// ── Cell Value Parsing ──────────────────────────────────────────────
-
-function parseCellValue(cell: XmlElement): CellValue {
-  const valueType = cell.attrs["office:value-type"] ?? cell.attrs["calcext:value-type"] ?? ""
-
-  switch (valueType) {
-    case "string": {
-      // Get text from <text:p> children, including from nested <text:a> elements
-      const { text } = extractTextAndHyperlink(cell)
-      if (text) return text
-      // Check office:string-value attribute
-      const strVal = cell.attrs["office:string-value"]
-      if (strVal !== undefined) return strVal
-      return ""
-    }
-
-    case "float":
-    case "currency":
-    case "percentage": {
-      const val = cell.attrs["office:value"]
-      if (val !== undefined) return Number(val)
-      return null
-    }
-
-    case "boolean": {
-      const boolVal = cell.attrs["office:boolean-value"]
-      if (boolVal === "true") return true
-      if (boolVal === "false") return false
-      return null
-    }
-
-    case "date": {
-      const dateVal = cell.attrs["office:date-value"]
-      if (dateVal) return parseOdsDateTime(dateVal) ?? null
-      return null
-    }
-
-    case "time": {
-      // ODS time values are ISO 8601 durations like PT12H30M
-      const timeVal = cell.attrs["office:time-value"]
-      if (timeVal) {
-        return timeVal
-      }
-      return null
-    }
-
-    default: {
-      // No explicit type — try to extract text
-      const { text } = extractTextAndHyperlink(cell)
-      if (text) return text
-      return null
-    }
-  }
-}
-
 // ── Content XML Parsing ─────────────────────────────────────────────
 
 /**
@@ -758,13 +672,13 @@ function parseContentXml(
           const colRepeat = Number(child.attrs["table:number-columns-repeated"] ?? "1")
           const colSpan = Number(child.attrs["table:number-columns-spanned"] ?? "1")
           const rowSpan = Number(child.attrs["table:number-rows-spanned"] ?? "1")
-          const value = parseCellValue(child)
+          const { text, hyperlink } = extractTextAndHyperlink(child)
+          const value = decodeOdsCell(child.attrs, text)
           // A cell's own style wins; the column's default only fills in
           // for cells that named none.
           const styleName = child.attrs["table:style-name"] ?? columnDefaultStyles[colIndex]
           const formulaAttr = child.attrs["table:formula"]
           const formula = formulaAttr ? odsFormulaToExcel(formulaAttr) : undefined
-          const { hyperlink } = extractTextAndHyperlink(child)
           cellEntries.push({
             value,
             repeat: colRepeat,
