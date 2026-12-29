@@ -49,6 +49,8 @@ export interface ZipStreamEntry {
   compressedSize: number
   /** Uncompressed byte length from the local header. */
   uncompressedSize: number
+  /** CRC of the uncompressed entry from its local header. */
+  crc32: number
   /** General-purpose bit flags. */
   flags: number
   /**
@@ -150,6 +152,7 @@ export class ZipStreamReader {
     if (!rest) throw new ZipError("ZipStreamReader: truncated local file header")
     const flags = readU16(rest, 2)
     const compressionMethod = readU16(rest, 4)
+    const crc32 = readU32(rest, 10)
     const compressedSize = readU32(rest, 14)
     const uncompressedSize = readU32(rest, 18)
     const nameLen = readU16(rest, 22)
@@ -171,7 +174,7 @@ export class ZipStreamReader {
     this.pendingBody = compressedSize
     this.bodyConsumed = false
 
-    return { name, compressionMethod, compressedSize, uncompressedSize, flags, streamable }
+    return { name, compressionMethod, compressedSize, uncompressedSize, crc32, flags, streamable }
   }
 
   /** Skip the current entry's body without decompressing it. */

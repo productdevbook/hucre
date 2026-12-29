@@ -98,3 +98,57 @@ it("keeps holes before a value and drops repeated trailing padding across rows",
   const bytes = await ods(open + padded + row("next") + close)
   expect((await collect(bytes)).map((r) => r.values)).toEqual([[null, null, null, 1], ["next"]])
 })
+
+async function orderedOds(compress = false) {
+  const zip = new ZipWriter()
+  zip.add("mimetype", encode("application/vnd.oasis.opendocument.spreadsheet"), { compress: false })
+  zip.add("content.xml", encode(open + row("first") + row("second") + close), { compress })
+  zip.add("image", new Uint8Array(512 * 1024), { compress: false })
+  return zip.build()
+}
+
+it("reads content.xml before the archive tail and cancels the source", async () => {
+  const bytes = await orderedOds()
+  let cancelled = false
+  let offset = 0
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (offset >= bytes.length) controller.close()
+      else {
+        controller.enqueue(bytes.subarray(offset, offset + 64))
+        offset += 64
+      }
+    },
+    cancel() {
+      cancelled = true
+    },
+  })
+  const rows = await Array.fromAsync(streamOdsRows(stream, { maxRows: 1, maxInputBytes: 512 }))
+  expect(rows.map((r) => r.values)).toEqual([["first"]])
+  expect(offset).toBeLessThan(2048)
+  expect(cancelled).toBe(true)
+  expect(stream.locked).toBe(false)
+})
+
+it.each([true, false])(
+  "verifies local content CRC for a sequential source (compress %s)",
+  async (compress) => {
+    const bytes = await orderedOds(compress)
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    const content =
+      30 + view.getUint16(26, true) + view.getUint16(28, true) + view.getUint32(18, true)
+    view.setUint32(content + 14, 42, true)
+    const source = new Blob([bytes.slice()]).stream()
+    await expect(Array.fromAsync(streamOdsRows(source))).rejects.toThrow(/CRC-32 mismatch/)
+    expect(source.locked).toBe(false)
+  },
+)
+
+it("falls back when content precedes mimetype and respects the input limit", async () => {
+  const bytes = await ods(open + row("from fallback") + close)
+  const source = () => new Blob([bytes.slice()]).stream()
+  expect(await Array.fromAsync(streamOdsRows(source()))).toEqual(await collect(bytes))
+  await expect(Array.fromAsync(streamOdsRows(source(), { maxInputBytes: 32 }))).rejects.toThrow(
+    /maxInputBytes/,
+  )
+})

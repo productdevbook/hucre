@@ -5,7 +5,8 @@
 import { ZipError } from "../errors"
 import { MAX_DECOMPRESSED_BYTES } from "../limits"
 import { inflateStream, assertByteLimit, chunkedStream } from "./byte-limit"
-import { crc32, crc32Update, crc32Final, CRC32_INIT, inflate } from "./deflate"
+import { crc32, inflate } from "./deflate"
+import { checkCrc, verifyStreamCrc } from "./checksum"
 import { canInflateRaw } from "./capability"
 
 // ── ZIP Signatures ──────────────────────────────────────────────────
@@ -507,30 +508,6 @@ export class ZipReader extends BufferedZipReader {
       : canInflateRaw()
         ? inflateStream(chunkedStream(compressedData), cap, path)
         : chunkedStream(inflate(compressedData, cap))
-    if (!options?.verifyCrc || !expectedCrc) return stream
-    // A complete part is consumed in full before any row is returned. Preserve the
-    // buffered checksum guarantee without retaining decompressed chunks.
-    let state = CRC32_INIT
-    let hasData = false
-    return stream.pipeThrough(
-      new TransformStream<Uint8Array, Uint8Array>({
-        transform(chunk, controller) {
-          if (chunk.length > 0) hasData = true
-          state = crc32Update(state, chunk)
-          controller.enqueue(chunk)
-        },
-        flush() {
-          if (hasData) checkCrc(path, expectedCrc, crc32Final(state))
-        },
-      }),
-    )
-  }
-}
-
-function checkCrc(path: string, expected: number, actual: number): void {
-  if (actual !== expected) {
-    throw new ZipError(
-      `CRC-32 mismatch for ${path}: expected 0x${expected.toString(16)}, got 0x${actual.toString(16)}`,
-    )
+    return options?.verifyCrc ? verifyStreamCrc(stream, path, expectedCrc) : stream
   }
 }

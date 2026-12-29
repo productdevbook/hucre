@@ -4,6 +4,8 @@
 import type { CellValue, ReadInput, StreamRow } from "../_types"
 import { ParseError, XmlError, ZipError } from "../errors"
 import { assertNotEncrypted, readInputToUint8Array } from "../_input"
+import { ZipStreamReader } from "../zip/stream-reader"
+import { verifyStreamCrc } from "../zip/checksum"
 import { ZipReader } from "../zip/reader"
 import { createSaxDecoder, type SaxHandlers } from "../xml/parser"
 import { clampRepeat, decodeOdsCell } from "./cell-decoder"
@@ -25,6 +27,8 @@ export interface OdsStreamReadOptions {
   sheets?: Array<number | string>
   /** Stop after this many rows across all streamed sheets. */
   maxRows?: number
+  /** Maximum bytes buffered from a sequential source before content.xml or on fallback. */
+  maxInputBytes?: number
   /**
    * Zip-bomb ceiling for any one entry; see `ReadOptions.maxDecompressedBytes`.
    * Default: 2 GiB ({@link MAX_DECOMPRESSED_BYTES}).
@@ -284,9 +288,32 @@ export async function* streamOdsRows(
   input: ReadInput,
   options?: OdsStreamReadOptions,
 ): AsyncGenerator<StreamRow, void, undefined> {
-  // Previously Uint8Array | ArrayBuffer only — a streaming reader that
-  // could not take a ReadableStream, unlike streamXlsxRows. See #365.
-  const data = await readInputToUint8Array(input)
+  let data: Uint8Array
+  if (input instanceof ReadableStream) {
+    const reader = new ZipStreamReader(input, options?.maxDecompressedBytes, options?.maxInputBytes)
+    try {
+      // A regular ODS archive starts with mimetype. Once content.xml is
+      // reachable we no longer need the prefix or any following images.
+      let hasMimeType = false
+      for (;;) {
+        const part = await reader.nextEntry()
+        if (!part?.streamable) break
+        if (part.name === "content.xml") {
+          if (!hasMimeType) break
+          const content = verifyStreamCrc(reader.entryStream(part), part.name, part.crc32)
+          yield* parseContentRows(content, options)
+          return
+        }
+        if (part.name === "mimetype") hasMimeType = true
+        await reader.skipEntry()
+      }
+      data = await reader.drainToBuffer()
+    } finally {
+      await reader.close()
+    }
+  } else {
+    data = await readInputToUint8Array(input, options?.maxInputBytes)
+  }
 
   // Detect password-protected ODF workbooks (OLE2/CFB envelope) up
   // front so streamers fail fast with a typed `EncryptedFileError`
