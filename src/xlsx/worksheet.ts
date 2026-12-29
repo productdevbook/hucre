@@ -302,7 +302,7 @@ function worksheetParser(
 
   // Range filter — parse once, use in cell processing
   let rangeFilter: MergeRange | undefined
-  if (ctx.range) {
+  if (ctx.range !== undefined) {
     rangeFilter = parseRangeFilter(ctx.range)
   }
 

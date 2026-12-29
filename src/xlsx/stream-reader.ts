@@ -305,10 +305,6 @@ async function* parseWorksheetRowsStreaming(
   filters: { range?: RangeFilter; maxRows?: number; cellTypes?: boolean } = {},
 ): AsyncGenerator<StreamRow, void, undefined> {
   const range = filters.range
-  if (range && range.endCol > MAX_COL_INDEX) {
-    await stream.cancel().catch(() => {})
-    throw new ParseError("Range exceeds the supported sheet width")
-  }
 
   const decoder = new CellDecoder(sharedStrings, styles, dateSystem, dates)
   const s = createRowSaxState(filters.cellTypes === true)
@@ -570,7 +566,7 @@ export async function* streamXlsxRows(
     if (prep.mode === "stream") {
       try {
         let rangeFilter: RangeFilter | undefined
-        if (options?.range) rangeFilter = parseRangeFilter(options.range)
+        if (options?.range !== undefined) rangeFilter = parseRangeFilter(options.range)
         const maxRowsLimit =
           typeof options?.maxRows === "number" && options.maxRows > 0 ? options.maxRows : 0
         yield* parseWorksheetRowsStreaming(
@@ -636,7 +632,7 @@ export async function* streamXlsxRows(
   // caps the number of yielded rows. Both stop pulling from the worksheet
   // stream as soon as no more rows can be emitted.
   let rangeFilter: RangeFilter | undefined
-  if (options?.range) {
+  if (options?.range !== undefined) {
     rangeFilter = parseRangeFilter(options.range)
   }
   const maxRowsLimit =

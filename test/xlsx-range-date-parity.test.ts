@@ -1,4 +1,6 @@
 import { expect, it } from "vitest"
+import { ParseError } from "../src/errors"
+import { parseRange, parseRangeFilter } from "../src/_cell-ref"
 import { readXlsx } from "../src/xlsx/reader"
 import { writeXlsx } from "../src/xlsx/writer"
 import { streamXlsxRows } from "../src/xlsx/stream-reader"
@@ -86,4 +88,37 @@ it("keeps accounting underlines in both inline and shared rich text", async () =
     const sheet = (await readXlsx(bytes, { sparse: true })).sheets[0]
     expect(sheet.cells!.get("0,0")!.richText).toEqual(richText)
   }
+})
+
+it.each([
+  "",
+  "A0",
+  "Afoo",
+  "B1:",
+  ":A2",
+  "A1:2",
+  "B2:A-1",
+  "A1.5",
+  "B1e3",
+  "A1:B2:C3",
+  "A1048577",
+  "XFE1:A1",
+])("rejects an invalid explicit range %j in both XLSX readers", async (range) => {
+  const bytes = await writeXlsx({ sheets: [{ name: "S", rows: [[1, 2]] }] })
+  await expect(readXlsx(bytes, { range })).rejects.toThrow(ParseError)
+  await expect(streamXlsxRows(bytes, { range }).next()).rejects.toThrow(ParseError)
+  const source = new Blob([bytes.slice()]).stream()
+  await expect(streamXlsxRows(source, { range }).next()).rejects.toThrow(ParseError)
+  expect(source.locked).toBe(false)
+})
+
+it("keeps worksheet endpoints verbatim and normalizes only the read filter", () => {
+  expect(parseRange("C3:A1")).toEqual({ startCol: 2, startRow: 2, endCol: 0, endRow: 0 })
+  expect(parseRange("A0").startRow).toBe(-1)
+  expect(parseRangeFilter("xfd1048576:A1")).toEqual({
+    startCol: 0,
+    startRow: 0,
+    endCol: 16383,
+    endRow: 1048575,
+  })
 })

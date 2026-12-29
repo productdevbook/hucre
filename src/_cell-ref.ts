@@ -1,4 +1,5 @@
 import { ParseError } from "./errors"
+import { MAX_COL_INDEX, MAX_ROW_INDEX } from "./limits"
 
 // ── Cell Reference Parsing ───────────────────────────────────────────
 
@@ -37,8 +38,12 @@ export interface RangeFilter {
 /** Preserve worksheet-authored endpoints in merges and hyperlinks.
  * A caller's read filter can start at any corner of its rectangle. */
 export function parseRange(ref: string, filter = false): RangeFilter {
-  const parts = ref.split(":")
-  if (filter && parts.length > 2) throw new ParseError(`Invalid range reference: "${ref}"`)
+  const parts = ref.split(":", 3)
+  // Number() alone accepts fractions, exponents and empty row suffixes.
+  // Validate user filters without changing recovery for file-authored refs.
+  if (filter && (parts.length > 2 || parts.some((s) => !/^[a-z]{1,3}[1-9]\d{0,6}$/i.test(s)))) {
+    throw new ParseError(`Invalid range reference: "${ref}"`)
+  }
   const start = parseCellRef(parts[0]!)
   const end = parts.length > 1 ? parseCellRef(parts[1]!) : start
   let { row: startRow, col: startCol } = start
@@ -46,6 +51,9 @@ export function parseRange(ref: string, filter = false): RangeFilter {
   if (filter) {
     if (startRow > endRow) [startRow, endRow] = [endRow, startRow]
     if (startCol > endCol) [startCol, endCol] = [endCol, startCol]
+    if (endCol > MAX_COL_INDEX || endRow > MAX_ROW_INDEX) {
+      throw new ParseError("Range exceeds the supported sheet width or height")
+    }
   }
   return { startRow, startCol, endRow, endCol }
 }
