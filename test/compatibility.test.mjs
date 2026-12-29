@@ -39,10 +39,13 @@ function run({ excel = "skipped", omit, badPart = false, missingExample = false 
           },
         },
       })
+    save("xlsx-links", [{ label: "sample", internal: 3, external: 1, notes: 1 }])
     for (const format of ["ods", "xlsx"])
       save(format + "-parts", [
-        { status: badPart ? "invalid" : "valid" },
-        ...(format === "xlsx" ? [{ status: "skipped" }] : []),
+        { label: "sample", status: badPart ? "invalid" : "valid" },
+        ...(format === "xlsx"
+          ? [{ label: "sample", part: "xl/drawings/vmlDrawing1.vml", status: "skipped" }]
+          : []),
       ])
     const result = spawnSync(process.execPath, ["scripts/compatibility.mjs", dir], {
       env: { ...process.env, CHECK_RESULTS: JSON.stringify(jobs) },
@@ -79,6 +82,7 @@ it.each([
   { omit: "clauses" },
   { omit: "sml" },
   { omit: "ods-parts" },
+  { omit: "xlsx-links" },
 ])("fails closed on %j", (options) => {
   expect(run(options)).toMatchObject({ code: 1, report: { allJobsPassed: false } })
 })

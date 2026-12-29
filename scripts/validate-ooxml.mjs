@@ -66,7 +66,7 @@
 //     opc-coreProperties.xsd dc.xsd dcterms.xsd
 
 import { execFileSync } from "node:child_process"
-import { rmSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs"
+import { readFileSync, rmSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -92,6 +92,7 @@ const hucre = await import(dist)
 const work = mkdtempSync(join(tmpdir(), "hucre-ooxml-"))
 process.once("exit", () => rmSync(work, { recursive: true, force: true }))
 const checksByPart = []
+const packages = []
 
 const javaSrc = fileURLToPath(new URL("./xsd/XsdValidate.java", import.meta.url))
 try {
@@ -130,6 +131,19 @@ async function drain(stream) {
 
 async function documents() {
   const out = []
+
+  // Exercise edit preservation on third-party files as well as clean exports.
+  // Both fixtures have text at A1, with styles or frozen pane selections.
+  for (const name of ["excel-layout", "openpyxl-styled"]) {
+    const source = readFileSync(new URL("../test/fixtures/" + name + ".xlsx", import.meta.url))
+    const book = await hucre.openXlsx(source)
+    book.sheets[0].rows[0][0] = "Edited " + name
+    const saved = await hucre.saveXlsx(book)
+    const reopened = await hucre.readXlsx(saved)
+    if (reopened.sheets[0].rows[0][0] !== "Edited " + name)
+      throw new Error("Missing edit in " + name)
+    out.push(["saveXlsx (" + name + ")", saved])
+  }
 
   const cells = new Map([
     ["0,0", { value: "Name", style: STYLE }],
@@ -313,6 +327,12 @@ for (const [label, bytes] of await documents()) {
 
   const pkg = join(work, `pkg-${failures}-${label.length}.xlsx`)
   writeFileSync(pkg, bytes)
+  if (process.env.INVENTORY_DIR) {
+    // XSD validation is per part. Check the links between parts separately.
+    const checker = fileURLToPath(new URL("./check-package-links.mjs", import.meta.url))
+    const result = JSON.parse(execFileSync("bun", [checker, pkg], { encoding: "utf8" }))
+    packages.push({ label, ...result })
+  }
   const extracted = join(work, `x-${label.length}`)
   mkdirSync(extracted, { recursive: true })
   execFileSync("unzip", ["-o", "-q", pkg, "-d", extracted])
@@ -343,10 +363,15 @@ for (const [label, bytes] of await documents()) {
 }
 
 if (!checksByPart.length) throw new Error("No package parts checked")
-if (process.env.INVENTORY_DIR)
+if (process.env.INVENTORY_DIR) {
+  writeFileSync(
+    join(process.env.INVENTORY_DIR, "xlsx-links.json"),
+    JSON.stringify(packages, null, 2) + "\n",
+  )
   writeFileSync(
     join(process.env.INVENTORY_DIR, "xlsx-parts.json"),
     JSON.stringify(checksByPart, null, 2) + "\n",
   )
-console.log(failures === 0 ? "\nAll parts valid." : `\n${failures} invalid part(s).`)
+}
+console.log(failures === 0 ? "\nAll checked parts valid." : `\n${failures} invalid part(s).`)
 process.exit(failures === 0 ? 0 : 1)

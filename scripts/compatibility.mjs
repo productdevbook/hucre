@@ -49,6 +49,7 @@ if (evidence) {
 } else lines.push("Clause evidence unavailable.")
 const inventories = {}
 const parts = {}
+const packages = load("xlsx-links.json")
 let schemasVerified = true
 function load(file) {
   const full = join(dir, file)
@@ -73,9 +74,37 @@ for (const fmt of ["xlsx", "ods"]) {
   const failed = results.length - valid - skipped
   parts[fmt] = { valid, skipped, failed }
   if (!valid || failed || (fmt === "ods" && skipped)) schemasVerified = false
+  if (fmt === "xlsx") {
+    const labels = new Set(results.map((r) => r.label))
+    const verified = new Set()
+    for (const row of packages ?? []) {
+      if (
+        !labels.has(row.label) ||
+        verified.has(row.label) ||
+        ![row.internal, row.external, row.notes].every((n) => Number.isSafeInteger(n) && n >= 0) ||
+        !row.internal
+      )
+        schemasVerified = false
+      verified.add(row.label)
+    }
+    if (verified.size !== labels.size) schemasVerified = false
+    // Only the legacy VML note drawings have no loadable XSD. Their
+    // coordinates and target cells must still pass the package check.
+    for (const result of results)
+      if (
+        result.status === "skipped" &&
+        (!/^xl\/drawings\/vmlDrawing\d+\.vml$/.test(result.part) ||
+          !packages?.some((p) => p.label === result.label && p.notes > 0))
+      )
+        schemasVerified = false
+  }
   lines.push(`| ${fmt} | ${valid} | ${failed} | ${skipped} |`)
 }
 lines.push(
+  "",
+  packages?.length
+    ? `Checked internal targets in ${packages.length} XLSX packages, including ${packages.reduce((n, p) => n + p.notes, 0)} note anchors matched to comment cells. VML is excluded from XSD totals. External links were not opened.`
+    : "Package link checks unavailable.",
   "",
   "### Schema vocabulary",
   "",
@@ -126,6 +155,7 @@ const report = {
   commit: process.env.GITHUB_SHA,
   checks,
   parts,
+  packages,
   inventories,
   allJobsPassed: complete,
   visualReview: "unverified",

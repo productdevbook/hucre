@@ -528,6 +528,13 @@ function testEvidence() {
   const odf = "ODF 1.3 Part 3"
   const inventory = [
     [
+      ecma,
+      "18.3.1.81",
+      "roundtrip-sheet-format",
+      "keeps the base width and both outline levels across an unrelated cell edit",
+      "derives outline levels from the edited rows and effective column ranges",
+    ],
+    [
       "ISO/IEC 29500-1 (1st ed.)",
       "14.4.2.3",
       "comments",
