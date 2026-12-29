@@ -33,6 +33,8 @@ import {
 import {
   buildSeries,
   buildSeriesSpPr,
+  buildSeriesMarker,
+  cloneMarker,
   mergeSeries,
   parseMarker,
   parseSeries,
@@ -815,6 +817,19 @@ describe("parseSeriesStroke", () => {
 })
 
 describe("parseMarker", () => {
+  it("uses the same marker XML and independent copies for a series and its points", () => {
+    const marker = { symbol: "square" as const, size: 10, fill: "CCAA11", line: "010203" }
+    const xml = buildSeriesMarker(marker)!
+    const [point] = buildDataPoints([{ idx: 0, marker }], "line")
+    expect(point).toContain(xml)
+    const series = ser(xml + point)
+    expect(parseMarker(series)).toEqual(marker)
+    expect(parseDataPoints(series)?.[0]?.marker).toEqual(marker)
+    const copy = cloneDataPoint({ idx: 0, marker })
+    expect(copy.marker).toEqual(cloneMarker(marker))
+    expect(copy.marker).not.toBe(marker)
+  })
+
   it("clamps <c:size> into the ST_MarkerSize 2..72 band", () => {
     expect(parseMarker(ser('<c:marker><c:size val="1"/></c:marker>'))).toEqual({ size: 2 })
     expect(parseMarker(ser('<c:marker><c:size val="99"/></c:marker>'))).toEqual({ size: 72 })

@@ -36,7 +36,7 @@ import {
   normalizeRgbHex,
 } from "./shape"
 import { childElements, findChild, formulaText, readBoolAttr } from "./util"
-import { buildSeriesMarker, cloneMarker, parseMarker } from "./series"
+import { buildSeriesMarker, cloneMarker, parseMarker } from "./marker"
 
 // ── Constants ─────────────────────────────────────────────────────
 
