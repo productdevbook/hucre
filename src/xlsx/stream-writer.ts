@@ -33,23 +33,17 @@ import { writeRootRels, writeWorkbookRels } from "./workbook-writer"
 import { createStylesCollector, type StylesCollector } from "./styles-writer"
 import {
   createSharedStrings,
-  DEFAULT_COL_WIDTH,
-  serializeColumns,
+  prepareColumns,
   writeSharedStringsXml,
-  type ColumnRun,
-} from "./worksheet-writer"
-import {
+  type SharedStringsCollector,
   cellRef,
-  columnCellStyle,
   columnStyleLookup,
-  hasRowAttributes,
-  rowAttributes,
+  finishRow,
   serializeAutoFilter,
   serializeCell,
   serializeConditionalFormatting,
   type ResolvedCell,
 } from "./worksheet-writer"
-import type { SharedStringsCollector } from "./worksheet-writer"
 import { writeThemeXml } from "./theme-writer"
 import { MAX_SHEET_NAME_LENGTH, validateSheetName, validateSheetNames } from "../_validate"
 import { InvalidArgumentError } from "../errors"
@@ -349,15 +343,7 @@ class RowSerializer {
       if (cellXml) cellElements.push(cellXml)
     }
 
-    const attrs = rowAttributes(rowIndex, rowDef, this.styles)
-
-    if (cellElements.length === 0) {
-      // A row with no cells still has to be emitted when its definition asks
-      // for something — a height, a format, or a hidden/grouped row the
-      // caller wants.
-      return hasRowAttributes(rowDef) ? xmlSelfClose("row", attrs) : null
-    }
-    return xmlElement("row", attrs, cellElements)
+    return finishRow(rowIndex, rowDef, this.styles, cellElements)
   }
 
   /**
@@ -454,38 +440,8 @@ function buildSheetPrelude(
 
   // Columns
   if ((columns && columns.length > 0) || (columnRanges && columnRanges.length > 0)) {
-    const colRuns: ColumnRun[] = []
-    const defs = columns ?? []
-    for (let i = 0; i < defs.length; i++) {
-      const col = defs[i]
-      // The column's format goes on `<col style>` as well as on the cells,
-      // so it survives a read and applies to cells typed later, as in
-      // writeXlsx (#439 §W). The xf is allocated here, before the cols are
-      // written, and styles.xml is only serialised after every sheet is
-      // done, so the id is always valid. See #616.
-      const colStyle = columnCellStyle(col)
-      const styleId = colStyle ? styles.addStyle(colStyle) : 0
-      if (col.width !== undefined || col.hidden || col.outlineLevel || styleId !== 0) {
-        // min/max are added by coalesceColumns, after the style id is part
-        // of the attributes: adjacent columns merge only when it matches.
-        const colAttrs: Record<string, string | number | boolean> = {}
-        if (col.width !== undefined) {
-          colAttrs["width"] = col.width
-          colAttrs["customWidth"] = true
-        } else {
-          // Excel shows a `<col>` without a width zero wide. See #603.
-          colAttrs["width"] = DEFAULT_COL_WIDTH
-        }
-        if (styleId !== 0) colAttrs["style"] = styleId
-        if (col.hidden) colAttrs["hidden"] = true
-        if (col.outlineLevel) colAttrs["outlineLevel"] = col.outlineLevel
-        colRuns.push({ index: i, attrs: colAttrs })
-      }
-    }
-    const colElements = serializeColumns(colRuns, columnRanges, columns, styles)
-    if (colElements.length > 0) {
-      parts.push(xmlElement("cols", undefined, colElements))
-    }
+    const xml = prepareColumns(columns, columnRanges, styles, false).finish()
+    if (xml) parts.push(xml)
   }
 
   return parts

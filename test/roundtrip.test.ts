@@ -372,20 +372,34 @@ describe("roundtrip — preserve unknown ZIP entries", () => {
     expect(zipHas(saved, "xl/printerSettings/printerSettings1.bin")).toBe(true)
   })
 
-  it("preserves customXml through round-trip", async () => {
-    const xlsx = await createBasicXlsx([{ name: "Sheet1", rows: [["Custom"]] }])
-
-    const customXml = encoder.encode("<custom>data</custom>")
-    const xlsxWithCustom = await injectEntries(xlsx, [
-      { path: "customXml/item1.xml", data: customXml },
+  it("preserves opaque custom XML relationships while updating a worksheet link", async () => {
+    const xlsx = await createBasicXlsx([
+      {
+        name: "Sheet1",
+        rows: [["Custom"]],
+        cells: new Map([["0,0", { hyperlink: { target: "https://old.example" } }]]),
+      },
     ])
-
-    const wb = await openXlsx(xlsxWithCustom)
+    const parts = [
+      { path: "customXml/item1.xml", data: encoder.encode("<custom>data</custom>") },
+      { path: "customXml/itemProps1.xml", data: encoder.encode('<properties id="42"/>') },
+      {
+        path: "customXml/_rels/item1.xml.rels",
+        data: encoder.encode(
+          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps" Target="itemProps1.xml"/>' +
+            "</Relationships>",
+        ),
+      },
+    ]
+    const wb = await openXlsx(await injectEntries(xlsx, parts))
+    wb.sheets[0].cells!.get("0,0")!.hyperlink!.target = "https://new.example"
     const saved = await saveXlsx(wb)
-
-    expect(zipHas(saved, "customXml/item1.xml")).toBe(true)
-    const preserved = await zipExtractText(saved, "customXml/item1.xml")
-    expect(preserved).toContain("<custom>data</custom>")
+    for (const { path, data } of parts) expect(await zipExtract(saved, path)).toEqual(data)
+    const rels = await zipExtractText(saved, "xl/worksheets/_rels/sheet1.xml.rels")
+    expect(rels).not.toContain("https://old.example")
+    const reopened = await readXlsx(saved)
+    expect(reopened.sheets[0].cells?.get("0,0")?.hyperlink?.target).toBe("https://new.example")
   })
 
   it("preserves multiple unknown entries simultaneously", async () => {

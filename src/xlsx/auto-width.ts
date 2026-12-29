@@ -291,11 +291,6 @@ export function calculateColumnWidth(
     padding?: number
   },
 ): number {
-  const minWidth = options?.minWidth ?? DEFAULT_MIN_WIDTH
-  const maxWidth = options?.maxWidth ?? MAX_COLUMN_WIDTH
-  const padding = options?.padding ?? DEFAULT_PADDING
-  const isBold = options?.font?.bold === true
-
   let maxContentWidth = 0
 
   for (const value of values) {
@@ -304,6 +299,19 @@ export function calculateColumnWidth(
       maxContentWidth = w
     }
   }
+
+  return columnWidthFromMeasurement(maxContentWidth, options)
+}
+
+/** Finish a running maximum without retaining all values of the column. */
+export function columnWidthFromMeasurement(
+  maxContentWidth: number,
+  options?: Parameters<typeof calculateColumnWidth>[1],
+): number {
+  const minWidth = options?.minWidth ?? DEFAULT_MIN_WIDTH
+  const maxWidth = options?.maxWidth ?? MAX_COLUMN_WIDTH
+  const padding = options?.padding ?? DEFAULT_PADDING
+  const isBold = options?.font?.bold === true
 
   // Apply font multiplier for proportional fonts
   let width = maxContentWidth * PROPORTIONAL_FONT_MULTIPLIER

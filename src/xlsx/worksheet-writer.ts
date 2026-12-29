@@ -7,6 +7,7 @@ import type {
   AutoFilterColumn,
   RowDef,
   WriteSheet,
+  Cell,
   CellType,
   CellValue,
   CellStyle,
@@ -31,8 +32,15 @@ import type {
 import type { StylesCollector } from "./styles-writer"
 import { dateToSerial } from "../_date"
 import { isHyperlinkValue } from "./hyperlink"
-import { xmlDocument, xmlElement, xmlSelfClose, xmlEscape, xmlTextElement } from "../xml/writer"
-import { calculateColumnWidth } from "./auto-width"
+import {
+  xmlDeclaration,
+  xmlDocument,
+  xmlElement,
+  xmlSelfClose,
+  xmlEscape,
+  xmlTextElement,
+} from "../xml/writer"
+import { columnWidthFromMeasurement, measureValueWidth } from "./auto-width"
 import { DYNAMIC_ARRAY_CM } from "./metadata"
 import { addFuturePrefixes } from "./formula-prefix"
 import { writePasswordDigest } from "./password"
@@ -40,7 +48,7 @@ import { validateColumnIndex } from "../_validate"
 import { toCellValue } from "../_inline-cells"
 import { InvalidArgumentError } from "../errors"
 import { computeTableRange } from "./derived-ranges"
-import { totalRowCells } from "./table-writer"
+import { totalRowCells, type TotalRowCell } from "./table-writer"
 
 // ── Column Width ──────────────────────────────────────────────────
 
@@ -180,19 +188,57 @@ function freeIntervals(min: number, max: number, taken: Array<[number, number]>)
  * around it, and the earlier of two ranges wins: Excel rejects a file whose
  * `<col>` elements overlap. See #651.
  */
-export function serializeColumns(
-  runs: ColumnRun[],
+export function prepareColumns(
+  columns: ColumnDef[] = [],
   ranges: ColumnRange[] | undefined,
-  columns: ColumnDef[] | undefined,
   styles: StylesCollector,
+  measureWidths: boolean,
   defaultColWidth?: number,
-): string[] {
-  const spans = columnSpans(runs)
+): { measure(row: Array<ResolvedCell | null>): void; finish(): string } {
+  const colRuns: ColumnRun[] = []
+  const autoWidths: Array<{
+    index: number
+    maximum: number
+    numFmt?: string
+    attrs: ColumnRun["attrs"]
+  }> = []
+  for (let i = 0; i < columns.length; i++) {
+    const col = columns[i]
+    const style = columnCellStyle(col)
+    const styleId = style ? styles.addStyle(style) : 0
+    const auto = measureWidths && col.autoWidth && col.width === undefined
+    if (
+      col.width === undefined &&
+      !auto &&
+      !col.hidden &&
+      !col.outlineLevel &&
+      !col.collapsed &&
+      !styleId
+    ) {
+      continue
+    }
+    const attrs: ColumnRun["attrs"] = {
+      width: col.width ?? defaultColWidth ?? DEFAULT_COL_WIDTH,
+    }
+    if (auto) {
+      autoWidths.push({ index: i, maximum: 0, numFmt: col.numFmt ?? col.style?.numFmt, attrs })
+    }
+    if (auto || col.width !== undefined) attrs["customWidth"] = true
+    if (styleId) attrs["style"] = styleId
+    if (col.hidden) attrs["hidden"] = true
+    if (col.outlineLevel) attrs["outlineLevel"] = col.outlineLevel
+    if (col.collapsed) attrs["collapsed"] = true
+    colRuns.push({ index: i, attrs })
+  }
+
+  // Register every range style before any cell styles. Auto widths are
+  // known only after encoding rows, so coalesce per-column runs at finish.
+  const spans: ColumnSpan[] = []
   if (ranges && ranges.length > 0) {
-    const taken = spans.map((s): [number, number] => [s.min, s.max])
+    const taken: Array<[number, number]> = []
     // An entry of `columns` claims its column even when it emits no <col>
     // (`{ hidden: false }`), the same way columnStyleLookup resolves it.
-    columns?.forEach((def, i) => {
+    columns.forEach((def, i) => {
       if (def) taken.push([i + 1, i + 1])
     })
     for (const range of ranges) {
@@ -210,9 +256,27 @@ export function serializeColumns(
       if (!attrs) continue
       for (const [min, max] of free) spans.push({ min, max, attrs })
     }
-    spans.sort((a, b) => a.min - b.min)
   }
-  return spans.map(spanElement)
+  function measure(row: Array<ResolvedCell | null>) {
+    for (const width of autoWidths) {
+      const cell = row[width.index]
+      if (cell) width.maximum = Math.max(width.maximum, measureValueWidth(cell.value, width.numFmt))
+    }
+  }
+  function finish() {
+    for (const width of autoWidths) {
+      width.attrs["width"] = columnWidthFromMeasurement(width.maximum, {
+        font: columns[width.index].style?.font,
+      })
+    }
+    const all = columnSpans(colRuns)
+    if (spans.length) {
+      for (const span of spans) all.push(span)
+      all.sort((a, b) => a.min - b.min)
+    }
+    return all.length ? xmlElement("cols", undefined, all.map(spanElement)) : ""
+  }
+  return { measure, finish }
 }
 
 /**
@@ -546,20 +610,10 @@ export function writeWorksheetXml(
 ): WorksheetResult {
   const is1904 = dateSystem === "1904"
 
-  // Resolve rows from data or rows
-  const resolvedRows = resolveRows(sheet)
-  const rowCount = resolvedRows.length
+  const rows = resolveRows(sheet)
+  let maxCols = sheet.columns?.length ?? 0
 
-  // Calculate max column count
-  let maxCols = 0
-  for (const row of resolvedRows) {
-    if (row.length > maxCols) maxCols = row.length
-  }
-  if (sheet.columns && sheet.columns.length > maxCols) {
-    maxCols = sheet.columns.length
-  }
-
-  const parts: string[] = []
+  const parts = [xmlDeclaration(), `<worksheet xmlns="${NS_SPREADSHEET}" xmlns:r="${NS_R}">`]
 
   // ── SheetPr (tab color, outlinePr, etc.) — must come first per OOXML spec ──
   {
@@ -591,11 +645,9 @@ export function writeWorksheetXml(
   }
 
   // ── Dimension (OOXML spec: after sheetPr, before sheetViews) ──
-  if (rowCount > 0 || maxCols > 0) {
-    const endRow = rowCount > 0 ? rowCount - 1 : 0
-    const endCol = maxCols > 0 ? maxCols - 1 : 0
-    parts.push(xmlSelfClose("dimension", { ref: rangeRef(0, 0, endRow, endCol) }))
-  }
+  // The widest row is known only after encoding. Reserve the schema slot
+  // so we can fill it without making a second pass over data or getters.
+  const dimensionIndex = parts.push("") - 1
 
   // ── SheetViews (freeze panes, view settings) ──
   const sheetViewParts: string[] = []
@@ -685,153 +737,48 @@ export function writeWorksheetXml(
   if (sheet.defaultColWidth !== undefined) formatPrAttrs["defaultColWidth"] = sheet.defaultColWidth
   parts.push(xmlSelfClose("sheetFormatPr", formatPrAttrs))
 
-  // ── Columns ──
-  if (
-    (sheet.columns && sheet.columns.length > 0) ||
-    (sheet.columnRanges && sheet.columnRanges.length > 0)
-  ) {
-    const colRuns: ColumnRun[] = []
-    const columns = sheet.columns ?? []
-    for (let i = 0; i < columns.length; i++) {
-      const col = columns[i]
+  const columns = prepareColumns(
+    sheet.columns,
+    sheet.columnRanges,
+    styles,
+    true,
+    sheet.defaultColWidth,
+  )
+  const columnIndex = parts.push("") - 1
 
-      // Calculate auto-width if requested and no explicit width is set
-      let effectiveWidth = col.width
-      if (col.autoWidth && effectiveWidth === undefined) {
-        const columnValues: CellValue[] = []
-        for (const row of resolvedRows) {
-          if (row && i < row.length && row[i]) {
-            columnValues.push(row[i]!.value)
-          }
-        }
-        effectiveWidth = calculateColumnWidth(columnValues, {
-          font: col.style?.font,
-          numFmt: col.numFmt ?? col.style?.numFmt,
-        })
-      }
-
-      // A column format has to land on `<col style="N">` as well as on the
-      // cells. Stamping the cells alone made it look right for the rows
-      // hucre wrote and nowhere else: in Excel a column format applies to
-      // every cell in the column including ones nobody has typed in yet,
-      // so a "currency" column stopped being one the moment the user
-      // added a row. It also meant the format vanished on read, since the
-      // reader has only `<col>` to look at. See #439 §W.
-      const columnStyle: CellStyle | undefined =
-        col.numFmt && !col.style?.numFmt
-          ? { ...col.style, numFmt: col.numFmt }
-          : (col.style ?? undefined)
-      const columnStyleId = columnStyle ? styles.addStyle(columnStyle) : 0
-
-      if (
-        effectiveWidth !== undefined ||
-        col.hidden ||
-        col.outlineLevel ||
-        col.collapsed ||
-        columnStyleId !== 0
-      ) {
-        const colAttrs: Record<string, string | number | boolean> = {}
-        if (effectiveWidth !== undefined) {
-          colAttrs["width"] = effectiveWidth
-          colAttrs["customWidth"] = true
-        } else {
-          colAttrs["width"] = sheet.defaultColWidth ?? DEFAULT_COL_WIDTH
-        }
-        if (columnStyleId !== 0) {
-          colAttrs["style"] = columnStyleId
-        }
-        if (col.hidden) {
-          colAttrs["hidden"] = true
-        }
-        if (col.outlineLevel) {
-          colAttrs["outlineLevel"] = col.outlineLevel
-        }
-        if (col.collapsed) {
-          colAttrs["collapsed"] = true
-        }
-        colRuns.push({ index: i, attrs: colAttrs })
-      }
-    }
-    const colElements = serializeColumns(
-      colRuns,
-      sheet.columnRanges,
-      sheet.columns,
-      styles,
-      sheet.defaultColWidth,
-    )
-    if (colElements.length > 0) {
-      parts.push(xmlElement("cols", undefined, colElements))
-    }
-  }
-
-  // ── Sheet Data ──
-  const rowElements: string[] = []
+  // Keep the XML as a single vector of fragments. Joining rows separately
+  // would allocate another copy of the largest part of the workbook.
+  const sheetDataIndex = parts.push("<sheetData>") - 1
   let hasDynamicArray = false
-
-  for (let r = 0; r < rowCount; r++) {
-    const row = resolvedRows[r]
-    const rowDef = sheet.rowDefs?.get(r)
-    const hasRowDef = hasRowAttributes(rowDef)
-
-    if ((!row || row.length === 0) && !hasRowDef) continue
-
-    const cellElements: string[] = []
-    let hasAnyCells = false
-
+  const hyperlinks = createHyperlinkCollector()
+  let rowCount = 0
+  for (const { index: r, row } of rows) {
+    const cells: string[] = []
+    // A row definition alone does not extend the sheet dimension.
     if (row) {
+      rowCount = r + 1
+      if (row.length > maxCols) maxCols = row.length
+      columns.measure(row)
       for (let c = 0; c < row.length; c++) {
         const resolved = row[c]
         if (!resolved) continue
-
-        // Mirrors the condition serializeCell applies below: `cm` only
-        // goes out on a cell that actually carries a formula.
-        if (
-          resolved.formulaDynamic &&
-          resolved.formula !== undefined &&
-          resolved.formula !== null
-        ) {
-          hasDynamicArray = true
-        }
-
-        const cellXml = serializeCell(r, c, resolved, styles, sharedStrings, is1904, inlineStrings)
-        if (cellXml) {
-          cellElements.push(cellXml)
-          hasAnyCells = true
-        }
+        if (resolved.hyperlink) hyperlinks.add(r, c, resolved.hyperlink)
+        if (resolved.formulaDynamic && resolved.formula != null) hasDynamicArray = true
+        const xml = serializeCell(r, c, resolved, styles, sharedStrings, is1904, inlineStrings)
+        if (xml) cells.push(xml)
       }
     }
-
-    if (hasAnyCells || hasRowDef) {
-      // Emitting `<row r="N">` directly for the common no-rowDef case was
-      // tried and measured: over ten alternating benchmark pairs it won
-      // six and moved the mean 1.8%, which is inside this machine's noise
-      // floor. The cell fast path below it pays because there are 1.2M
-      // cells to a sheet's 100k rows — a twelfth of the allocations is a
-      // twelfth of the prize. See #472.
-      const rowAttrs = rowAttributes(r, rowDef, styles)
-      if (hasAnyCells) {
-        rowElements.push(xmlElement("row", rowAttrs, cellElements))
-      } else {
-        rowElements.push(xmlSelfClose("row", rowAttrs))
-      }
-    }
+    const xml = finishRow(r, sheet.rowDefs?.get(r), styles, cells)
+    if (xml) parts.push(xml)
   }
-
-  // A row definition past the last row of data — a formatted row below a
-  // table, or a sheet with only `rowDefs` — has no cells to carry it, and
-  // the loop above stops at the data. It still needs its `<row>`, or its
-  // format, height or hidden flag never reaches the file. Only the
-  // definitions are visited, so a far-away row costs nothing in between.
-  if (sheet.rowDefs) {
-    const trailing = [...sheet.rowDefs.keys()]
-      .filter((r) => r >= rowCount && hasRowAttributes(sheet.rowDefs!.get(r)))
-      .sort((a, b) => a - b)
-    for (const r of trailing) {
-      rowElements.push(xmlSelfClose("row", rowAttributes(r, sheet.rowDefs.get(r), styles)))
-    }
+  if (rowCount > 0 || maxCols > 0) {
+    parts[dimensionIndex] = xmlSelfClose("dimension", {
+      ref: rangeRef(0, 0, Math.max(0, rowCount - 1), Math.max(0, maxCols - 1)),
+    })
   }
-
-  parts.push(xmlElement("sheetData", undefined, rowElements.length > 0 ? rowElements : ""))
+  parts[columnIndex] = columns.finish()
+  if (parts.length === sheetDataIndex + 1) parts[sheetDataIndex] = "<sheetData/>"
+  else parts.push("</sheetData>")
 
   // ── SheetProtection (OOXML: after sheetData, before autoFilter) ──
   if (sheet.protection) {
@@ -867,10 +814,7 @@ export function writeWorksheetXml(
   }
 
   // ── Hyperlinks ──
-  const { xml: hyperlinksXml, relationships: hyperlinkRelationships } = collectHyperlinks(
-    sheet,
-    resolvedRows,
-  )
+  const { xml: hyperlinksXml, relationships: hyperlinkRelationships } = hyperlinks.finish()
   if (hyperlinksXml) {
     parts.push(hyperlinksXml)
   }
@@ -1012,11 +956,14 @@ export function writeWorksheetXml(
     }
   }
 
-  const xml = xmlDocument("worksheet", { xmlns: NS_SPREADSHEET, "xmlns:r": NS_R }, parts)
-
+  parts.push("</worksheet>")
+  // All placeholders have been filled. Count characters through the drawing
+  // slot without joining and searching the entire worksheet a second time.
+  let drawingInsertOffset = 0
+  for (let i = 0; i < drawingSlot; i++) drawingInsertOffset += parts[i].length
   return {
-    xml,
-    drawingInsertOffset: offsetOfPart(xml, parts, drawingSlot),
+    xml: parts.join(""),
+    drawingInsertOffset,
     hyperlinkRelationships,
     drawingRId,
     legacyDrawingRId,
@@ -1050,125 +997,119 @@ export function columnCellStyle(col: ColumnDef | undefined): CellStyle | undefin
   return col.style
 }
 
-function resolveRows(sheet: WriteSheet): Array<Array<ResolvedCell | null>> {
-  const resolved: Array<Array<ResolvedCell | null>> = []
+/** Both batch and streaming writers use this after encoding a row's cells. */
+export function finishRow(
+  index: number,
+  def: RowDef | undefined,
+  styles: StylesCollector,
+  cells: string[],
+): string | null {
+  if (!cells.length && !hasRowAttributes(def)) return null
+  const attrs = rowAttributes(index, def, styles)
+  return cells.length ? xmlElement("row", attrs, cells) : xmlSelfClose("row", attrs)
+}
+
+interface ResolvedRow {
+  index: number
+  row?: Array<ResolvedCell | null>
+}
+
+/** Index only the exceptions to the row source. In particular a single
+ * override in A1048576 must not allocate a million intermediate arrays. */
+function* resolveRows(sheet: WriteSheet): Generator<ResolvedRow> {
   const columnStyle = columnStyleLookup(sheet.columns, sheet.columnRanges)
+  const columns = sheet.columns ?? []
+  const data = sheet.columns && sheet.data
+  const keys = data ? columns.map((col) => col.key) : []
+  const header = data && columns.some((col) => col.header) ? 1 : 0
+  const count = data ? data.length + header : (sheet.rows?.length ?? 0)
 
-  // A row format goes on the cells as well as on `<row s>`, the way a
-  // column format does — Excel writes the row's `s` onto every cell
-  // already in it, and a reader that looks only at the cells should see
-  // the format too. It wins over the column's where both cover a cell
-  // that has no style of its own, `numFmt` included: a cell's own format
-  // first, then its row's, then its column's. Excel for Mac showed the
-  // same order for an empty cell where a formatted row crosses a formatted
-  // column. A cell read back with `style: {}` was left at the default
-  // format by the file, and keeps it: `{}` is its own style. See #601.
-  const rowStyle = (r: number): CellStyle | undefined => sheet.rowDefs?.get(r)?.style
-
-  if (sheet.data && sheet.columns) {
-    // Object-based data with column keys
-    const keys = sheet.columns.map((col) => col.key)
-
-    // Add header row if columns have headers
-    const hasHeaders = sheet.columns.some((col) => col.header)
-    if (hasHeaders) {
-      const headerRow: Array<ResolvedCell | null> = []
-      const rowFormat = rowStyle(0)
-      for (let c = 0; c < sheet.columns.length; c++) {
-        const col = sheet.columns[c]
-        headerRow.push({
-          value: col.header ?? col.key ?? null,
-          style: rowFormat ?? col.style,
-        })
-      }
-      resolved.push(headerRow)
+  const overrides = new Map<number, Array<{ col: number; cell: Partial<Cell> }>>()
+  const totals = new Map<number, TotalRowCell[]>()
+  const trailing = new Set<number>()
+  if (sheet.cells) {
+    for (const [key, cell] of sheet.cells) {
+      const [rowStr, colStr] = key.split(",")
+      const r = parseInt(rowStr, 10)
+      const col = parseInt(colStr, 10)
+      // Bound the sparse row length before assigning an override into it.
+      validateColumnIndex(col)
+      if (!overrides.has(r)) overrides.set(r, [])
+      overrides.get(r)!.push({ col, cell })
+      if (r >= count) trailing.add(r)
     }
+  }
+  for (const table of sheet.tables ?? []) {
+    const range = table.range ?? computeTableRange(table, sheet)
+    for (const total of totalRowCells(table, range)) {
+      if (!totals.has(total.row)) totals.set(total.row, [])
+      totals.get(total.row)!.push(total)
+      if (total.row >= count) trailing.add(total.row)
+    }
+  }
+  if (sheet.rowDefs) {
+    for (const [r, def] of sheet.rowDefs) {
+      if (r >= count && hasRowAttributes(def)) trailing.add(r)
+    }
+  }
 
-    for (const obj of sheet.data) {
-      const row: Array<ResolvedCell | null> = []
-      const rowFormat = rowStyle(resolved.length)
+  function resolve(r: number): ResolvedRow {
+    const rowFormat = sheet.rowDefs?.get(r)?.style
+    const row: Array<ResolvedCell | null> = []
+    if (r >= count) {
+      if (!overrides.has(r) && !totals.has(r)) return { index: r }
+    } else if (r < header) {
+      for (const col of columns) {
+        row.push({ value: col.header ?? col.key ?? null, style: rowFormat ?? col.style })
+      }
+    } else if (data) {
+      const obj = data[r - header]
       for (let c = 0; c < keys.length; c++) {
         const key = keys[c]
         const raw = key !== undefined ? (obj[key] ?? null) : null
-        const cell: ResolvedCell = {
-          value: isHyperlinkValue(raw) ? raw.text : raw,
-          style: rowFormat ?? columnStyle(c),
-        }
-        if (isHyperlinkValue(raw)) cell.hyperlink = toHyperlink(raw)
-        row.push(cell)
-      }
-      resolved.push(row)
-    }
-  } else if (sheet.rows) {
-    // Array-based rows. `columns` means the same thing here as on the
-    // `data[]` path: its style and numFmt are the column's default
-    // formatting. They used to apply only to `data[]`, so the same
-    // `columns` array meant two different things depending on which row
-    // source you picked (#407). Unlike `data[]` there is no header row to
-    // exempt — hucre cannot tell which of the caller's rows is one.
-    for (const row of sheet.rows) {
-      const resolvedRow: Array<ResolvedCell | null> = []
-      const rowFormat = rowStyle(resolved.length)
-      for (let c = 0; c < row.length; c++) {
-        // `writeXlsx` lifts an inline cell object into `cells` before this
-        // runs, so the entry is a value by then. Reading it through
-        // `toCellValue` keeps `resolveRows` correct for a caller that
-        // reached it another way, rather than emitting `[object Object]`.
-        const value = toCellValue(row[c]!)
         const style = rowFormat ?? columnStyle(c)
-        resolvedRow.push(style ? { value, style } : { value })
+        row.push(
+          isHyperlinkValue(raw)
+            ? { value: raw.text, style, hyperlink: toHyperlink(raw) }
+            : { value: raw, style },
+        )
       }
-      resolved.push(resolvedRow)
-    }
-  }
-
-  // Apply cell overrides
-  if (sheet.cells) {
-    for (const [key, cellOverride] of sheet.cells) {
-      const [rowStr, colStr] = key.split(",")
-      const r = parseInt(rowStr, 10)
-      const c = parseInt(colStr, 10)
-
-      // Ensure row exists
-      while (resolved.length <= r) {
-        resolved.push([])
-      }
-      const row = resolved[r]
-      while (row.length <= c) {
-        row.push(null)
-      }
-
-      const existing = row[c]
-      row[c] = {
-        value: cellOverride.value ?? existing?.value ?? null,
-        type: cellOverride.type ?? existing?.type,
-        style: cellOverride.style ?? existing?.style ?? rowStyle(r),
-        checkbox: cellOverride.checkbox ?? existing?.checkbox,
-        formula: cellOverride.formula ?? existing?.formula,
-        formulaResult: cellOverride.formulaResult ?? existing?.formulaResult,
-        formulaResultType: cellOverride.formulaResultType ?? existing?.formulaResultType,
-        formulaType: cellOverride.formulaType ?? existing?.formulaType,
-        formulaSharedIndex: cellOverride.formulaSharedIndex ?? existing?.formulaSharedIndex,
-        formulaRef: cellOverride.formulaRef ?? existing?.formulaRef,
-        formulaDataTable: cellOverride.formulaDataTable ?? existing?.formulaDataTable,
-        formulaDynamic: cellOverride.formulaDynamic ?? existing?.formulaDynamic,
-        richText: cellOverride.richText ?? existing?.richText,
-        hyperlink: cellOverride.hyperlink ?? existing?.hyperlink,
+    } else {
+      const values = sheet.rows![r]
+      for (let c = 0; c < values.length; c++) {
+        const value = toCellValue(values[c]!)
+        const style = rowFormat ?? columnStyle(c)
+        row.push(style ? { value, style } : { value })
       }
     }
-  }
 
-  // Table total rows. The table part only describes them; Excel reads the
-  // label and the SUBTOTAL from cells. A cell the caller already filled is
-  // theirs: a workbook read back from Excel carries these cells with their
-  // cached results, and rewriting them would only lose those. See #604.
-  if (sheet.tables) {
-    for (const table of sheet.tables) {
-      const range = table.range ?? computeTableRange(table, sheet)
-      for (const total of totalRowCells(table, range)) {
-        while (resolved.length <= total.row) resolved.push([])
-        const row = resolved[total.row]!
-        while (row.length <= total.col) row.push(null)
+    const edits = overrides.get(r)
+    if (edits) {
+      for (const { col: c, cell: cellOverride } of edits) {
+        const existing = row[c]
+        row[c] = {
+          value: cellOverride.value ?? existing?.value ?? null,
+          type: cellOverride.type ?? existing?.type,
+          style: cellOverride.style ?? existing?.style ?? rowFormat,
+          checkbox: cellOverride.checkbox ?? existing?.checkbox,
+          formula: cellOverride.formula ?? existing?.formula,
+          formulaResult: cellOverride.formulaResult ?? existing?.formulaResult,
+          formulaResultType: cellOverride.formulaResultType ?? existing?.formulaResultType,
+          formulaType: cellOverride.formulaType ?? existing?.formulaType,
+          formulaSharedIndex: cellOverride.formulaSharedIndex ?? existing?.formulaSharedIndex,
+          formulaRef: cellOverride.formulaRef ?? existing?.formulaRef,
+          formulaDataTable: cellOverride.formulaDataTable ?? existing?.formulaDataTable,
+          formulaDynamic: cellOverride.formulaDynamic ?? existing?.formulaDynamic,
+          richText: cellOverride.richText ?? existing?.richText,
+          hyperlink: cellOverride.hyperlink ?? existing?.hyperlink,
+        }
+      }
+    }
+    // A total formula must not replace a caller's value or a cached result
+    // from an edited workbook. Explicit overrides have already been applied.
+    const totalCells = totals.get(r)
+    if (totalCells) {
+      for (const total of totalCells) {
         const existing = row[total.col]
         if (
           existing &&
@@ -1179,9 +1120,11 @@ function resolveRows(sheet: WriteSheet): Array<Array<ResolvedCell | null>> {
         row[total.col] = { ...existing, value: total.value ?? null, formula: total.formula }
       }
     }
+    return { index: r, row }
   }
 
-  return resolved
+  for (let r = 0; r < count; r++) yield resolve(r)
+  for (const r of [...trailing].sort((a, b) => a - b)) yield resolve(r)
 }
 
 // ── Cell Serialization ─────────────────────────────────────────────
@@ -1583,54 +1526,56 @@ export function collectHyperlinks(
   xml: string
   relationships: HyperlinkRelationship[]
 } {
-  // Resolve the full grid so links from both inline `data` values and the
-  // `cells` override map are collected from a single source, in row-major order.
-  // `writeWorksheetXml` has already paid for that grid, so it hands it over
-  // rather than making us rebuild every cell of the sheet a second time.
-  const resolved = preResolved ?? resolveRows(sheet)
+  const links = createHyperlinkCollector()
+  function visit(r: number, row: Array<ResolvedCell | null>) {
+    for (let c = 0; c < row.length; c++) {
+      const hl = row[c]?.hyperlink
+      if (hl) links.add(r, c, hl)
+    }
+  }
+  if (preResolved) {
+    preResolved.forEach((row, r) => visit(r, row))
+  } else {
+    for (const { index, row } of resolveRows(sheet)) if (row) visit(index, row)
+  }
+  return links.finish()
+}
 
+function createHyperlinkCollector() {
   const hyperlinkElements: string[] = []
   const relationships: HyperlinkRelationship[] = []
   let rIdCounter = 1
 
-  for (let r = 0; r < resolved.length; r++) {
-    const row = resolved[r]
-    for (let c = 0; c < row.length; c++) {
-      const hl = row[c]?.hyperlink
-      if (!hl) continue
+  function add(r: number, c: number, hl: Hyperlink) {
+    const ref = cellRef(r, c)
+    const attrs: Record<string, string> = { ref }
 
-      const ref = cellRef(r, c)
-      const attrs: Record<string, string> = { ref }
+    if (hl.location) {
+      // Internal hyperlink — uses location attribute directly, no relationship needed
+      attrs["location"] = hl.location
+    } else if (hl.target) {
+      // External hyperlink — needs a relationship entry
+      const rId = `rId${rIdCounter++}`
+      attrs["r:id"] = rId
+      relationships.push({ id: rId, target: hl.target })
+    }
 
-      if (hl.location) {
-        // Internal hyperlink — uses location attribute directly, no relationship needed
-        attrs["location"] = hl.location
-      } else if (hl.target) {
-        // External hyperlink — needs a relationship entry
-        const rId = `rId${rIdCounter++}`
-        attrs["r:id"] = rId
-        relationships.push({ id: rId, target: hl.target })
-      }
+    if (hl.tooltip) {
+      attrs["tooltip"] = hl.tooltip
+    }
+    if (hl.display) {
+      attrs["display"] = hl.display
+    }
 
-      if (hl.tooltip) {
-        attrs["tooltip"] = hl.tooltip
-      }
-      if (hl.display) {
-        attrs["display"] = hl.display
-      }
-
-      hyperlinkElements.push(xmlSelfClose("hyperlink", attrs))
+    hyperlinkElements.push(xmlSelfClose("hyperlink", attrs))
+  }
+  function finish() {
+    return {
+      xml: hyperlinkElements.length ? xmlElement("hyperlinks", undefined, hyperlinkElements) : "",
+      relationships,
     }
   }
-
-  if (hyperlinkElements.length === 0) {
-    return { xml: "", relationships: [] }
-  }
-
-  return {
-    xml: xmlElement("hyperlinks", undefined, hyperlinkElements),
-    relationships,
-  }
+  return { add, finish }
 }
 
 // ── Paper Size Map ──────────────────────────────────────────────────
@@ -2269,23 +2214,4 @@ function serializeSparklines(sparklines: Sparkline[]): string {
   )
 
   return xmlElement("extLst", undefined, [extEl])
-}
-
-/**
- * Character offset in a rendered document at which `parts[index]` starts.
- *
- * `xmlDocument` prepends a declaration and the root open tag, then joins
- * the parts in order — so the offset is that prefix plus the lengths of
- * everything before `index`. Derived from the rendered string rather than
- * assumed, so a change to how the prologue is written cannot silently
- * move it.
- */
-function offsetOfPart(xml: string, parts: string[], index: number): number {
-  const body = parts.join("")
-  const bodyStart = body.length === 0 ? xml.lastIndexOf("</worksheet>") : xml.indexOf(body)
-  if (bodyStart < 0) return xml.lastIndexOf("</worksheet>")
-
-  let offset = bodyStart
-  for (let i = 0; i < index; i++) offset += parts[i]!.length
-  return offset
 }
