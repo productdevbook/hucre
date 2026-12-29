@@ -18,7 +18,8 @@ import { parseContentTypes } from "./content-types"
 import { matchesRelType, parseRelationships, resolvePath } from "./relationships"
 import { parseSharedStringsStream } from "./shared-strings"
 import { parseStyles } from "./styles"
-import { cellCarriesData, parseCellRef } from "./worksheet"
+import { cellCarriesData } from "./worksheet"
+import { parseCellColumn } from "../_cell-ref"
 import { CellDecoder } from "./cell-decoder"
 import { parseRangeFilter, resolveTargetSheet, type RangeFilter } from "../_stream-rows"
 
@@ -142,7 +143,7 @@ function handleOpenTag(
       break
     case "c":
       if (s.inRow) {
-        const col = attrs["r"] ? parseCellRef(attrs["r"]).col : s.implicitCol
+        const col = attrs["r"] ? parseCellColumn(attrs["r"]) : s.implicitCol
         // Check before padding, even for masked cells (#363).
         if (col > MAX_COL_INDEX) {
           throw new ParseError(

@@ -1,5 +1,5 @@
 import type { CellType, CellValue, ReadOptions, RichTextRun } from "../_types"
-import { dateToSerial, serialToDate } from "../_date"
+import { dateToSerial, parseUtcDefaultDateTime, serialToDate } from "../_date"
 import { decodeOoxmlEscapes } from "../xml/parser"
 import type { StringTableEntry } from "./shared-strings"
 import { isDateStyle, type ParsedStyles } from "./styles"
@@ -17,6 +17,9 @@ export class CellDecoder {
   private readonly strings: StringTableEntry[]
   private readonly use1904: boolean
   private readonly serial: boolean
+  // Format detection scans custom format codes. Cache only existing XF
+  // indices, so a malformed style number cannot extend the array.
+  private readonly dateStyles: boolean[] = []
 
   constructor(
     strings: StringTableEntry[],
@@ -103,7 +106,12 @@ export class CellDecoder {
         }
         // Keep the original serial when requested. A Date loses fractional
         // milliseconds and maps serial 60 and 59 to the same day (#600).
-        if (!this.serial && this.styles && style >= 0 && isDateStyle(this.styles, style)) {
+        if (
+          !this.serial &&
+          style >= 0 &&
+          this.styles?.cellXfs[style] &&
+          (this.dateStyles[style] ??= isDateStyle(this.styles, style))
+        ) {
           this.type = hasFormula ? "formula" : "date"
           return serialToDate(num, this.use1904)
         }
@@ -135,9 +143,5 @@ function parseIsoCellDate(text: string): Date | undefined {
   ) {
     return undefined
   }
-  const zoned = /(?:Z|[+-]\d{2}:?\d{2})$/.test(trimmed)
-  const hasTime = /[T ]\d{2}:/.test(trimmed)
-  const normalized = trimmed.replace(" ", "T")
-  const date = new Date(hasTime && !zoned ? `${normalized}Z` : normalized)
-  return Number.isNaN(date.getTime()) ? undefined : date
+  return parseUtcDefaultDateTime(trimmed.replace(" ", "T"))
 }

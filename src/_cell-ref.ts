@@ -2,36 +2,29 @@ import { ParseError } from "./errors"
 
 // ── Cell Reference Parsing ───────────────────────────────────────────
 
-/**
- * Parse a cell reference like "A1", "Z1", "AA1", "AZ1", "AAA1"
- * into 0-based { row, col }.
- */
-export function parseCellRef(ref: string): { row: number; col: number } {
-  let i = 0
+/** The stream already has the row index. Skip parsing the suffix and
+ * allocating a coordinate pair when only the column is needed. */
+export function parseCellColumn(ref: string): number
+export function parseCellColumn(ref: string, withRow: true): { row: number; col: number }
+export function parseCellColumn(
+  ref: string,
+  withRow = false,
+): number | { row: number; col: number } {
   let col = 0
-
-  // Parse column letters
-  while (i < ref.length) {
-    const code = ref.charCodeAt(i)
-    if (code >= 65 && code <= 90) {
-      // A-Z
-      col = col * 26 + (code - 64)
-      i++
-    } else if (code >= 97 && code <= 122) {
-      // a-z
-      col = col * 26 + (code - 96)
-      i++
-    } else {
-      break
-    }
+  let i = 0
+  for (; i < ref.length; i++) {
+    // Fold ASCII A-Z onto a-z. Only letters contribute a base-26 digit.
+    const code = ref.charCodeAt(i) | 32
+    if (code < 97 || code > 122) break
+    col = col * 26 + (code - 96)
   }
+  col--
+  return withRow ? { row: Number(ref.slice(i)) - 1, col } : col
+}
 
-  col-- // Convert to 0-based
-
-  // Parse row number
-  const row = Number(ref.slice(i)) - 1 // Convert to 0-based
-
-  return { row, col }
+/** Parse an A1 reference into zero-based row and column indices. */
+export function parseCellRef(ref: string): { row: number; col: number } {
+  return parseCellColumn(ref, true)
 }
 
 export interface RangeFilter {
