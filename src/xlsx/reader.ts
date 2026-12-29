@@ -1,7 +1,7 @@
 // ── XLSX Reader ──────────────────────────────────────────────────────
 // Reads Office Open XML (.xlsx) spreadsheet files.
 
-import { isOn } from "../xml/tree"
+import { findChild, isOn, readChildText } from "../xml/tree"
 import { openWorkbook, readPart, type SheetInfo } from "./workbook-reader"
 import type {
   Sheet,
@@ -18,8 +18,6 @@ import type {
   CellImage,
   PivotCache,
   PivotTable,
-  SlicerCache,
-  TimelineCache,
   ChartAnchor,
 } from "../_types"
 import { parsePersons, parseThreadedComments } from "./threaded-comments-reader"
@@ -32,7 +30,7 @@ import { EncryptedFileError, ParseError } from "../errors"
 import { isOle2Container, readInputToUint8Array } from "../_input"
 import { decryptAgile } from "./crypto/agile"
 import { ZipReader } from "../zip/reader"
-import { parseXml } from "../xml/parser"
+import { parseXml, type XmlElement } from "../xml/parser"
 import {
   dirname,
   matchesRelType,
@@ -234,35 +232,42 @@ export async function readWorkbookParts(
     .map((ref) => pivotCachesByCacheId.get(ref.cacheId))
     .filter((c): c is PivotCache => c !== undefined)
 
-  // 7g. Parse slicer caches (xl/slicerCaches/slicerCacheN.xml).
-  // Excel 2010+ slicers — declared from workbook.xml.rels with
-  // Type=".../slicerCache". Sort by trailing index so the array order is
-  // stable across files.
-  const slicerCacheRels = workbookRels
-    .filter((r) => matchesRelType(r.type, "slicerCache"))
-    .sort((a, b) => slicerNumFromTarget(a.target) - slicerNumFromTarget(b.target))
-  const slicerCaches: SlicerCache[] = []
-  for (const rel of slicerCacheRels) {
-    const cachePath = resolvePath(workbookDir, rel.target)
-    if (!zip.has(cachePath)) continue
-    const cacheXml = await readPart(zip, cachePath)
-    const cache = parseSlicerCache(cacheXml)
-    if (cache) slicerCaches.push(cache)
+  // Caches are ordered by part number. Worksheet controls keep relationship order.
+  async function readRelated<T>(
+    rels: Relationship[],
+    dir: string,
+    kind: string,
+    parse: (xml: string) => T | T[] | null | undefined,
+    sortByPart = false,
+  ): Promise<T[]> {
+    const matches = rels.filter((r) => matchesRelType(r.type, kind))
+    if (sortByPart)
+      matches.sort((a, b) => slicerNumFromTarget(a.target) - slicerNumFromTarget(b.target))
+    const result: T[] = []
+    for (const rel of matches) {
+      const path = resolvePath(dir, rel.target)
+      if (!zip.has(path)) continue
+      const part = parse(await readPart(zip, path))
+      if (Array.isArray(part)) {
+        for (const item of part) result.push(item)
+      } else if (part) result.push(part)
+    }
+    return result
   }
-
-  // 7h. Parse timeline caches (xl/timelineCaches/timelineCacheN.xml).
-  // Excel 2013+ timeline slicers — Type=".../timelineCache".
-  const timelineCacheRels = workbookRels
-    .filter((r) => matchesRelType(r.type, "timelineCache"))
-    .sort((a, b) => slicerNumFromTarget(a.target) - slicerNumFromTarget(b.target))
-  const timelineCaches: TimelineCache[] = []
-  for (const rel of timelineCacheRels) {
-    const cachePath = resolvePath(workbookDir, rel.target)
-    if (!zip.has(cachePath)) continue
-    const cacheXml = await readPart(zip, cachePath)
-    const cache = parseTimelineCache(cacheXml)
-    if (cache) timelineCaches.push(cache)
-  }
+  const slicerCaches = await readRelated(
+    workbookRels,
+    workbookDir,
+    "slicerCache",
+    parseSlicerCache,
+    true,
+  )
+  const timelineCaches = await readRelated(
+    workbookRels,
+    workbookDir,
+    "timelineCache",
+    parseTimelineCache,
+    true,
+  )
 
   // 7i. Parse cell metadata (xl/metadata.xml). Cells point into its
   // cellMetadata collection with `cm`; for hucre the only records that
@@ -435,27 +440,10 @@ export async function readWorkbookParts(
 
     // Extract tables if present
     if (worksheetRels) {
-      const tableRels = worksheetRels.filter((r) => matchesRelType(r.type, "table"))
-      if (tableRels.length > 0) {
-        const tables: TableDefinition[] = []
-        for (const tableRel of tableRels) {
-          const tablePath = resolvePath(wsDir, tableRel.target)
-          if (zip.has(tablePath)) {
-            const tableXml = await readPart(zip, tablePath)
-            const tableDef = parseTableXml(tableXml)
-            if (tableDef) {
-              tables.push(tableDef)
-            }
-          }
-        }
-        if (tables.length > 0) {
-          sheet.tables = tables
-        }
-      }
-    }
+      const tables = await readRelated(worksheetRels, wsDir, "table", parseTableXml)
+      if (tables.length) sheet.tables = tables
 
-    // Extract background image (picture relationship) if present
-    if (worksheetRels) {
+      // Extract background image (picture relationship) if present
       const pictureRel = worksheetRels.find((r) => matchesRelType(r.type, "image"))
       if (pictureRel) {
         const picturePath = resolvePath(wsDir, pictureRel.target)
@@ -513,32 +501,10 @@ export async function readWorkbookParts(
         if (pivotTables.length > 0) sheet.pivotTables = pivotTables
       }
 
-      // Extract slicers attached to this sheet (Excel 2010+).
-      // The worksheet rels declare them with Type=".../slicer".
-      const slicerRels = worksheetRels.filter((r) => matchesRelType(r.type, "slicer"))
-      if (slicerRels.length > 0) {
-        const slicers: import("../_types").Slicer[] = []
-        for (const rel of slicerRels) {
-          const path = resolvePath(wsDir, rel.target)
-          if (!zip.has(path)) continue
-          const slicerXml = await readPart(zip, path)
-          for (const s of parseSlicers(slicerXml)) slicers.push(s)
-        }
-        if (slicers.length > 0) sheet.slicers = slicers
-      }
-
-      // Timeline slicers (Excel 2013+) — Type=".../timeline".
-      const timelineRels = worksheetRels.filter((r) => matchesRelType(r.type, "timeline"))
-      if (timelineRels.length > 0) {
-        const timelines: import("../_types").Timeline[] = []
-        for (const rel of timelineRels) {
-          const path = resolvePath(wsDir, rel.target)
-          if (!zip.has(path)) continue
-          const tlXml = await readPart(zip, path)
-          for (const t of parseTimelines(tlXml)) timelines.push(t)
-        }
-        if (timelines.length > 0) sheet.timelines = timelines
-      }
+      const slicers = await readRelated(worksheetRels, wsDir, "slicer", parseSlicers)
+      if (slicers.length) sheet.slicers = slicers
+      const timelines = await readRelated(worksheetRels, wsDir, "timeline", parseTimelines)
+      if (timelines.length) sheet.timelines = timelines
     }
 
     sheets.push(sheet)
@@ -803,7 +769,7 @@ async function extractSheetDrawing(
 
   for (const child of doc.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
 
     if (local === "twoCellAnchor" || local === "oneCellAnchor" || local === "absoluteAnchor") {
       // Charts are anchored via <xdr:graphicFrame> wrapping a
@@ -822,7 +788,7 @@ async function extractSheetDrawing(
           if (anchor) ref.anchor = anchor
           // Accessibility metadata sits on the frame in the drawing, not
           // in the chart part — collect it while we still have the anchor.
-          const frame = findChildEl(child, "graphicFrame")
+          const frame = findChild(child, "graphicFrame")
           if (frame) {
             const meta = findCNvPrMeta(frame, "nvGraphicFramePr")
             if (meta.altText) ref.altText = meta.altText
@@ -864,17 +830,13 @@ async function extractSheetDrawing(
  *
  * Returns `undefined` when no `<xdr:from>` block is present.
  */
-function parseChartCellAnchor(
-  el: { children: Array<unknown> },
-  anchorKind: string,
-): ChartAnchor | undefined {
+function parseChartCellAnchor(el: XmlElement, anchorKind: string): ChartAnchor | undefined {
   let from: { row: number; col: number } | undefined
   let to: { row: number; col: number } | undefined
 
-  for (const child of el.children) {
-    if (typeof child === "string") continue
-    const c = child as { local?: string; tag: string; children: Array<unknown> }
-    const local = c.local || c.tag
+  for (const c of el.children) {
+    if (typeof c === "string") continue
+    const local = c.local
     if (local === "from") from = parseAnchorPosition(c)
     else if (local === "to") to = parseAnchorPosition(c)
   }
@@ -889,16 +851,10 @@ function parseChartCellAnchor(
  * standard chart embed inside `<xdr:graphicFrame>/<a:graphic>/<a:graphicData>`).
  * Returns the rId attribute or undefined if no chart is found.
  */
-function findChartRid(el: { children: Array<unknown> }): string | undefined {
-  for (const child of el.children) {
-    if (typeof child === "string") continue
-    const c = child as {
-      local?: string
-      tag: string
-      children: Array<unknown>
-      attrs: Record<string, string>
-    }
-    const local = c.local || c.tag
+function findChartRid(el: XmlElement): string | undefined {
+  for (const c of el.children) {
+    if (typeof c === "string") continue
+    const local = c.local
     if (local === "chart") {
       // r:id is namespaced; try common attribute spellings.
       const rid = c.attrs["r:id"] ?? c.attrs["id"]
@@ -913,7 +869,7 @@ function findChartRid(el: { children: Array<unknown> }): string | undefined {
 /** One-cell pictures have an explicit extent. Two-cell pictures use a
  * second position and may carry an additional rendered shape size. */
 function parseImageAnchor(
-  el: { children: Array<unknown> },
+  el: XmlElement,
   relMap: Map<string, string>,
   twoCell: boolean,
 ): {
@@ -933,15 +889,9 @@ function parseImageAnchor(
   let width: number | undefined
   let height: number | undefined
 
-  for (const child of el.children) {
-    if (typeof child === "string") continue
-    const c = child as {
-      local?: string
-      tag: string
-      children: Array<unknown>
-      attrs: Record<string, string>
-    }
-    const local = c.local || c.tag
+  for (const c of el.children) {
+    if (typeof c === "string") continue
+    const local = c.local
 
     if (local === "from") {
       from = parseAnchorPosition(c)
@@ -1006,14 +956,12 @@ function parseImageAnchor(
  * is written as a `oneCellAnchor`, whose size is the anchor's own
  * `<xdr:ext>` — see `parseImageAnchor` (#598).
  */
-function findShapeExtent(shapeEl: {
-  children: Array<unknown>
-}): { width: number; height: number } | undefined {
-  const spPr = findChildEl(shapeEl, "spPr")
+function findShapeExtent(shapeEl: XmlElement): { width: number; height: number } | undefined {
+  const spPr = findChild(shapeEl, "spPr")
   if (!spPr) return undefined
-  const xfrm = findChildEl(spPr, "xfrm")
+  const xfrm = findChild(spPr, "xfrm")
   if (!xfrm) return undefined
-  const ext = findChildEl(xfrm, "ext")
+  const ext = findChild(xfrm, "ext")
   if (!ext) return undefined
   const cx = Number(ext.attrs["cx"])
   const cy = Number(ext.attrs["cy"])
@@ -1024,20 +972,14 @@ function findShapeExtent(shapeEl: {
 }
 
 /** Parse a twoCellAnchor element that contains a textbox shape (sp with txBox="1") */
-function parseTwoCellAnchorTextBox(el: { children: Array<unknown> }): SheetTextBox | null {
+function parseTwoCellAnchorTextBox(el: XmlElement): SheetTextBox | null {
   let from: AnchorPos = { row: 0, col: 0 }
   let to: AnchorPos = { row: 0, col: 0 }
-  let spElement: any = null
+  let spElement: XmlElement | null = null
 
-  for (const child of el.children) {
-    if (typeof child === "string") continue
-    const c = child as {
-      local?: string
-      tag: string
-      children: Array<unknown>
-      attrs: Record<string, string>
-    }
-    const local = c.local || c.tag
+  for (const c of el.children) {
+    if (typeof c === "string") continue
+    const local = c.local
 
     if (local === "from") {
       from = parseAnchorPosition(c)
@@ -1045,9 +987,9 @@ function parseTwoCellAnchorTextBox(el: { children: Array<unknown> }): SheetTextB
       to = parseAnchorPosition(c)
     } else if (local === "sp") {
       // Check if this is a textbox shape
-      const nvSpPr = findChildEl(c, "nvSpPr")
+      const nvSpPr = findChild(c, "nvSpPr")
       if (nvSpPr) {
-        const cNvSpPr = findChildEl(nvSpPr, "cNvSpPr")
+        const cNvSpPr = findChild(nvSpPr, "cNvSpPr")
         if (cNvSpPr && isOn(cNvSpPr.attrs["txBox"])) {
           spElement = c
         }
@@ -1058,7 +1000,7 @@ function parseTwoCellAnchorTextBox(el: { children: Array<unknown> }): SheetTextB
   if (!spElement) return null
 
   // Extract text from txBody
-  const txBody = findChildEl(spElement, "txBody")
+  const txBody = findChild(spElement, "txBody")
   let text = ""
   let fontSize: number | undefined
   let bold: boolean | undefined
@@ -1069,9 +1011,9 @@ function parseTwoCellAnchorTextBox(el: { children: Array<unknown> }): SheetTextB
     const paragraphs: string[] = []
     for (const pChild of txBody.children) {
       if (typeof pChild === "string") continue
-      const pLocal = (pChild as any).local || (pChild as any).tag
+      const pLocal = pChild.local
       if (pLocal === "p") {
-        const pText = extractParagraphText(pChild as any)
+        const pText = extractParagraphText(pChild)
         paragraphs.push(pText.text)
         // Get style from first run with properties
         if (pText.fontSize !== undefined && fontSize === undefined) fontSize = pText.fontSize
@@ -1087,20 +1029,20 @@ function parseTwoCellAnchorTextBox(el: { children: Array<unknown> }): SheetTextB
   // Extract fill and border colors from spPr
   let fillColor: string | undefined
   let borderColor: string | undefined
-  const spPr = findChildEl(spElement, "spPr")
+  const spPr = findChild(spElement, "spPr")
   if (spPr) {
-    const solidFill = findChildEl(spPr, "solidFill")
+    const solidFill = findChild(spPr, "solidFill")
     if (solidFill) {
-      const srgbClr = findChildEl(solidFill, "srgbClr")
+      const srgbClr = findChild(solidFill, "srgbClr")
       if (srgbClr && srgbClr.attrs["val"]) {
         fillColor = srgbClr.attrs["val"]
       }
     }
-    const ln = findChildEl(spPr, "ln")
+    const ln = findChild(spPr, "ln")
     if (ln) {
-      const lnFill = findChildEl(ln, "solidFill")
+      const lnFill = findChild(ln, "solidFill")
       if (lnFill) {
-        const lnClr = findChildEl(lnFill, "srgbClr")
+        const lnClr = findChild(lnFill, "srgbClr")
         if (lnClr && lnClr.attrs["val"]) {
           borderColor = lnClr.attrs["val"]
         }
@@ -1154,27 +1096,8 @@ function parseTwoCellAnchorTextBox(el: { children: Array<unknown> }): SheetTextB
   return tb
 }
 
-/** Find a child element by local name */
-function findChildEl(
-  el: { children: Array<unknown> },
-  localName: string,
-): { local?: string; tag: string; children: Array<unknown>; attrs: Record<string, string> } | null {
-  for (const child of el.children) {
-    if (typeof child === "string") continue
-    const c = child as {
-      local?: string
-      tag: string
-      children: Array<unknown>
-      attrs: Record<string, string>
-    }
-    const local = c.local || c.tag
-    if (local === localName) return c
-  }
-  return null
-}
-
 /** Extract text content from a DrawingML <a:p> paragraph element */
-function extractParagraphText(pEl: { children: Array<unknown> }): {
+function extractParagraphText(pEl: XmlElement): {
   text: string
   fontSize?: number
   bold?: boolean
@@ -1185,19 +1108,13 @@ function extractParagraphText(pEl: { children: Array<unknown> }): {
   let bold: boolean | undefined
   let color: string | undefined
 
-  for (const child of pEl.children) {
-    if (typeof child === "string") continue
-    const c = child as {
-      local?: string
-      tag: string
-      children: Array<unknown>
-      attrs: Record<string, string>
-    }
-    const local = c.local || c.tag
+  for (const c of pEl.children) {
+    if (typeof c === "string") continue
+    const local = c.local
 
     if (local === "r") {
       // Run element: extract rPr and t
-      const rPr = findChildEl(c, "rPr")
+      const rPr = findChild(c, "rPr")
       if (rPr) {
         if (rPr.attrs["sz"]) {
           fontSize = Number(rPr.attrs["sz"]) / 100
@@ -1206,18 +1123,15 @@ function extractParagraphText(pEl: { children: Array<unknown> }): {
           bold = true
         }
         // Check for color in solidFill child
-        const solidFill = findChildEl(rPr, "solidFill")
+        const solidFill = findChild(rPr, "solidFill")
         if (solidFill) {
-          const srgbClr = findChildEl(solidFill, "srgbClr")
+          const srgbClr = findChild(solidFill, "srgbClr")
           if (srgbClr && srgbClr.attrs["val"]) {
             color = srgbClr.attrs["val"]
           }
         }
       }
-      const tEl = findChildEl(c, "t")
-      if (tEl) {
-        text += tEl.children.filter((ch: unknown) => typeof ch === "string").join("")
-      }
+      text += readChildText(c, "t")
     }
   }
 
@@ -1235,12 +1149,12 @@ const EMU_PER_PIXEL = 9525
  * attribute is present.
  */
 function findCNvPrMeta(
-  parentEl: { children: Array<unknown> },
+  parentEl: XmlElement,
   wrapperName: "nvPicPr" | "nvSpPr" | "nvGraphicFramePr",
 ): { altText?: string; title?: string } {
-  const wrapper = findChildEl(parentEl, wrapperName)
+  const wrapper = findChild(parentEl, wrapperName)
   if (!wrapper) return {}
-  const cNvPr = findChildEl(wrapper, "cNvPr")
+  const cNvPr = findChild(wrapper, "cNvPr")
   if (!cNvPr) return {}
   const out: { altText?: string; title?: string } = {}
   if (cNvPr.attrs["descr"]) out.altText = cNvPr.attrs["descr"]
@@ -1259,28 +1173,11 @@ type AnchorPos = { row: number; col: number; colOff?: number; rowOff?: number }
  * rounds back to whole EMU, so the fractional value round-trips exactly
  * (#567).
  */
-function parseAnchorPosition(el: { children: Array<unknown> }): AnchorPos {
-  let row = 0
-  let col = 0
-  let colOff = 0
-  let rowOff = 0
-
-  for (const child of el.children) {
-    if (typeof child === "string") continue
-    const c = child as { local?: string; tag: string; children: Array<unknown> }
-    const local = c.local || c.tag
-    const text = c.children.filter((ch: unknown) => typeof ch === "string").join("")
-
-    if (local === "row") {
-      row = Number(text) || 0
-    } else if (local === "col") {
-      col = Number(text) || 0
-    } else if (local === "colOff") {
-      colOff = Number(text) || 0
-    } else if (local === "rowOff") {
-      rowOff = Number(text) || 0
-    }
-  }
+function parseAnchorPosition(el: XmlElement): AnchorPos {
+  const row = Number(readChildText(el, "row")) || 0
+  const col = Number(readChildText(el, "col")) || 0
+  const colOff = Number(readChildText(el, "colOff")) || 0
+  const rowOff = Number(readChildText(el, "rowOff")) || 0
 
   const pos: AnchorPos = { row, col }
   if (colOff !== 0) pos.colOff = colOff / EMU_PER_PIXEL
@@ -1289,30 +1186,11 @@ function parseAnchorPosition(el: { children: Array<unknown> }): AnchorPos {
 }
 
 /** Find the r:embed attribute on the blip element inside a pic element */
-function findBlipEmbed(picEl: { children: Array<unknown> }): string | undefined {
-  for (const child of picEl.children) {
-    if (typeof child === "string") continue
-    const c = child as {
-      local?: string
-      tag: string
-      children: Array<unknown>
-      attrs: Record<string, string>
-    }
-    const local = c.local || c.tag
-
-    if (local === "blipFill") {
-      for (const blipChild of c.children) {
-        if (typeof blipChild === "string") continue
-        const bc = blipChild as { local?: string; tag: string; attrs: Record<string, string> }
-        const blipLocal = bc.local || bc.tag
-        if (blipLocal === "blip") {
-          // Look for r:embed attribute (namespace prefix may vary)
-          return bc.attrs["r:embed"] ?? bc.attrs["R:embed"] ?? findEmbedAttr(bc.attrs)
-        }
-      }
-    }
-  }
-  return undefined
+function findBlipEmbed(picEl: XmlElement): string | undefined {
+  const fill = findChild(picEl, "blipFill")
+  const blip = fill && findChild(fill, "blip")
+  if (!blip) return undefined
+  return blip.attrs["r:embed"] ?? blip.attrs["R:embed"] ?? findEmbedAttr(blip.attrs)
 }
 
 /** Find an embed attribute regardless of namespace prefix */
@@ -1463,14 +1341,14 @@ function parseTableXml(xml: string): TableDefinition | null {
 
   for (const child of doc.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
 
     if (local === "autoFilter") {
       showAutoFilter = true
     } else if (local === "tableColumns") {
       for (const colChild of child.children) {
         if (typeof colChild === "string") continue
-        const colLocal = colChild.local || colChild.tag
+        const colLocal = colChild.local
         if (colLocal === "tableColumn") {
           const col: TableColumn = {
             name: colChild.attrs["name"] ?? "",
@@ -1484,7 +1362,7 @@ function parseTableXml(xml: string): TableDefinition | null {
           // Parse totalsRowFormula child element
           for (const formulaChild of colChild.children) {
             if (typeof formulaChild === "string") continue
-            const formulaLocal = formulaChild.local || formulaChild.tag
+            const formulaLocal = formulaChild.local
             if (formulaLocal === "totalsRowFormula") {
               const formulaText = formulaChild.children
                 .filter((c: unknown) => typeof c === "string")
