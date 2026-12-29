@@ -13,12 +13,15 @@
 //
 //   bun run build && node scripts/libreoffice.mjs
 
+import { deepStrictEqual } from "node:assert"
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import {
+  readXlsx,
+  streamXlsxRows,
   writeOds,
   writeOdsStream,
   OdsStreamWriter,
@@ -128,6 +131,38 @@ try {
       console.log(`  ok   ${name}`)
     }
   }
+
+  // Check the opposite direction with a producer independent of our writer.
+  // Repeated text exercises shared string indices and escaped XML content.
+  const expected = [
+    ["Name", "Value"],
+    ["İzmir & <A>", 12],
+    ["İzmir & <A>", 13],
+    ["東京", 14],
+  ]
+  const input = join(work, "calc.csv")
+  writeFileSync(input, expected.map((row) => row.join(",")).join("\n"))
+  const conversion = spawnSync(
+    soffice,
+    [
+      `-env:UserInstallation=${pathToFileURL(join(work, "profile")).href}`,
+      "--headless",
+      "--norestore",
+      "--infilter=Text - txt - csv (StarCalc):44,34,76,1",
+      "--convert-to",
+      "xlsx",
+      "--outdir",
+      work,
+      input,
+    ],
+    { stdio: "inherit" },
+  )
+  if (conversion.error) throw conversion.error
+  if (conversion.status !== 0) throw new Error("Calc could not create the XLSX fixture")
+  const data = readFileSync(join(work, "calc.xlsx"))
+  deepStrictEqual((await readXlsx(data)).sheets[0].rows, expected)
+  deepStrictEqual(await Array.fromAsync(streamXlsxRows(data), (row) => row.values), expected)
+  console.log("  ok   Calc XLSX via readXlsx and streamXlsxRows")
 } finally {
   rmSync(work, { recursive: true, force: true })
 }

@@ -565,6 +565,17 @@ function processSaxBuffer(
  * Uses parseSax internally for a single-pass parse.
  */
 export function parseXml(xml: string): XmlElement {
+  return parseDocument(xml)
+}
+
+/** Visit each complete child of the document element without retaining siblings.
+ * Callbacks can run before a later XML error, so publish results only on success.
+ */
+export function visitXmlChildren(xml: string, visit: (child: XmlElement) => void): void {
+  parseDocument(xml, visit)
+}
+
+function parseDocument(xml: string, visit?: (child: XmlElement) => void): XmlElement {
   const root: XmlElement = {
     tag: "",
     local: "",
@@ -575,11 +586,14 @@ export function parseXml(xml: string): XmlElement {
 
   const stack: XmlElement[] = [root]
 
+  let documentElement: XmlElement | undefined
   parseSax(xml, {
     onOpenTag(tag, attrs) {
       const { local, prefix } = splitTagName(tag)
       const el: XmlElement = { tag, local, prefix, attrs, children: [] }
-      stack[stack.length - 1].children.push(el)
+      const parent = stack[stack.length - 1]
+      if (parent === root) documentElement ??= el
+      if (!visit || parent !== documentElement) parent.children.push(el)
       stack.push(el)
     },
     onCloseTag(tag) {
@@ -603,10 +617,11 @@ export function parseXml(xml: string): XmlElement {
           el.text = texts.join("")
         }
       }
+      if (visit && stack[stack.length - 1] === documentElement) visit(el)
     },
     onText(text) {
-      // Push text as a child node
-      stack[stack.length - 1].children.push(text)
+      const parent = stack[stack.length - 1]
+      if (!visit || parent !== documentElement) parent.children.push(text)
     },
   })
 
