@@ -13,7 +13,7 @@ import { isOle2Container } from "../_input"
 import { decryptAgile } from "./crypto/agile"
 import { ZipStreamReader } from "../zip/stream-reader"
 import { openWorkbook, workbookPaths, sheetPaths, parseWorkbookXml } from "./workbook-reader"
-import { parseSaxStream, decodeOoxmlEscapes } from "../xml/parser"
+import { createSaxDecoder, decodeOoxmlEscapes } from "../xml/parser"
 import { parseContentTypes } from "./content-types"
 import { matchesRelType, parseRelationships, resolvePath } from "./relationships"
 import { parseSharedStringsStream } from "./shared-strings"
@@ -293,19 +293,9 @@ function handleCloseTag(tag: string, s: RowSaxState, decoder: CellDecoder): Stre
 
 // ── Streaming row parser via SAX (async — ReadableStream) ──────────
 
-/**
- * Rows the parser may run ahead of the consumer before it stops pulling.
- *
- * The SAX handlers are synchronous, so the parser can only pause between
- * chunks; `PARSE_SLICE_BYTES` keeps that gap small. Without a bound a
- * consumer slower than the parser got the whole sheet queued as
- * `StreamRow`s, which is the memory the streaming reader exists to avoid.
- * See #668.
- */
-const MAX_PENDING_ROWS = 1024
-
-/** Largest piece of an upstream chunk handed to the parser in one pull. */
-const PARSE_SLICE_BYTES = 64 * 1024
+// Drain each fragment before pulling another. This bounds lookahead even
+// for a STORE entry that supplies a megabyte in one upstream read (#668).
+const PARSE_SLICE_BYTES = 16 * 1024
 
 async function* parseWorksheetRowsStreaming(
   stream: ReadableStream<Uint8Array>,
@@ -324,174 +314,67 @@ async function* parseWorksheetRowsStreaming(
   const decoder = new CellDecoder(sharedStrings, styles, dateSystem, dates)
   const s = createRowSaxState(filters.cellTypes === true)
   const pendingRows: StreamRow[] = []
-  let resolve: (() => void) | null = null
-  let done = false
-  let aborted = false
-  let resumeParser: (() => void) | null = null
-  const releaseParser = (): void => {
-    if (resumeParser) {
-      resumeParser()
-      resumeParser = null
-    }
-  }
-
-  // Wrap the source reader so we can short-circuit chunk pulls (and cancel
-  // the underlying ZIP/decompression stream) once a stop condition fires.
-  // We hold the source reader exclusively here so that calling
-  // `cancel(reason)` propagates without conflicting with locks.
-  const sourceReader = stream.getReader()
-  const cancelSource = (reason?: unknown): void => {
-    sourceReader.cancel(reason).catch(() => {})
-  }
-  let held: Uint8Array | null = null
-  const cancellable = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      while (!aborted && pendingRows.length >= MAX_PENDING_ROWS) {
-        await new Promise<void>((r) => {
-          resumeParser = r
-        })
-      }
-      if (aborted) {
-        controller.close()
-        return
-      }
-      try {
-        if (!held) {
-          const { done: rDone, value } = await sourceReader.read()
-          if (rDone) {
-            controller.close()
-            return
-          }
-          held = value
-        }
-        if (held.length > PARSE_SLICE_BYTES) {
-          controller.enqueue(held.subarray(0, PARSE_SLICE_BYTES))
-          held = held.subarray(PARSE_SLICE_BYTES)
-        } else {
-          controller.enqueue(held)
-          held = null
-        }
-      } catch (err) {
-        controller.error(err)
-      }
-    },
-    cancel(reason) {
-      cancelSource(reason)
-    },
-  })
-
-  let emittedDataRows = 0
+  let stopped = false
+  let emitted = 0
   const maxRows = filters.maxRows ?? 0
-  const parsePromiseRaw = parseSaxStream(cancellable, {
-    onOpenTag(tag, attrs) {
-      if (aborted) return
-      handleOpenTag(tag, attrs, s, range)
-    },
-    onText(text) {
-      if (aborted) return
-      handleText(text, s)
-    },
-    onCloseTag(tag) {
-      if (aborted) return
-      const row = handleCloseTag(tag, s, decoder)
-      if (row) {
-        // If the SAX-emitted row is past the range end, we can stop now —
-        // worksheet rows are written in ascending order in valid OOXML.
+  const feed = createSaxDecoder(
+    {
+      onOpenTag(tag, attrs) {
+        if (!stopped) handleOpenTag(tag, attrs, s, range)
+      },
+      onText(text) {
+        if (!stopped) handleText(text, s)
+      },
+      onCloseTag(tag) {
+        if (stopped) return
+        const row = handleCloseTag(tag, s, decoder)
+        if (!row) return
+        // An empty row past the end stops the read too. Within the window
+        // only cells with content count towards maxRows (#492).
         if (range && row.index > range.endRow) {
-          aborted = true
-          stoppedEarly = true
-          cancelSource()
-          if (resolve) {
-            resolve()
-            resolve = null
-          }
+          stopped = true
           return
         }
-        // A row `readXlsx` puts nothing in is not yielded, and does not
-        // count toward `maxRows`. Excel writes a `<row>` for every row that
-        // ever had a format, a height or a hidden flag — often with a
-        // self-closing `<c r="B7" s="3"/>` per styled position and no value
-        // at all — and a small Excel-saved workbook was reported to stream
-        // 722 rows where `read()` returned 121. The buffered reader stopped counting those
-        // cells in #492; this one yielded them as all-null rows, while
-        // `docs/PARITY.md` said every stream reader skipped an empty row.
-        //
-        // After the range-end check on purpose: that check is about where
-        // the `<row>` element is, and an empty row past the range has to
-        // stop the read as surely as a full one.
         if (!s.hasContent) return
         padRow(row, Math.max(s.maxCol, range?.endCol ?? -1))
         pendingRows.push(row)
-        emittedDataRows++
-        if (resolve) {
-          resolve()
-          resolve = null
-        }
-        if (maxRows > 0 && emittedDataRows >= maxRows) {
-          aborted = true
-          stoppedEarly = true
-          cancelSource()
-        }
-      }
+        if (maxRows > 0 && ++emitted >= maxRows) stopped = true
+      },
     },
-  })
-  // Both settlements have to wake the consumer loop below. Handling only
-  // fulfilment left `done` false forever on a parse error, so the loop
-  // awaited a promise nobody would ever resolve — the generator hung
-  // instead of surfacing the error. See #363.
-  let parseError: unknown
-  let parseFailed = false
-  // `aborted` is also set by the generator's finally block, so it cannot
-  // tell a deliberate early stop from ordinary completion. Track the
-  // former separately, since only then is a parser error expected.
-  let stoppedEarly = false
-  const wake = (): void => {
-    done = true
-    if (resolve) {
-      resolve()
-      resolve = null
-    }
-  }
-  const parsePromise = parsePromiseRaw.then(wake, (err: unknown) => {
-    parseError = err
-    parseFailed = true
-    wake()
-  })
-
+    false,
+  )
+  const reader = stream.getReader()
   try {
-    while (!done || pendingRows.length > 0) {
-      if (pendingRows.length > 0) {
-        const next = pendingRows.shift()!
-        if (pendingRows.length < MAX_PENDING_ROWS / 2) releaseParser()
-        yield next
-      } else if (!done) {
-        await new Promise<void>((r) => {
-          resolve = r
-        })
+    while (!stopped) {
+      const { value, done } = await reader.read()
+      if (done) {
+        feed()
+        break
+      }
+      for (let at = 0; at < value.length && !stopped; at += PARSE_SLICE_BYTES) {
+        // Deliver complete rows preceding a malformed cell in this fragment
+        // before reporting the failure on the next pull.
+        try {
+          feed(value.subarray(at, at + PARSE_SLICE_BYTES))
+        } catch (error) {
+          for (const row of pendingRows) yield row
+          throw error
+        }
+        for (const row of pendingRows) yield row
+        pendingRows.length = 0
       }
     }
   } finally {
-    // Release the upstream reader if the consumer abandoned the generator
-    // before the stream finished. Cancellation is idempotent — if we've
-    // already cancelled because of maxRows/range, this is a no-op.
-    aborted = true
-    releaseParser()
-    cancelSource()
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
   }
-
-  await parsePromise
-  // A parse failure used to be swallowed here, so a malformed sheet
-  // looked like a short-but-successful read. Cancellation is different:
-  // when we stopped the source ourselves for maxRows/range, whatever the
-  // parser reports on the way down is expected, not an error.
-  if (parseFailed && !stoppedEarly) throw parseError
 }
 
 // ── Main streaming reader ───────────────────────────────────────────
 
 /**
  * Create an async iterable that yields rows one at a time.
- * Parses shared strings and styles upfront (they're small),
+ * Parses shared strings and styles upfront,
  * then streams worksheet rows via SAX parsing.
  *
  * Accepts Uint8Array, ArrayBuffer, or ReadableStream<Uint8Array>.

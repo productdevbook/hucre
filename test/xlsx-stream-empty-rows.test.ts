@@ -339,3 +339,13 @@ describe("shared XLSX cell decoding", () => {
     ])
   })
 })
+
+it("delivers rows preceding a malformed cell in the same XML fragment", async () => {
+  const bytes = await workbook('<row><c><v>5</v></c></row><row><c r="XFE2"><v>7</v></c></row>')
+  const rows = streamXlsxRows(bytes)
+  expect((await rows.next()).value).toEqual({ index: 0, values: [5] })
+  await expect(rows.next()).rejects.toThrow("supported sheet bounds")
+  expect(await Array.fromAsync(streamXlsxRows(bytes, { maxRows: 1 }))).toEqual([
+    { index: 0, values: [5] },
+  ])
+})
