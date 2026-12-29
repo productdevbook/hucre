@@ -103,10 +103,8 @@ export function decodeOoxmlEscapes(text: string): string {
 
 // ── Attribute Parsing ─────────────────────────────────────────────
 
-function parseAttrs(raw: string): Record<string, string> {
+function parseAttrs(raw: string, i: number, len: number): Record<string, string> {
   const attrs: Record<string, string> = {}
-  let i = 0
-  const len = raw.length
 
   while (i < len) {
     // Skip whitespace
@@ -426,14 +424,13 @@ function processSaxBuffer(
       }
 
       const selfClosing = buf.charCodeAt(j - 1) === 47 /* / */
-      const tagContent = buf.slice(i + 1, selfClosing ? j - 1 : j)
-
-      let spaceIdx = 0
-      const tcLen = tagContent.length
-      while (spaceIdx < tcLen && !isWhitespace(tagContent.charCodeAt(spaceIdx))) spaceIdx++
-      const tag = tagContent.slice(0, spaceIdx)
-      const attrStr = spaceIdx < tcLen ? tagContent.slice(spaceIdx + 1) : ""
-      const attrs = attrStr ? parseAttrs(attrStr) : {}
+      // Scan the name and attributes in place. A worksheet has several
+      // tags per cell, so avoid allocating tag body and attribute substrings.
+      const end = selfClosing ? j - 1 : j
+      let nameEnd = i + 1
+      while (nameEnd < end && !isWhitespace(buf.charCodeAt(nameEnd))) nameEnd++
+      const tag = buf.slice(i + 1, nameEnd)
+      const attrs = nameEnd < end ? parseAttrs(buf, nameEnd + 1, end) : {}
 
       handlers.onOpenTag?.(tag, attrs)
       if (selfClosing) {
