@@ -8,7 +8,7 @@
 // no half-written output.
 
 import { InvalidArgumentError } from "./errors"
-import { MAX_COL_INDEX } from "./limits"
+import { MAX_COL_INDEX, MAX_ROW_INDEX } from "./limits"
 
 /**
  * Excel's hard limit on a sheet name. Enforced by Excel's UI, by the
@@ -144,4 +144,12 @@ export function validPropertyDate(date: Date, field: string): Date {
     throw new InvalidArgumentError(`properties.${field} must be a valid Date`)
   }
   return date
+}
+
+export function validateRowIndex(row: number): void {
+  if (!Number.isInteger(row) || row < 0 || row > MAX_ROW_INDEX) {
+    throw new InvalidArgumentError(
+      `Row index ${row} is not a valid 0-based row (Excel allows 0..${MAX_ROW_INDEX})`,
+    )
+  }
 }

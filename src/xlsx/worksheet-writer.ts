@@ -45,7 +45,8 @@ import { columnWidthFromMeasurement, measureValueWidth } from "./auto-width"
 import { DYNAMIC_ARRAY_CM } from "./metadata"
 import { addFuturePrefixes } from "./formula-prefix"
 import { writePasswordDigest } from "./password"
-import { validateColumnIndex } from "../_validate"
+import { validateColumnIndex, validateRowIndex } from "../_validate"
+import { overrideRows } from "./cell-overrides"
 import { toCellValue } from "../_inline-cells"
 import { InvalidArgumentError } from "../errors"
 import { computeTableRange } from "./derived-ranges"
@@ -1033,21 +1034,11 @@ function* resolveRows(sheet: WriteSheet, reconcile?: ReconcileCell): Generator<R
   const header = data && columns.some((col) => col.header) ? 1 : 0
   const count = data ? data.length + header : (sheet.rows?.length ?? 0)
 
-  const overrides = new Map<number, Array<{ col: number; cell: Partial<Cell> }>>()
+  if (count) validateRowIndex(count - 1)
+  const overrides = overrideRows(sheet.cells)
+  let next = overrides.next().value
   const totals = new Map<number, TotalRowCell[]>()
   const trailing = new Set<number>()
-  if (sheet.cells) {
-    for (const [key, cell] of sheet.cells) {
-      const [rowStr, colStr] = key.split(",")
-      const r = parseInt(rowStr, 10)
-      const col = parseInt(colStr, 10)
-      // Bound the sparse row length before assigning an override into it.
-      validateColumnIndex(col)
-      if (!overrides.has(r)) overrides.set(r, [])
-      overrides.get(r)!.push({ col, cell })
-      if (r >= count) trailing.add(r)
-    }
-  }
   for (const table of sheet.tables ?? []) {
     const range = table.range ?? computeTableRange(table, sheet)
     for (const total of totalRowCells(table, range)) {
@@ -1058,15 +1049,18 @@ function* resolveRows(sheet: WriteSheet, reconcile?: ReconcileCell): Generator<R
   }
   if (sheet.rowDefs) {
     for (const [r, def] of sheet.rowDefs) {
+      validateRowIndex(r)
       if (r >= count && hasRowAttributes(def)) trailing.add(r)
     }
   }
 
   function resolve(r: number): ResolvedRow {
+    const edits = next?.index === r ? next.edits : undefined
+    if (edits) next = overrides.next().value
     const rowFormat = sheet.rowDefs?.get(r)?.style
     const row: Array<ResolvedCell | null> = []
     if (r >= count) {
-      if (!overrides.has(r) && !totals.has(r)) return { index: r }
+      if (!edits && !totals.has(r)) return { index: r }
     } else if (r < header) {
       for (const col of columns) {
         row.push({ value: col.header ?? col.key ?? null, style: rowFormat ?? col.style })
@@ -1092,7 +1086,6 @@ function* resolveRows(sheet: WriteSheet, reconcile?: ReconcileCell): Generator<R
       }
     }
 
-    const edits = overrides.get(r)
     if (edits) {
       for (const { col: c, cell: cellOverride } of edits) {
         const existing = row[c]
@@ -1134,7 +1127,12 @@ function* resolveRows(sheet: WriteSheet, reconcile?: ReconcileCell): Generator<R
   }
 
   for (let r = 0; r < count; r++) yield resolve(r)
-  for (const r of [...trailing].sort((a, b) => a - b)) yield resolve(r)
+  // Merge metadata-only rows and overrides without materializing gaps.
+  for (const r of [...trailing].sort((a, b) => a - b)) {
+    while (next && next.index < r) yield resolve(next.index)
+    yield resolve(r)
+  }
+  while (next) yield resolve(next.index)
 }
 
 // ── Cell Serialization ─────────────────────────────────────────────

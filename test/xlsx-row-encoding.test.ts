@@ -108,3 +108,49 @@ it("rejects out-of-range overrides before extending a sparse row", () => {
     ),
   ).toThrow(/Column index/)
 })
+
+it.each(["-1,0", "1048576,0", "1.5,0", "1,2.7", "1,1junk", "1,2,3", "1,", ",0", "A1"])(
+  "rejects invalid override key %s instead of dropping or relocating a cell",
+  (key) => {
+    expect(() =>
+      writeWorksheetXml(
+        { name: "S", cells: new Map([[key, { value: 1 }]]) },
+        createStylesCollector(),
+        createSharedStrings(),
+      ),
+    ).toThrow(/index|key/i)
+  },
+)
+
+it("merges row metadata and cell overrides in row order, including out-of-order maps", () => {
+  const entries = ["0,1", "2,3", "2,1", "4,0", "1048575,0"].map(
+    (key, i) => [key, { value: i + 1 }] as const,
+  )
+  function write(items: typeof entries) {
+    return writeWorksheetXml(
+      {
+        name: "S",
+        rows: [[0]],
+        cells: new Map(items),
+        rowDefs: new Map([
+          [4, { height: 12 }],
+          [3, { hidden: true }],
+          [2, { height: 10 }],
+        ]),
+      },
+      createStylesCollector(),
+      createSharedStrings(),
+    ).xml
+  }
+  const xml = write(entries)
+  expect(xml.match(/<row r="\d+"/g)).toEqual([
+    '<row r="1"',
+    '<row r="3"',
+    '<row r="4"',
+    '<row r="5"',
+    '<row r="1048576"',
+  ])
+  expect(xml).toContain('r="B3"')
+  expect(xml).toContain('r="D3"')
+  expect(write([...entries].reverse())).toBe(xml)
+})
