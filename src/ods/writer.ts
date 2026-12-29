@@ -1401,11 +1401,14 @@ export function writeMetaXml(props?: WorkbookProperties): string {
   if (props?.keywords) {
     children.push(xmlElement("meta:keyword", undefined, odsEscape(props.keywords)))
   }
-  if (props?.created) {
+  // Invalid dates throw in toISOString. Apply the same defaults as an
+  // omitted date so bad metadata cannot abort an otherwise valid export.
+  if (props?.created && Number.isFinite(props.created.getTime())) {
     children.push(xmlElement("meta:creation-date", undefined, formatOdsDate(props.created)))
   }
 
-  const modified = props?.modified ?? new Date()
+  const modified =
+    props?.modified && Number.isFinite(props.modified.getTime()) ? props.modified : new Date()
   children.push(xmlElement("dc:date", undefined, formatOdsDate(modified)))
 
   // The producing application, per ODF §4.3.2.1. The same name the XLSX
