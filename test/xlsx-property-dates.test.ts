@@ -25,3 +25,12 @@ it("identifies which custom property has an invalid date", async () => {
   const properties = { custom: { Note: "ok", Deadline: new Date(NaN) } }
   await expectInvalidDate(writeXlsx({ sheets, properties }), "custom.Deadline")
 })
+
+it("keeps fractional seconds in document timestamps and custom dates", async () => {
+  const created = new Date("2025-01-02T03:04:05.001Z")
+  const modified = new Date("2025-01-02T03:04:05.999Z")
+  const properties = { created, modified, custom: { Deadline: created } }
+  const book = await openXlsx(await writeXlsx({ sheets, properties }))
+  expect(book.properties).toMatchObject(properties)
+  expect((await openXlsx(await saveXlsx(book))).properties).toMatchObject(properties)
+})

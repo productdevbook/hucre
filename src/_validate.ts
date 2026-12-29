@@ -137,3 +137,11 @@ export function validateColumnIndex(col: number): void {
     )
   }
 }
+
+/** A supplied timestamp must be valid. Missing metadata uses the writer's defaults. */
+export function validPropertyDate(date: Date, field: string): Date {
+  if (!Number.isFinite(date.getTime())) {
+    throw new InvalidArgumentError(`properties.${field} must be a valid Date`)
+  }
+  return date
+}

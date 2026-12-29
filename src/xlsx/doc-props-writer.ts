@@ -2,7 +2,7 @@
 // Generates docProps/core.xml and docProps/app.xml for XLSX packages.
 
 import type { WorkbookProperties } from "../_types"
-import { InvalidArgumentError } from "../errors"
+import { validPropertyDate } from "../_validate"
 import { xmlDocument, xmlElement, xmlEscape } from "../xml/writer"
 
 // ── Namespaces ──────────────────────────────────────────────────────
@@ -18,11 +18,9 @@ const NS_EXTENDED_PROPERTIES =
 // ── Helpers ─────────────────────────────────────────────────────────
 
 function formatW3CDTF(date: Date, field: string): string {
-  // toISOString throws a bare RangeError without identifying the property.
-  if (!Number.isFinite(date.getTime())) {
-    throw new InvalidArgumentError(`properties.${field} must be a valid Date`)
-  }
-  return date.toISOString().replace(/\.\d{3}Z$/, "Z")
+  return validPropertyDate(date, field)
+    .toISOString()
+    .replace(/\.000Z$/, "Z")
 }
 
 // ── core.xml ────────────────────────────────────────────────────────

@@ -52,7 +52,6 @@ describe("ODS #415 — dates do not drift with the reader's time zone", () => {
   })
 
   afterEach(() => {
-    vi.useRealTimers()
     vi.unstubAllEnvs()
   })
 
@@ -145,25 +144,20 @@ describe("ODS #415 — dates do not drift with the reader's time zone", () => {
     expect(wb.properties!.modified!.toISOString()).toBe(modified.toISOString())
   })
 
-  it("treats invalid metadata dates as absent in every ODS writer", async () => {
-    const properties = { title: "Keep", created: new Date(NaN), modified: new Date(NaN) }
-    const writer = new OdsStreamWriter({ properties })
-    writer.addRow([1])
-    const now = new Date("2024-12-31T23:59:59.999Z")
-    vi.useFakeTimers({ toFake: ["Date"] })
-    vi.setSystemTime(now)
-    const files = [
-      await writeOds({ sheets: [{ name: "S", rows: [[1]] }], properties }),
-      new Uint8Array(await new Response(writeOdsStream([[1]], { properties })).arrayBuffer()),
-      await writer.finish(),
-    ]
-    for (const data of files) {
-      const book = await readOds(data)
-      expect(book.properties?.title).toBe("Keep")
-      expect(book.properties?.created).toBeUndefined()
-      expect(book.properties?.modified).toEqual(now)
-    }
-  })
+  it.each(["created", "modified"])(
+    "reports invalid properties.%s in every ODS writer",
+    async (field) => {
+      const properties = { [field]: new Date(NaN) }
+      const writer = new OdsStreamWriter({ properties })
+      writer.addRow([1])
+      const expected = `properties.${field} must be a valid Date`
+      await expect(writeOds({ sheets: [{ name: "S", rows: [[1]] }], properties })).rejects.toThrow(
+        expected,
+      )
+      expect(() => writeOdsStream([[1]], { properties })).toThrow(expected)
+      await expect(writer.finish()).rejects.toThrow(expected)
+    },
+  )
 
   it("reads a zone-less meta:creation-date as UTC", async () => {
     // What LibreOffice writes — no zone designator, sub-second precision.

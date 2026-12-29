@@ -15,7 +15,7 @@ import type {
   RichTextRun,
 } from "../_types"
 import { ZipWriter } from "../zip/writer"
-import { validateSheetNames } from "../_validate"
+import { validPropertyDate, validateSheetNames } from "../_validate"
 import { unwrapCellValue } from "../xlsx/hyperlink"
 import {
   dropIllegalXmlChars,
@@ -1401,14 +1401,12 @@ export function writeMetaXml(props?: WorkbookProperties): string {
   if (props?.keywords) {
     children.push(xmlElement("meta:keyword", undefined, odsEscape(props.keywords)))
   }
-  // Invalid dates throw in toISOString. Apply the same defaults as an
-  // omitted date so bad metadata cannot abort an otherwise valid export.
-  if (props?.created && Number.isFinite(props.created.getTime())) {
-    children.push(xmlElement("meta:creation-date", undefined, formatOdsDate(props.created)))
+  if (props?.created) {
+    const created = validPropertyDate(props.created, "created")
+    children.push(xmlElement("meta:creation-date", undefined, formatOdsDate(created)))
   }
 
-  const modified =
-    props?.modified && Number.isFinite(props.modified.getTime()) ? props.modified : new Date()
+  const modified = validPropertyDate(props?.modified ?? new Date(), "modified")
   children.push(xmlElement("dc:date", undefined, formatOdsDate(modified)))
 
   // The producing application, per ODF §4.3.2.1. The same name the XLSX
