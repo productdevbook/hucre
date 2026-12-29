@@ -554,11 +554,10 @@ export class XlsxStreamWriter implements SpreadsheetStreamWriter {
   private maxRowsPerSheet: number
   private repeatHeaders: boolean
   private serializer: RowSerializer
-  /**
-   * One fragment array per sheet. New sheets are appended when the row
-   * limit is reached.
-   */
-  private sheetFragments: string[][] = [[]]
+  // Encode rows in batches so their XML strings can be collected during
+  // addRow. Retaining the chunks also makes finish repeatable.
+  private chunker = new XmlChunker()
+  private sheetChunks: Uint8Array[][] = [[]]
   /** Row index within the *current* sheet, NOT the global count. */
   private currentSheetRowCount = 0
   /** Global row count across every sheet — preserves the original semantics. */
@@ -631,7 +630,8 @@ export class XlsxStreamWriter implements SpreadsheetStreamWriter {
    * header row at the top of the new sheet.
    */
   private rolloverSheet(): void {
-    this.sheetFragments.push([])
+    this.flushRows()
+    this.sheetChunks.push([])
     this.currentSheetRowCount = 0
 
     if (this.repeatHeaders && this.headerRowValues) {
@@ -653,8 +653,14 @@ export class XlsxStreamWriter implements SpreadsheetStreamWriter {
   ): void {
     const xml = this.serializer.serializeRow(rowIndex, values, this.rowDefs?.get(globalRow))
     if (xml) {
-      this.sheetFragments[this.sheetFragments.length - 1]!.push(xml)
+      const chunk = this.chunker.push(xml)
+      if (chunk) this.sheetChunks[this.sheetChunks.length - 1].push(chunk)
     }
+  }
+
+  private flushRows(): void {
+    const chunk = this.chunker.flush()
+    if (chunk) this.sheetChunks[this.sheetChunks.length - 1].push(chunk)
   }
 
   /** Add a row from an object, using column definitions for value extraction.
@@ -667,7 +673,8 @@ export class XlsxStreamWriter implements SpreadsheetStreamWriter {
   /** Finalize and return the XLSX buffer */
   async finish(): Promise<Uint8Array> {
     const hasSharedStrings = this.serializer.sharedStrings.count() > 0
-    const sheetCount = this.sheetFragments.length
+    this.flushRows()
+    const sheetCount = this.sheetChunks.length
 
     // Build the same view/columns prelude for every emitted sheet.
     const sheetPrelude = buildSheetPrelude(
@@ -712,24 +719,35 @@ export class XlsxStreamWriter implements SpreadsheetStreamWriter {
       )
     }
 
-    // xl/worksheets/sheet{N}.xml — one entry per fragment array
+    // ZipWriter takes contiguous bytes. Copy each batch directly into its
+    // final buffer, avoiding a second, worksheet-sized XML string.
+    const open = encoder.encode(
+      xmlDeclaration() +
+        `<worksheet xmlns="${NS_SPREADSHEET}" xmlns:r="${NS_R}">` +
+        sheetPrelude.join(""),
+    )
+    const dataStart = encoder.encode("<sheetData>")
+    const empty = encoder.encode("<sheetData/>")
     for (let s = 0; s < sheetCount; s++) {
-      const fragments = this.sheetFragments[s]!
-      const worksheetParts: string[] = []
-      worksheetParts.push(...sheetPrelude)
-      worksheetParts.push(xmlElement("sheetData", undefined, fragments.length > 0 ? fragments : ""))
-      // Merges belong to the first sheet: a rollover splits one logical sheet
-      // into several, and a range copied onto the continuation would cover
-      // rows it was never meant to.
-      if (s === 0 && this.merges?.length) {
-        worksheetParts.push(serializeMergeCells(this.merges))
-      }
-      const worksheetXml = xmlDocument(
-        "worksheet",
-        { xmlns: NS_SPREADSHEET, "xmlns:r": NS_R },
-        worksheetParts,
+      const chunks = this.sheetChunks[s]
+      const start = chunks.length ? dataStart : empty
+      // Merges belong only to the first sheet after rollover.
+      const merges = s === 0 && this.merges?.length ? serializeMergeCells(this.merges) : ""
+      const tail = encoder.encode((chunks.length ? "</sheetData>" : "") + merges + "</worksheet>")
+      const size = chunks.reduce(
+        (n, chunk) => n + chunk.length,
+        open.length + start.length + tail.length,
       )
-      zip.add(`xl/worksheets/sheet${s + 1}.xml`, encoder.encode(worksheetXml))
+      const bytes = new Uint8Array(size)
+      bytes.set(open)
+      bytes.set(start, open.length)
+      let offset = open.length + start.length
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset)
+        offset += chunk.length
+      }
+      bytes.set(tail, offset)
+      zip.add(`xl/worksheets/sheet${s + 1}.xml`, bytes)
     }
 
     // xl/workbook.xml

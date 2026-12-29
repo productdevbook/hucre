@@ -139,3 +139,27 @@ describe("XlsxStreamWriter — auto-split (#170)", () => {
     expect(wb.sheets.length).toBe(1)
   })
 })
+
+it("retains complete chunks and partial rows across snapshots and rollover", async () => {
+  const writer = new XlsxStreamWriter({ name: "Chunks", maxRowsPerSheet: 1502 })
+  writer.addRow(["ID", "Label"])
+  for (let i = 0; i < 1500; i++) writer.addRow([i, "東京"])
+  const first = await writer.finish()
+  expect(await writer.finish()).toEqual(first)
+
+  writer.addRow([1500, "last"])
+  writer.addRow([1501, "first"])
+  const second = await writer.finish()
+  const original = (await readXlsx(first)).sheets
+  expect(original).toHaveLength(1)
+  expect(original[0].rows).toHaveLength(1501)
+  expect(original[0].rows.at(-1)).toEqual([1499, "東京"])
+  const sheets = (await readXlsx(second)).sheets
+  expect(sheets).toHaveLength(2)
+  expect(sheets[0].rows.slice(0, -1)).toEqual(original[0].rows)
+  expect(sheets[0].rows.at(-1)).toEqual([1500, "last"])
+  expect(sheets[1].rows).toEqual([
+    ["ID", "Label"],
+    [1501, "first"],
+  ])
+})
