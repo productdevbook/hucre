@@ -36,24 +36,30 @@ Sub RunChecks()
     WScript.Echo "Checking " & stem
     ' Ordinary load, link updates off. Never retry in repair or extract mode.
     Set book = xl.Workbooks.Open(stem & ".xlsx", 0, False)
-    CheckBook book, 3
+    CheckBook book, 3, WScript.Arguments(i)
     book.Worksheets(1).Range("C1").Value2 = 5
     book.Worksheets(1).Calculate
-    CheckBook book, 5
+    CheckBook book, 5, WScript.Arguments(i)
     book.RemovePersonalInformation = True
     book.SaveAs stem & "-excel.xlsx", xlOpenXMLWorkbook
     book.Close False
     Set book = xl.Workbooks.Open(stem & "-excel.xlsx", 0, True)
-    CheckBook book, 5
+    CheckBook book, 5, WScript.Arguments(i)
     book.Close False
   Next
 End Sub
 
-Sub CheckBook(book, quantity)
-  Dim sheet
+Sub CheckBook(book, quantity, kind)
+  Dim sheet, label
+  label = "Price & <Tax>"
+  If kind = "edited" Then label = "Edited & <Tax>"
   Set sheet = book.Worksheets(1)
   If sheet.Name <> "Totals" Then Err.Raise 513, , "Unexpected sheet name"
-  If sheet.Range("A1").Value2 <> "Price & <Tax>" Then Err.Raise 514, , "Text changed"
+  If kind = "batch" Or kind = "edited" Then
+    If sheet.ChartObjects.Count <> 1 Then Err.Raise 521, , "Chart missing"
+    If sheet.ChartObjects(1).Chart.ChartTitle.Text <> "Total" Then Err.Raise 522, , "Chart title changed"
+  End If
+  If sheet.Range("A1").Value2 <> label Then Err.Raise 514, , "Text changed"
   If Not sheet.Range("A1").Font.Bold Then Err.Raise 515, , "Bold missing"
   If sheet.Range("B1").Value2 <> 12.5 Then Err.Raise 516, , "Price changed"
   If sheet.Range("B1").NumberFormat <> "0.00" Then Err.Raise 517, , "Format changed"

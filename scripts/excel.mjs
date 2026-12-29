@@ -21,6 +21,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
+  openXlsx,
+  saveXlsx,
   readXlsx,
   streamXlsxRows,
   writeXlsx,
@@ -49,20 +51,39 @@ async function fixtures() {
   const rows = [[label.value, price.value, 3, total.value]]
   const writer = new XlsxStreamWriter({ name })
   writer.addRow(row)
+  const charts = [
+    {
+      type: "column",
+      title: "Total",
+      series: [{ name: "Total", values: "D1:D1", categories: "A1:A1" }],
+      anchor: { from: { row: 3, col: 0 }, to: { row: 12, col: 5 } },
+    },
+  ]
+  const batch = await writeXlsx({ sheets: [{ name, rows, cells, charts }] })
+  const edited = await openXlsx(batch, { readStyles: true })
+  edited.sheets[0].rows[0][0] = "Edited & <Tax>"
+  edited.sheets[0].cells.get("0,0").value = "Edited & <Tax>"
   return {
-    batch: await writeXlsx({ sheets: [{ name, rows, cells }] }),
+    batch,
+    edited: await saveXlsx(edited),
     stream: new Uint8Array(await new Response(writeXlsxStream([row], { name })).arrayBuffer()),
     incremental: await writer.finish(),
   }
 }
 
-async function verify(path, quantity) {
+async function verify(path, quantity, id) {
   const bytes = readFileSync(path)
-  const expected = [["Price & <Tax>", 12.5, quantity, 12.5 * quantity]]
+  const expected = [
+    [id === "edited" ? "Edited & <Tax>" : label.value, 12.5, quantity, 12.5 * quantity],
+  ]
   const { sheets } = await readXlsx(bytes, { readStyles: true })
   strictEqual(sheets.length, 1)
   const sheet = sheets[0]
   strictEqual(sheet.name, name)
+  if (id === "batch" || id === "edited") {
+    strictEqual(sheet.charts.length, 1)
+    strictEqual(sheet.charts[0].title, "Total")
+  }
   deepStrictEqual(sheet.rows, expected)
   strictEqual(sheet.cells.get("0,0").style.font.bold, true)
   strictEqual(sheet.cells.get("0,1").style.numFmt, "0.00")
@@ -78,7 +99,7 @@ try {
   for (const [id, bytes] of Object.entries(files)) {
     const input = join(work, id + ".xlsx")
     writeFileSync(input, bytes)
-    await verify(input, 3)
+    await verify(input, 3, id)
   }
   if (selfTest) {
     console.log("Fixture checks passed. Microsoft Excel was not run.")
@@ -91,7 +112,7 @@ try {
     })
     if (result.error) throw result.error
     if (result.status !== 0) throw new Error("Open XML SDK validation failed")
-    for (const id of Object.keys(files)) await verify(join(work, id + ".sdk.xlsx"), 5)
+    for (const id of Object.keys(files)) await verify(join(work, id + ".sdk.xlsx"), 5, id)
     console.log("Open XML SDK checks passed. Microsoft Excel was not run.")
   } else {
     const script = fileURLToPath(new URL("./fixtures/check-excel.vbs", import.meta.url))
@@ -100,7 +121,7 @@ try {
     })
     if (result.error) throw result.error
     if (result.status !== 0) throw new Error("Excel validation failed")
-    for (const id of Object.keys(files)) await verify(join(work, id + "-excel.xlsx"), 5)
+    for (const id of Object.keys(files)) await verify(join(work, id + "-excel.xlsx"), 5, id)
     console.log("All Excel round trips passed.")
   }
 } finally {
