@@ -48,7 +48,7 @@ function parseSiElement(si: XmlElement): StringTableEntry {
 
   for (const child of si.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
 
     if (local === "t") {
       simpleText = extractText(child)
@@ -72,7 +72,7 @@ function parseSiElement(si: XmlElement): StringTableEntry {
 
     for (const rChild of r.children) {
       if (typeof rChild === "string") continue
-      const rLocal = rChild.local || rChild.tag
+      const rLocal = rChild.local
 
       if (rLocal === "t") {
         runText = extractText(rChild)
@@ -103,7 +103,7 @@ function parseRunProperties(rPr: XmlElement): FontStyle {
 
   for (const child of rPr.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
 
     applyFontProp(font, local, child.attrs)
   }

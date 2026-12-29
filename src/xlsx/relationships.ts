@@ -25,7 +25,7 @@ export function parseRelationships(xml: string): Relationship[] {
 
   for (const child of doc.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
 
     if (local === "Relationship") {
       const id = child.attrs["Id"] ?? ""

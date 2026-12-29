@@ -197,7 +197,7 @@ export function parseWorkbookXml(
   // First pass: collect sheets (needed for resolving localSheetId)
   for (const child of doc.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
 
     if (local === "workbookPr") {
       // Check for 1904 date system
@@ -232,7 +232,7 @@ export function parseWorkbookXml(
     if (local === "bookViews") {
       for (const viewChild of child.children) {
         if (typeof viewChild === "string") continue
-        const viewLocal = viewChild.local || viewChild.tag
+        const viewLocal = viewChild.local
         if (viewLocal !== "workbookView") continue
         const tab = Number(viewChild.attrs["activeTab"])
         // Excel writes one workbookView per window; the first is the one
@@ -244,7 +244,7 @@ export function parseWorkbookXml(
     if (local === "sheets") {
       for (const sheetChild of child.children) {
         if (typeof sheetChild === "string") continue
-        const sheetLocal = sheetChild.local || sheetChild.tag
+        const sheetLocal = sheetChild.local
         if (sheetLocal === "sheet") {
           const name = sheetChild.attrs["name"] ?? ""
           const sheetId = Number(sheetChild.attrs["sheetId"] ?? "0")
@@ -265,7 +265,7 @@ export function parseWorkbookXml(
     if (local === "pivotCaches") {
       for (const pcChild of child.children) {
         if (typeof pcChild === "string") continue
-        const pcLocal = pcChild.local || pcChild.tag
+        const pcLocal = pcChild.local
         if (pcLocal === "pivotCache") {
           const cacheIdRaw = pcChild.attrs["cacheId"]
           const cacheId = cacheIdRaw === undefined ? NaN : Number(cacheIdRaw)
@@ -281,12 +281,12 @@ export function parseWorkbookXml(
   // Second pass: collect defined names (named ranges)
   for (const child of doc.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
 
     if (local === "definedNames") {
       for (const dnChild of child.children) {
         if (typeof dnChild === "string") continue
-        const dnLocal = dnChild.local || dnChild.tag
+        const dnLocal = dnChild.local
         if (dnLocal === "definedName") {
           const name = dnChild.attrs["name"] ?? ""
           const rangeText = dnChild.text

@@ -35,29 +35,27 @@ export interface RangeFilter {
   endCol: number
 }
 
-/** Preserve worksheet-authored endpoints in merges and hyperlinks.
- * A caller's read filter can start at any corner of its rectangle. */
-export function parseRange(ref: string, filter = false): RangeFilter {
-  const parts = ref.split(":", 3)
-  // Number() alone accepts fractions, exponents and empty row suffixes.
-  // Validate user filters without changing recovery for file-authored refs.
-  if (filter && (parts.length > 2 || parts.some((s) => !/^[a-z]{1,3}[1-9]\d{0,6}$/i.test(s)))) {
-    throw new ParseError(`Invalid range reference: "${ref}"`)
-  }
+/** Keep worksheet-authored endpoints in their original order for merges and hyperlinks. */
+export function parseRange(ref: string): RangeFilter {
+  const parts = ref.split(":", 2)
   const start = parseCellRef(parts[0]!)
   const end = parts.length > 1 ? parseCellRef(parts[1]!) : start
-  let { row: startRow, col: startCol } = start
-  let { row: endRow, col: endCol } = end
-  if (filter) {
-    if (startRow > endRow) [startRow, endRow] = [endRow, startRow]
-    if (startCol > endCol) [startCol, endCol] = [endCol, startCol]
-    if (endCol > MAX_COL_INDEX || endRow > MAX_ROW_INDEX) {
-      throw new ParseError("Range exceeds the supported sheet width or height")
-    }
-  }
-  return { startRow, startCol, endRow, endCol }
+  return { startRow: start.row, startCol: start.col, endRow: end.row, endCol: end.col }
 }
 
+/** A caller's read filter must be a complete A1 reference, in either direction.
+ * Keep strict option validation separate from file recovery. */
 export function parseRangeFilter(ref: string): RangeFilter {
-  return parseRange(ref, true)
+  if (!/^[a-z]{1,3}[1-9]\d{0,6}(?::[a-z]{1,3}[1-9]\d{0,6})?$/i.test(ref)) {
+    throw new ParseError(`Invalid range reference: "${ref}"`)
+  }
+  const bounds = parseRange(ref)
+  if (bounds.startRow > bounds.endRow)
+    [bounds.startRow, bounds.endRow] = [bounds.endRow, bounds.startRow]
+  if (bounds.startCol > bounds.endCol)
+    [bounds.startCol, bounds.endCol] = [bounds.endCol, bounds.startCol]
+  if (bounds.endCol > MAX_COL_INDEX || bounds.endRow > MAX_ROW_INDEX) {
+    throw new ParseError("Range exceeds the supported sheet width or height")
+  }
+  return bounds
 }

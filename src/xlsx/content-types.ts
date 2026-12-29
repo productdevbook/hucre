@@ -19,7 +19,7 @@ export function parseContentTypes(xml: string): ContentTypes {
 
   for (const child of doc.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
 
     if (local === "Default") {
       const ext = child.attrs["Extension"]

@@ -11,7 +11,7 @@ import type { XmlElement } from "../xml/parser"
 function getChildText(parent: XmlElement, localName: string): string | undefined {
   for (const child of parent.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     if (local === localName) {
       const text = child.children.filter((c: unknown) => typeof c === "string").join("")
       return text || undefined
@@ -48,7 +48,7 @@ export function parseCoreProperties(xml: string): Partial<WorkbookProperties> {
   // dcterms:created, dcterms:modified
   for (const child of doc.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     const text = child.children.filter((c: unknown) => typeof c === "string").join("")
 
     switch (local) {
@@ -104,7 +104,7 @@ export function parseCustomProperties(
 
   for (const child of doc.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     if (local !== "property") continue
 
     const name = child.attrs["name"]
@@ -113,7 +113,7 @@ export function parseCustomProperties(
     // Find the value type element (first non-string child)
     for (const vtChild of child.children) {
       if (typeof vtChild === "string") continue
-      const vtLocal = vtChild.local || vtChild.tag
+      const vtLocal = vtChild.local
       const text = vtChild.children.filter((c: unknown) => typeof c === "string").join("")
 
       switch (vtLocal) {

@@ -77,7 +77,7 @@ export function parseStyles(xml: string): ParsedStyles {
 
   for (const child of doc.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
 
     switch (local) {
       case "numFmts":
@@ -124,16 +124,16 @@ export function parseStyles(xml: string): ParsedStyles {
 function readIndexedPalette(doc: XmlElement): readonly string[] {
   for (const child of doc.children) {
     if (typeof child === "string") continue
-    if ((child.local || child.tag) !== "colors") continue
+    if (child.local !== "colors") continue
 
     for (const sub of child.children) {
       if (typeof sub === "string") continue
-      if ((sub.local || sub.tag) !== "indexedColors") continue
+      if (sub.local !== "indexedColors") continue
 
       const entries: string[] = []
       for (const entry of sub.children) {
         if (typeof entry === "string") continue
-        if ((entry.local || entry.tag) !== "rgbColor") continue
+        if (entry.local !== "rgbColor") continue
         const rgb = entry.attrs["rgb"]
         if (rgb) entries.push(rgb.length === 8 ? rgb.slice(2) : rgb)
       }
@@ -177,7 +177,7 @@ function resolveIndexed(value: unknown, palette: readonly string[]): void {
 function parseNumFmts(el: XmlElement, numFmts: Map<number, string>): void {
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     if (local === "numFmt") {
       const id = Number(child.attrs["numFmtId"])
       const code = child.attrs["formatCode"] ?? ""
@@ -193,7 +193,7 @@ function parseNumFmts(el: XmlElement, numFmts: Map<number, string>): void {
 function parseFonts(el: XmlElement, fonts: FontStyle[]): void {
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     if (local === "font") {
       fonts.push(parseFont(child))
     }
@@ -205,7 +205,7 @@ function parseFont(el: XmlElement): FontStyle {
 
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
 
     switch (local) {
       case "b":
@@ -280,7 +280,7 @@ function parseColor(el: XmlElement): Color {
 function parseFills(el: XmlElement, fills: FillStyle[]): void {
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     if (local === "fill") {
       fills.push(parseFill(child))
     }
@@ -298,7 +298,7 @@ function parseFills(el: XmlElement, fills: FillStyle[]): void {
 function parseFill(el: XmlElement, absentPattern: FillPattern = "none"): FillStyle {
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
 
     if (local === "patternFill") {
       return parsePatternFill(child, absentPattern)
@@ -317,7 +317,7 @@ function parsePatternFill(el: XmlElement, absentPattern: FillPattern): FillStyle
 
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     if (local === "fgColor") {
       result.fgColor = parseColor(child)
     } else if (local === "bgColor") {
@@ -336,12 +336,12 @@ function parseGradientFill(el: XmlElement): FillStyle {
 
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     if (local === "stop") {
       const position = Number(child.attrs["position"] ?? "0")
       for (const stopChild of child.children) {
         if (typeof stopChild === "string") continue
-        const stopLocal = stopChild.local || stopChild.tag
+        const stopLocal = stopChild.local
         if (stopLocal === "color") {
           stops.push({ position, color: parseColor(stopChild) })
         }
@@ -357,7 +357,7 @@ function parseGradientFill(el: XmlElement): FillStyle {
 function parseBorders(el: XmlElement, borders: BorderStyle[]): void {
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     if (local === "border") {
       borders.push(parseBorder(child))
     }
@@ -373,7 +373,7 @@ function parseBorder(el: XmlElement): BorderStyle {
 
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     const side = parseBorderSide(child)
     if (!side) continue
 
@@ -407,7 +407,7 @@ function parseBorderSide(el: XmlElement): BorderSide | undefined {
 
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     if (local === "color") {
       side.color = parseColor(child)
     }
@@ -421,7 +421,7 @@ function parseBorderSide(el: XmlElement): BorderSide | undefined {
 function parseCellXfs(el: XmlElement, cellXfs: CellXf[]): void {
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     if (local === "xf") {
       cellXfs.push(parseCellXf(child))
     }
@@ -458,7 +458,7 @@ function parseCellXf(el: XmlElement): CellXf {
   // Parse alignment and protection child elements
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     if (local === "alignment") {
       xf.alignment = parseAlignment(child)
     } else if (local === "protection") {
@@ -478,7 +478,7 @@ function parseCellXf(el: XmlElement): CellXf {
 function parseDxfs(el: XmlElement, dxfs: CellStyle[]): void {
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     if (local === "dxf") {
       dxfs.push(parseDxf(child))
     }
@@ -497,7 +497,7 @@ function parseDxf(el: XmlElement): CellStyle {
 
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
 
     switch (local) {
       case "font":
@@ -535,7 +535,7 @@ function parseDxf(el: XmlElement): CellStyle {
 function extListHasCheckboxFeature(el: XmlElement): boolean {
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     if (local !== "ext") continue
     if (child.attrs["uri"] === FPB_XF_EXT_URI) return true
   }
