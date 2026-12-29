@@ -8,7 +8,15 @@
 // memory actually tracks. See bench/README.md.
 
 import { setTimeout as sleep } from "node:timers/promises"
-import { mkdirSync, existsSync, writeFileSync, readFileSync } from "node:fs"
+import { Readable } from "node:stream"
+import {
+  createReadStream,
+  statSync,
+  mkdirSync,
+  existsSync,
+  writeFileSync,
+  readFileSync,
+} from "node:fs"
 import { fileURLToPath } from "node:url"
 import {
   openXlsx,
@@ -23,6 +31,8 @@ const SCENARIOS = [
   "readXlsx",
   "openXlsx",
   "streamOdsRows",
+  "streamOdsRowsFile",
+  "streamXlsxRowsFile",
   "readXlsxStyles",
   "readXlsxMaxRows",
   "streamXlsxRows",
@@ -74,7 +84,7 @@ function makeRow(i, distinct) {
 async function fixturePath() {
   const dir = fileURLToPath(new URL("./.fixtures/", import.meta.url))
   mkdirSync(dir, { recursive: true })
-  const ods = scenario === "streamOdsRows"
+  const ods = scenario.startsWith("streamOdsRows")
   const path = `${dir}${fixture}-${rowCount}.${ods ? "ods" : "xlsx"}`
   if (!existsSync(path)) {
     const distinct = fixture === "high-cardinality"
@@ -101,7 +111,13 @@ async function run() {
     return
   }
 
-  const buf = new Uint8Array(readFileSync(path))
+  const file = scenario.endsWith("File")
+  const size = statSync(path).size
+  const buf = file
+    ? Readable.toWeb(createReadStream(path, { highWaterMark: 65536 }), {
+        strategy: { highWaterMark: 1 },
+      })
+    : new Uint8Array(readFileSync(path))
   const cpu = process.cpuUsage()
   const started = nowMs()
   let firstRow
@@ -116,7 +132,7 @@ async function run() {
     rows = (await readXlsx(buf, { maxRows: 1000 })).sheets[0].rows.length
   } else {
     rows = 0
-    const stream = scenario === "streamOdsRows" ? streamOdsRows : streamXlsxRows
+    const stream = scenario.startsWith("streamOdsRows") ? streamOdsRows : streamXlsxRows
     for await (const _row of stream(buf)) {
       if (rows === 0) firstRow = nowMs() - started
       rows++
@@ -129,7 +145,7 @@ async function run() {
   const latency = firstRow === undefined ? "" : `  firstRow ${firstRow} ms`
   console.log(
     `${scenario.padEnd(18)} ${fixture.padEnd(17)} ${String(ms).padStart(6)} ms  ` +
-      `peakRSS ${String(peakMb()).padStart(5)} MiB  ${rows} rows  (${buf.length} bytes in)  cpu ${Math.round((user + system) / 1000)} ms${latency}`,
+      `peakRSS ${String(peakMb()).padStart(5)} MiB  ${rows} rows  (${size} bytes in)  cpu ${Math.round((user + system) / 1000)} ms${latency}`,
   )
 }
 

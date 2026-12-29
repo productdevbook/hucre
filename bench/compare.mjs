@@ -22,6 +22,8 @@ const scenarios = [
   ["write", "XlsxStreamWriter"],
   ["write", "writeXlsxStream"],
   ["read", "streamOdsRows", "low-cardinality"],
+  ["read", "streamOdsRowsFile", "low-cardinality"],
+  ["read", "streamXlsxRowsFile", "high-cardinality"],
 ]
 function median(values) {
   values.sort((a, b) => a - b)

@@ -34,7 +34,7 @@ jobs:
           for revision in baseline candidate; do
             (cd "$revision" && bun install --frozen-lockfile && bun run build)
           done
-      - name: Compare eight workloads on the same runner
+      - name: Compare ten workloads on the same runner
         run: |
           node candidate/bench/compare.mjs baseline 100000 3 > results.md
           cat results.md
