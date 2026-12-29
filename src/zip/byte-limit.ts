@@ -11,7 +11,7 @@
 // The check has to be on the running total, not on each chunk: a bomb
 // arrives as an endless sequence of perfectly ordinary 64 KiB chunks.
 
-import { ZipError } from "../errors"
+import { HucreError, ZipError } from "../errors"
 
 /** STORE entries already know their exact output size before reading the body. */
 export function assertByteLimit(total: number, maxBytes: number): void {
@@ -68,6 +68,49 @@ export function chunkedStream(data: Uint8Array): ReadableStream<Uint8Array> {
       const end = Math.min(offset + STREAM_CHUNK_BYTES, data.length)
       controller.enqueue(data.subarray(offset, end))
       offset = end
+    },
+  })
+}
+
+/** Enforce the buffered reader's byte and error contracts while inflating.
+ * Native decoders may reject malformed DEFLATE data with a bare TypeError.
+ * Only catch reads, so errors from downstream XML handlers are untouched. */
+export function inflateStream(
+  input: ReadableStream<Uint8Array>,
+  maxBytes: number,
+  path: string,
+): ReadableStream<Uint8Array> {
+  const reader = input
+    .pipeThrough(
+      new DecompressionStream("deflate-raw") as unknown as ReadableWritablePair<
+        Uint8Array,
+        Uint8Array
+      >,
+    )
+    .getReader()
+  let total = 0
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read()
+        if (done) {
+          controller.close()
+          return
+        }
+        total += value.length
+        assertByteLimit(total, maxBytes)
+        controller.enqueue(value)
+      } catch (cause) {
+        controller.error(
+          cause instanceof HucreError
+            ? cause
+            : new ZipError(`Failed to decompress ${path}`, { cause }),
+        )
+        await reader.cancel().catch(() => {})
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason)
     },
   })
 }

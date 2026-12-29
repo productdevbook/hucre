@@ -4,7 +4,7 @@
 
 import { ZipError } from "../errors"
 import { MAX_DECOMPRESSED_BYTES } from "../limits"
-import { assertByteLimit, byteLimitStream, chunkedStream } from "./byte-limit"
+import { inflateStream, assertByteLimit, byteLimitStream, chunkedStream } from "./byte-limit"
 import { crc32, crc32Update, crc32Final, CRC32_INIT, inflate } from "./deflate"
 import { canInflateRaw } from "./capability"
 
@@ -566,11 +566,7 @@ export class ZipReader {
             controller.close()
           },
         })
-        return (
-          inputStream.pipeThrough(
-            new DecompressionStream("deflate-raw"),
-          ) as ReadableStream<Uint8Array>
-        ).pipeThrough(byteLimitStream(declaredCap))
+        return inflateStream(inputStream, declaredCap, entry.fileName)
       }
 
       // Fallback: inflate synchronously and emit as stream

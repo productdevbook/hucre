@@ -16,7 +16,7 @@
 // recover the bytes consumed so far via {@link ZipStreamReader.drainToBuffer}
 // and fall back to the random-access {@link ZipReader}.
 
-import { assertByteLimit, byteLimitStream, STREAM_CHUNK_BYTES } from "./byte-limit"
+import { inflateStream, assertByteLimit, byteLimitStream, STREAM_CHUNK_BYTES } from "./byte-limit"
 import { inflate } from "./deflate"
 import { ParseError, ZipError } from "../errors"
 import { MAX_DECOMPRESSED_BYTES, MAX_INPUT_BYTES } from "../limits"
@@ -275,14 +275,7 @@ export class ZipStreamReader {
         ? Math.min(entry.uncompressedSize, this.maxDecompressedBytes)
         : this.maxDecompressedBytes
     if (canInflateRaw()) {
-      return (
-        raw.pipeThrough(
-          new DecompressionStream("deflate-raw") as unknown as ReadableWritablePair<
-            Uint8Array,
-            Uint8Array
-          >,
-        ) as ReadableStream<Uint8Array>
-      ).pipeThrough(byteLimitStream(cap))
+      return inflateStream(raw, cap, entry.name)
     }
     // No DecompressionStream — buffer the compressed body and inflate once.
     // The result is handed on in pieces rather than as one enqueue: a
