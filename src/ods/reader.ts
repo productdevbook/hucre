@@ -70,18 +70,20 @@ interface OdsStyleDef {
   numFmt?: string
 }
 
-function parseStyles(doc: XmlElement): Map<string, OdsStyleDef> {
+function parseStyles(doc: XmlElement, stylesXml?: string): Map<string, OdsStyleDef> {
   const styles = new Map<string, OdsStyleDef>()
 
-  // Styles live in <office:automatic-styles>
-  const autoStyles = findChild(doc, "automatic-styles")
-  if (!autoStyles) return styles
+  // Common styles in styles.xml precede automatic styles in content.xml.
+  // Read data styles across both blocks before resolving any cell style.
+  // The parsed trees are private to this read, and later definitions win.
+  const common = stylesXml === undefined ? undefined : findChild(parseXml(stylesXml), "styles")
+  const automatic = findChild(doc, "automatic-styles")
+  const definitions = common ?? automatic
+  if (!definitions) return styles
+  if (common && automatic) common.children = common.children.concat(automatic.children)
 
-  // First pass — collect data-style definitions (`<number:*-style>`) so we
-  // can resolve `style:data-style-name` references in the second pass.
-  const dataStyleMap = parseDataStyles(autoStyles)
-
-  const styleElements = findChildren(autoStyles, "style")
+  const dataStyleMap = parseDataStyles(definitions)
+  const styleElements = findChildren(definitions, "style")
   for (const styleEl of styleElements) {
     const family = styleEl.attrs["style:family"]
     if (family !== "table-cell") continue
@@ -544,6 +546,7 @@ function odsAddressToExcelRange(address: string): string | undefined {
 function parseContentXml(
   xml: string,
   options?: ReadOptions,
+  stylesXml?: string,
 ): { sheets: Sheet[]; namedRanges?: NamedRange[] } {
   const doc = parseXml(xml)
   const sheets: Sheet[] = []
@@ -552,7 +555,7 @@ function parseContentXml(
 
   // Parse styles for use when readStyles is enabled
   const readStyles = options?.readStyles ?? false
-  const styleDefs = readStyles ? parseStyles(doc) : new Map<string, OdsStyleDef>()
+  const styleDefs = readStyles ? parseStyles(doc, stylesXml) : new Map<string, OdsStyleDef>()
 
   // Navigate: document-content > body > spreadsheet > table
   const body = findChild(doc, "body")
@@ -904,7 +907,9 @@ export async function readOds(input: ReadInput, options?: ReadOptions): Promise<
     throw new ParseError("Invalid ODS: missing content.xml")
   }
   const contentXml = await extract("content.xml")
-  const { sheets, namedRanges } = parseContentXml(contentXml, options)
+  const stylesXml =
+    options?.readStyles && zip.has("styles.xml") ? await extract("styles.xml") : undefined
+  const { sheets, namedRanges } = parseContentXml(contentXml, options, stylesXml)
 
   // 4. Parse meta.xml (optional)
   let properties: WorkbookProperties | undefined

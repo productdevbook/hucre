@@ -1,28 +1,12 @@
 import { describe, expect, it } from "vitest"
 import { readFileSync } from "node:fs"
 import { readOds } from "../src/ods/reader"
+import { streamOdsRows } from "../src/ods/stream"
 import { writeOds } from "../src/ods/writer"
+import { ZipWriter } from "../src/zip/writer"
 
-// ═══════════════════════════════════════════════════════════════════════
-// LibreOffice puts a column's format on the column, not on its cells.
-// `<table:table-column table:default-cell-style-name="ce1"/>` names an
-// automatic style, and that style names the data style — so a date
-// column's `yyyy-mm-dd` lives there and nowhere else. The cells
-// themselves say `table:style-name="Default"`, a *named* style in
-// `styles.xml`, which this reader does not open.
-//
-// hucre read neither, so a LibreOffice document came back with its values
-// and none of its formats.
-//
-// The last open item in `SPEC-COVERAGE.md`: `table:default-cell-style-name`
-// was in the grammar, in `libreoffice-basic.ods`, and nowhere in `src/`.
-//
-// Only the `content.xml` half is reachable. A column pointing at a named
-// style — `"Default"`, which LibreOffice writes on the unformatted
-// columns — still resolves to nothing, because that style is in
-// `styles.xml`. PARITY records that, and this does not change it.
-// ═══════════════════════════════════════════════════════════════════════
-
+// The Calc fixture uses automatic styles in content.xml for dates and
+// the common table-cell style Default in styles.xml for other columns.
 const LIBREOFFICE = "test/fixtures/third-party/libreoffice-basic.ods"
 
 describe("a column's default style reaches its cells", () => {
@@ -74,16 +58,102 @@ describe("a cell's own style still wins", () => {
   })
 })
 
-describe("what is still not reachable", () => {
-  it("a column naming a style from styles.xml resolves to nothing", async () => {
-    // LibreOffice writes `table:default-cell-style-name="Default"` on the
-    // columns it did not format. `Default` lives in `styles.xml`, which
-    // this reader does not open, so those cells stay unstyled — which is
-    // the correct answer here, since the default style is the absence of
-    // formatting.
-    const bytes = new Uint8Array(readFileSync(LIBREOFFICE))
-    const wb = await readOds(bytes, { readStyles: true })
+async function styledFile(common: string, automatic = "") {
+  const namespaces = `xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+    xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+    xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0"
+    xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+    xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"`
+  const zip = new ZipWriter()
+  const encode = (text: string) => new TextEncoder().encode(text)
+  zip.add("mimetype", encode("application/vnd.oasis.opendocument.spreadsheet"), { compress: false })
+  zip.add(
+    "styles.xml",
+    encode(
+      `<office:document-styles ${namespaces}><office:styles>${common}</office:styles></office:document-styles>`,
+    ),
+  )
+  zip.add(
+    "content.xml",
+    encode(`<office:document-content ${namespaces}>
+      ${automatic ? `<office:automatic-styles>${automatic}</office:automatic-styles>` : ""}
+      <office:body><office:spreadsheet><table:table table:name="Data">
+        <table:table-column table:default-cell-style-name="Price" table:number-columns-repeated="2"/>
+        <table:table-row>
+          <table:table-cell office:value-type="float" office:value="12.5"/>
+          <table:table-cell table:style-name="Total" office:value-type="float" office:value="25"/>
+        </table:table-row>
+      </table:table></office:spreadsheet></office:body></office:document-content>`),
+  )
+  return zip.build()
+}
 
-    expect(wb.sheets[0]!.cells?.get("1,0")?.style?.numFmt).toBeUndefined()
+describe("named cell styles in styles.xml", () => {
+  const common = `<number:number-style style:name="Money"><number:number number:decimal-places="2" number:min-integer-digits="1"/></number:number-style>
+    <style:style style:name="Price" style:family="table-cell" style:data-style-name="Money"/>
+    <style:style style:name="Total" style:family="table-cell"><style:text-properties fo:font-weight="bold"/></style:style>`
+
+  it("preserves a named column format and explicit cell style across a value edit", async () => {
+    // ODF 1.3 Part 3 §19.619, §19.473.3 and §19.730.13. Only the first
+    // cell inherits the column style and its associated number format.
+    const book = await readOds(await styledFile(common), { readStyles: true })
+    const sheet = book.sheets[0]!
+    expect(sheet.cells?.get("0,0")?.style?.numFmt).toBe("0.00")
+    expect(sheet.cells?.get("0,1")?.style?.font?.bold).toBe(true)
+    expect(sheet.cells?.get("0,1")?.style?.numFmt).toBeUndefined()
+    sheet.rows.push([7])
+    const saved = await writeOds({
+      sheets: [{ name: sheet.name, rows: sheet.rows, cells: sheet.cells }],
+    })
+    const reopened = (await readOds(saved, { readStyles: true })).sheets[0]!
+    expect(reopened.rows).toEqual([[12.5, 25], [7]])
+    expect(reopened.cells?.get("0,0")?.style?.numFmt).toBe("0.00")
+    expect(reopened.cells?.get("0,1")?.style?.font?.bold).toBe(true)
+  })
+
+  it("resolves an automatic cell style against a common data style and prefers it to a namesake", async () => {
+    const bytes = await styledFile(
+      common,
+      `<style:style style:name="Total" style:family="table-cell" style:data-style-name="Money">
+        <style:text-properties fo:font-style="italic"/>
+      </style:style>`,
+    )
+    const sheet = (await readOds(bytes, { readStyles: true })).sheets[0]!
+    expect(sheet.cells?.get("0,1")?.style).toEqual({ numFmt: "0.00", font: { italic: true } })
+  })
+
+  it("prefers an automatic number format over the same name in styles.xml", async () => {
+    const bytes = await styledFile(
+      common,
+      `<number:number-style style:name="Money"><number:number number:decimal-places="3" number:min-integer-digits="1"/></number:number-style>
+       <style:style style:name="Total" style:family="table-cell" style:data-style-name="Money"/>`,
+    )
+    const sheet = (await readOds(bytes, { readStyles: true })).sheets[0]!
+    expect(sheet.cells?.get("0,1")?.style?.numFmt).toBe("0.000")
+  })
+
+  it("skips malformed styles.xml unless styles are requested", async () => {
+    const bytes = await styledFile("<broken>")
+    expect((await readOds(bytes)).sheets[0]!.rows).toEqual([[12.5, 25]])
+    expect(await Array.fromAsync(streamOdsRows(bytes), (row) => row.values)).toEqual([[12.5, 25]])
+    await expect(readOds(bytes, { readStyles: true })).rejects.toThrow()
+  })
+
+  it("resolves Calc Default on values without retaining empty padding", async () => {
+    const bytes = new Uint8Array(readFileSync(LIBREOFFICE))
+    const wb = await readOds(bytes, { readStyles: true, maxRows: 2, maxTotalCells: 10 })
+    const sheet = wb.sheets[0]!
+    expect(sheet.rows.map((row) => row.length)).toEqual([5, 5])
+    expect(sheet.cells?.get("1,0")?.style?.font).toMatchObject({
+      size: 11,
+      color: { rgb: "000000" },
+    })
+    expect(sheet.cells?.get("1,2")?.style?.numFmt).toBe("yyyy-mm-dd")
+    const saved = await writeOds({
+      sheets: [{ name: sheet.name, rows: sheet.rows, cells: sheet.cells }],
+    })
+    const reopened = (await readOds(saved, { readStyles: true, maxTotalCells: 10 })).sheets[0]!
+    expect(reopened.rows.map((row) => row.length)).toEqual([5, 5])
+    expect(reopened.cells?.get("1,0")?.style?.font?.size).toBe(11)
   })
 })
