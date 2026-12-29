@@ -1,0 +1,70 @@
+name: Publish benchmark comment
+on:
+  workflow_call:
+  # Fork and Dependabot builds have read-only tokens. Publish their data
+  # from the default branch once this workflow has landed there.
+  workflow_run:
+    workflows: ["PR benchmarks"]
+    types: [completed]
+
+permissions:
+  actions: read
+  pull-requests: write
+
+jobs:
+  publish:
+    if: >-
+      github.event_name == 'pull_request' ||
+      (github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.path == '.github/workflows/v2-bench.yml' &&
+       (github.event.workflow_run.head_repository.full_name != github.repository ||
+        github.event.workflow_run.actor.login == 'dependabot[bot]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # No source checkout or execution of downloaded code in this job.
+      - uses: actions/download-artifact@v5
+        with:
+          name: benchmark-report
+          path: report
+          run-id: ${{ github.event.workflow_run.id || github.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/github-script@v8
+        with:
+          script: |
+            const fs = require('node:fs')
+            const read = file => fs.readFileSync('report/' + file, 'utf8').trim()
+            const run = context.payload.workflow_run
+            const event = context.payload.pull_request
+            const sha = run?.head_sha ?? event.head.sha
+            const number = Number(read('pr'))
+            if (!Number.isSafeInteger(number) || number < 1 || (event && number !== event.number))
+              throw new Error('Invalid PR number')
+            const {data: pr} = await github.rest.pulls.get({...context.repo, pull_number: number})
+            if (pr.state !== 'open' || pr.head.sha !== sha ||
+                pr.head.repo?.id !== (run?.head_repository?.id ?? event?.head.repo.id)) {
+              core.info('Skipping closed or superseded PR')
+              return
+            }
+            const base = read('base')
+            const text = read('results.md')
+            if (!/^[0-9a-f]{40}$/.test(base) || !text || text.length > 12000 ||
+                /[^a-zA-Z0-9 :*|.,%+→—\n-]/u.test(text)) throw new Error('Invalid benchmark report')
+            const marker = '<!-- hucre-pr-benchmarks -->'
+            const runId = run?.id ?? context.runId
+            const url = process.env.GITHUB_SERVER_URL + '/' + context.repo.owner + '/' + context.repo.repo + '/actions/runs/' + runId
+            const body = [
+              marker, '## Spreadsheet benchmarks', '',
+              'main `' + base.slice(0, 7) + '` → PR `' + sha.slice(0, 7) + '` · [Run and logs](' + url + ')',
+              '', text.replace('**CPU and first row**', '<details><summary>CPU and first row</summary>'),
+              '', '</details>'
+            ].join('\n')
+            const issue = {...context.repo, issue_number: number}
+            const comments = await github.paginate(github.rest.issues.listComments, {...issue, per_page: 100})
+            const prior = comments.find(c => c.user?.login === 'github-actions[bot]' && c.body?.startsWith(marker))
+            if (prior) {
+              await github.rest.issues.updateComment({...context.repo, comment_id: prior.id, body})
+            } else {
+              await github.rest.issues.createComment({...issue, body})
+            }

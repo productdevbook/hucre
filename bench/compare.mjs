@@ -1,6 +1,7 @@
 // node bench/compare.mjs ../hucre-baseline 100000 3
 // Both checkouts must already be built. Use the same harness and files for
 // both revisions, with one fresh Node process for each measurement.
+import { report } from "./report.mjs"
 import { execFileSync } from "node:child_process"
 import { copyFileSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -49,13 +50,7 @@ try {
     for (const script of ["read.mjs", "write.mjs"])
       copyFileSync(join(current, "bench", script), join(dir, script))
   }
-  console.log(
-    `Node ${process.version}, ${rows} rows, ${samples} samples per build. Medians in ms and MiB.`,
-  )
-  console.log(
-    "| Scenario | Wall base → candidate | CPU base → candidate | RSS base → candidate | First row base → candidate |",
-  )
-  console.log("| --- | ---: | ---: | ---: | ---: |")
+  const measurements = []
   for (const [kind, ...args] of scenarios) {
     const results = { base: [], candidate: [] }
     for (let i = 0; i < Number(samples); i++) {
@@ -76,15 +71,15 @@ try {
         results[label].push(match.slice(1).map(Number))
       }
     }
-    const cells = [0, 2, 1, 3].map((index) =>
-      !Number.isFinite(results.base[0][index])
-        ? "—"
-        : [results.base, results.candidate]
-            .map((data) => median(data.map((run) => run[index])))
-            .join(" → "),
-    )
-    console.log(`| ${args.join(" ")} | ${cells.join(" | ")} |`)
+    const metrics = [0, 1, 2, 3].map((index) => {
+      const values = [...results.base, ...results.candidate].map((run) => run[index])
+      if (index === 3 && values.every(Number.isNaN)) return null
+      if (!values.every(Number.isFinite)) throw new Error("Missing metric for " + args[0])
+      return [results.base, results.candidate].map((data) => median(data.map((run) => run[index])))
+    })
+    measurements.push({ name: args.join(" "), metrics })
   }
+  console.log(report(measurements, rows, samples))
 } finally {
   rmSync(work, { force: true, recursive: true })
 }

@@ -43,6 +43,22 @@ first's peak — which is how a streaming writer can appear to use 800 MB.
 `bun run bench` forks a child per scenario for that reason, and the numbers
 below were taken that way.
 
+## PR benchmarks
+
+For PRs targeting `main` or `v2`, GitHub Actions compares the PR head with
+`main` and refreshes one comment on the PR. The comment links to the run
+and identifies both commits. Fork and Dependabot runs publish through a
+separate workflow once it exists on the default branch.
+
+Each workload runs three times per revision on the same runner with
+100,000 rows. The benchmark alternates revision order and reports medians.
+Changes are relative to main. Negative percentages mean less elapsed time
+or lower peak RSS. Small differences can be noise, so they do not block
+merging. Expand the comment for CPU and first-row timings.
+
+To reproduce locally, build both checkouts and run
+`node bench/compare.mjs ../hucre-main 100000 3` from the PR checkout.
+
 ## The scenarios
 
 `write.mjs` — 12 columns of mixed text, number and date, through each of
