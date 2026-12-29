@@ -527,6 +527,60 @@ function testEvidence() {
   const ecma = "ECMA-376 Part 1"
   const odf = "ODF 1.3 Part 3"
   const inventory = [
+    [
+      "ISO/IEC 29500-1 (1st ed.)",
+      "14.4.2.3",
+      "comments",
+      "keeps VML comment boxes inside the worksheet without moving their target cells",
+    ],
+    [
+      ecma,
+      "18.8.45",
+      "styles-xf-identity",
+      "keeps a shared string identical across quoted and plain formats",
+    ],
+    [
+      ecma,
+      "18.4.9",
+      "quick-fixes",
+      "counts string references separately from unique entries in the shared table",
+    ],
+    [
+      odf,
+      "19.590",
+      "ods-named-ranges",
+      "preserves non-A1 bases for workbook and sheet-local relative ranges after an edit",
+    ],
+    [
+      ecma,
+      "18.3.1.66",
+      "roundtrip-views",
+      "retains each pane selection and the selected tab across unrelated edits",
+    ],
+    [
+      ecma,
+      "18.3.1.78",
+      "roundtrip-views",
+      "retains each pane selection and the selected tab across unrelated edits",
+    ],
+    [
+      ecma,
+      "18.3.1.87",
+      "roundtrip-views",
+      "retains each pane selection and the selected tab across unrelated edits",
+    ],
+    [
+      ecma,
+      "18.2.30",
+      "roundtrip-views",
+      "keeps the first window on tab zero and selections in their own views",
+    ],
+    [
+      ecma,
+      "18.3.1.87",
+      "roundtrip-views",
+      "keeps the first window on tab zero and selections in their own views",
+    ],
     [ecma, "18.2.19", "real-files", "keeps the chart sheet as a tab, so the indices are Excel's"],
     [ecma, "18.2.20", "real-files", "keeps the chart sheet as a tab, so the indices are Excel's"],
     [
@@ -748,7 +802,10 @@ function testEvidence() {
     )
   }
   const report = results ? JSON.parse(readFileSync(results, "utf8")) : undefined
-  const clauses = inventory.map(([standard, clause, name, ...titles]) => {
+  // Several files can exercise the same clause. Each must pass, but
+  // the clause contributes only once to the denominator.
+  const groups = new Map()
+  for (const [standard, clause, name, ...titles] of inventory) {
     const file = path(name)
     const source = readFileSync(file, "utf8").split("\n")
     const citations = source.flatMap((line, i) =>
@@ -773,6 +830,17 @@ function testEvidence() {
           : "unverified"
       return { file, title, line: lines[0], status }
     })
+    const key = standard + "/" + clause
+    if (!groups.has(key)) groups.set(key, { standard, clause, citations: [], tests: [] })
+    const group = groups.get(key)
+    group.citations.push({ file, lines: citations })
+    for (const test of tests) {
+      if (group.tests.some((t) => t.file === file && t.title === test.title))
+        throw new Error("Duplicate mapping for " + key + " in " + file)
+      group.tests.push(test)
+    }
+  }
+  const clauses = [...groups.values()].map(({ standard, clause, citations, tests }) => {
     const status = tests.some((t) => t.status === "failed")
       ? "failed"
       : tests.every((t) => t.status === "passed")
@@ -805,7 +873,7 @@ function testEvidence() {
   const runSuccess = results ? report?.success === true : null
   writeFileSync(
     output,
-    JSON.stringify({ schemaVersion: 1, scope, runSuccess, summary, byStandard, clauses }, null, 2) +
+    JSON.stringify({ schemaVersion: 2, scope, runSuccess, summary, byStandard, clauses }, null, 2) +
       "\n",
   )
   if (results && (summary.failed || summary.unverified || !runSuccess)) process.exitCode = 1

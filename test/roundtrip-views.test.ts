@@ -59,7 +59,7 @@ async function part(zip: ZipReader, path = "worksheets/sheet2") {
   return decoder.decode(await zip.extract("xl/" + path + ".xml"))
 }
 
-// ECMA-376 Part 1 §§18.3.1.66, 18.3.1.78 and 18.3.1.87 distinguish
+// ECMA-376 Part 1 §18.3.1.66, §18.3.1.78 and §18.3.1.87 distinguish
 // the scrolled pane, its active cell and the selected sheet tab.
 it("retains each pane selection and the selected tab across unrelated edits", async () => {
   const book = await fixture()
@@ -90,7 +90,7 @@ it("applies explicit tab, zoom and pane changes without restoring stale selectio
   expect(await part(zip, "workbook")).toContain('activeTab="0"')
 })
 
-// ECMA-376 Part 1 §§18.2.30 and 18.3.1.87 link worksheet views to
+// ECMA-376 Part 1 §18.2.30 and §18.3.1.87 link worksheet views to
 // workbook windows by index. Each window has its own active tab.
 it("keeps the first window on tab zero and selections in their own views", async () => {
   const book = await fixture(true)

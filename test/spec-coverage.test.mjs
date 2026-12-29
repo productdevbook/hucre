@@ -35,7 +35,7 @@ it("lists precisely the mapped files and gives static references no pass credit"
   expect(summary.unverifiedClauses).toBe(summary.clauses)
   expect(summary.passedClauses).toBe(0)
   const files = new Set(clauses.flatMap((c) => c.tests.map((t) => t.file)))
-  expect(run("--list-tests").stdout.trim().split(/\r?\n/)).toEqual([...files])
+  expect(new Set(run("--list-tests").stdout.trim().split(/\r?\n/))).toEqual(files)
   const keys = new Set(clauses.map((c) => c.standard + "/" + c.clause))
   expect(keys.size).toBe(summary.clauses)
   for (const [key, count] of Object.entries(summary)) {
@@ -57,7 +57,8 @@ it("requires a unique pass for every mapped title in the right file", () => {
   expect(passed.summary.passedClauses).toBe(summary.clauses)
   expect(passed.summary.passed).toBe(summary.mappings)
 
-  const pair = clauses.find((c) => c.tests.length > 1)
+  const pair = clauses.find((c) => c.clause === "18.4.9")
+  expect(new Set(pair.tests.map((t) => t.file)).size).toBe(2)
   const assertions = suites.get(pair.tests[0].file).assertionResults
   const test = assertions.find((a) => a.title === pair.tests[0].title)
   test.status = "failed"
