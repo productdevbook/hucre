@@ -265,3 +265,42 @@ describe("NdjsonStreamWriter.toStream", () => {
     await reader.cancel()
   })
 })
+
+describe("shared CSV field formatting", () => {
+  it.each([
+    ["a,b", '"a,b"'],
+    ['a"b', '"a""b"'],
+    ["a\nb", '"a\nb"'],
+    ["#empty", '"#empty"'],
+    ["=1+1", "'=1+1"],
+  ])("quotes or escapes the null token %s as a single field", async (nullValue, field) => {
+    const rows = [[null, 2]]
+    const options = { nullValue, comment: "#", escapeFormulae: true }
+    const expected = field + ",2"
+    expect(writeCsv(rows, options)).toBe(expected)
+    expect(buffered(rows, options)).toBe(expected)
+    expect(await collect(writeCsvStream(rows, options))).toBe(expected)
+  })
+
+  it("keeps all significant digits with streaming writers", async () => {
+    const rows = [[Number.MIN_VALUE, Number.EPSILON, 1e-8]]
+    const expected = writeCsv(rows)
+    expect(buffered(rows)).toBe(expected)
+    expect(await collect(writeCsvStream(rows))).toBe(expected)
+    expect(expected.split(",").map(Number)).toEqual(rows[0])
+  })
+})
+
+it("honors explicit columns without emitting a header", async () => {
+  const rows = [{ a: 1, b: 2 }]
+  const options = { columns: ["b", "a"], headers: false }
+  expect(writeCsvObjects(rows, options)).toBe("2,1")
+  expect(await collect(writeCsvStream(rows, options))).toBe("2,1")
+})
+it("applies formula escaping to CSV headers", async () => {
+  const options = { headers: ["=1+1"], escapeFormulae: true }
+  const expected = "'=1+1\r\n1"
+  expect(writeCsv([[1]], options)).toBe(expected)
+  expect(buffered([[1]], options)).toBe(expected)
+  expect(await collect(writeCsvStream([[1]], options))).toBe(expected)
+})
