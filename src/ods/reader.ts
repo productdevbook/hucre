@@ -27,15 +27,9 @@ export { parseOdsDateTime }
 
 // ── Helpers ─────────────────────────────────────────────────────────
 
-function decodeUtf8(data: Uint8Array, path = "(unknown)"): string {
-  return decodePart(data, path)
-}
-
 function findChild(el: XmlElement, localName: string): XmlElement | undefined {
   for (const child of el.children) {
-    if (typeof child === "string") continue
-    const local = child.local || child.tag
-    if (local === localName) return child
+    if (typeof child !== "string" && child.local === localName) return child
   }
   return undefined
 }
@@ -43,9 +37,7 @@ function findChild(el: XmlElement, localName: string): XmlElement | undefined {
 function findChildren(el: XmlElement, localName: string): XmlElement[] {
   const result: XmlElement[] = []
   for (const child of el.children) {
-    if (typeof child === "string") continue
-    const local = child.local || child.tag
-    if (local === localName) result.push(child)
+    if (typeof child !== "string" && child.local === localName) result.push(child)
   }
   return result
 }
@@ -156,7 +148,7 @@ function parseDataStyles(autoStyles: XmlElement): Map<string, string> {
 
   for (const child of autoStyles.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     const name = child.attrs["style:name"]
     if (!name) continue
 
@@ -230,6 +222,12 @@ function integerPattern(minInteger: number, grouping: boolean): string {
   return minInteger >= 3 ? `#,${mandatory}` : `#,${"#".repeat(3 - minInteger)}${mandatory}`
 }
 
+function formatCount(raw: string | undefined, fallback: number): number {
+  if (raw === undefined) return fallback
+  const n = parseInt(raw, 10)
+  return Number.isFinite(n) ? Math.min(Math.max(n, 0), MAX_REPEAT_COUNT) : fallback
+}
+
 function serializeDataStyleChildren(
   el: XmlElement,
   kind: "number" | "percentage" | "currency" | "date" | "time" | "text",
@@ -238,24 +236,18 @@ function serializeDataStyleChildren(
   let out = ""
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
+    const long = child.attrs["number:style"] === "long"
     if (local === "number") {
-      // Reached while parsing styles.xml, before any cell data.
-      const clamp = (raw: string | undefined, fallback: number): number => {
-        if (raw === undefined) return fallback
-        const n = parseInt(raw, 10)
-        return Number.isFinite(n) ? Math.min(Math.max(n, 0), MAX_REPEAT_COUNT) : fallback
-      }
-
-      const maxDecimals = clamp(child.attrs["number:decimal-places"], 0)
+      const maxDecimals = formatCount(child.attrs["number:decimal-places"], 0)
       // Absent means every decimal is shown, which is what this reader
       // assumed before it read the attribute at all — so a file written
       // by a tool that omits it reads exactly as it used to.
       const minDecimals = Math.min(
-        clamp(child.attrs["number:min-decimal-places"], maxDecimals),
+        formatCount(child.attrs["number:min-decimal-places"], maxDecimals),
         maxDecimals,
       )
-      const minInteger = clamp(child.attrs["number:min-integer-digits"], 1)
+      const minInteger = formatCount(child.attrs["number:min-integer-digits"], 1)
       const grouping = child.attrs["number:grouping"] === "true"
 
       // `0` is a digit always shown and `#` one shown only when there is
@@ -271,25 +263,13 @@ function serializeDataStyleChildren(
       // is Excel's `0.00E+00`. The sign is always written: ODF has no
       // attribute for a bare `E00`, and Excel's own scientific formats
       // all carry one.
-      const decimals = Math.min(
-        parseInt(child.attrs["number:decimal-places"] ?? "0", 10) || 0,
-        MAX_REPEAT_COUNT,
-      )
-      const integerDigits = Math.min(
-        parseInt(child.attrs["number:min-integer-digits"] ?? "1", 10) || 1,
-        MAX_REPEAT_COUNT,
-      )
-      const exponentDigits = Math.min(
-        parseInt(child.attrs["number:min-exponent-digits"] ?? "2", 10) || 2,
-        MAX_REPEAT_COUNT,
-      )
+      const decimals = formatCount(child.attrs["number:decimal-places"], 0)
+      const integerDigits = formatCount(child.attrs["number:min-integer-digits"], 1) || 1
+      const exponentDigits = formatCount(child.attrs["number:min-exponent-digits"], 2) || 2
       // `##0` is engineering notation — the exponent steps in threes so
       // the integer part stays between 1 and 999. The interval is the
       // width of the run; the mandatory digits sit at its right.
-      const interval = Math.min(
-        Math.max(parseInt(child.attrs["number:exponent-interval"] ?? "1", 10) || 1, 1),
-        MAX_REPEAT_COUNT,
-      )
+      const interval = formatCount(child.attrs["number:exponent-interval"], 1) || 1
       const optional = Math.max(interval - integerDigits, 0)
       // `E+` forces a sign on a positive exponent, `E-` shows one only
       // when the exponent is negative. Absent means not forced.
@@ -315,27 +295,23 @@ function serializeDataStyleChildren(
         out += `"${text}"`
       }
     } else if (local === "year") {
-      out += child.attrs["number:style"] === "long" ? "yyyy" : "yy"
+      out += long ? "yyyy" : "yy"
     } else if (local === "month") {
-      const long = child.attrs["number:style"] === "long"
       const textual = child.attrs["number:textual"] === "true"
       out += textual ? (long ? "mmmm" : "mmm") : long ? "mm" : "m"
     } else if (local === "day") {
-      out += child.attrs["number:style"] === "long" ? "dd" : "d"
+      out += long ? "dd" : "d"
     } else if (local === "day-of-week") {
-      out += child.attrs["number:style"] === "long" ? "dddd" : "ddd"
+      out += long ? "dddd" : "ddd"
     } else if (local === "hours") {
-      const tok = child.attrs["number:style"] === "long" ? "hh" : "h"
+      const tok = long ? "hh" : "h"
       out += bracketDuration && !out.includes("[") ? `[${tok}]` : tok
     } else if (local === "minutes") {
-      out += child.attrs["number:style"] === "long" ? "mm" : "m"
+      out += long ? "mm" : "m"
     } else if (local === "seconds") {
-      out += child.attrs["number:style"] === "long" ? "ss" : "s"
+      out += long ? "ss" : "s"
       // `number:decimal-places` on seconds is Excel's `ss.0` / `ss.00`.
-      const places = Math.min(
-        parseInt(child.attrs["number:decimal-places"] ?? "0", 10) || 0,
-        MAX_REPEAT_COUNT,
-      )
+      const places = formatCount(child.attrs["number:decimal-places"], 0)
       if (places > 0) out += `.${"0".repeat(places)}`
     } else if (local === "am-pm") {
       out += "AM/PM"
@@ -387,7 +363,7 @@ function odsStyleToCellStyle(def: OdsStyleDef): CellStyle {
 function findHyperlink(el: XmlElement): { href: string; display: string } | undefined {
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     if (local === "a") {
       const href = child.attrs["xlink:href"]
       if (href) return { href, display: collectText(child) }
@@ -429,7 +405,7 @@ function collectText(el: XmlElement): string {
     if (typeof child === "string") {
       text += child
     } else {
-      const local = child.local || child.tag
+      const local = child.local
       if (local === "s") {
         // <text:s/> or <text:s text:c="N"/> — space characters
         // Free-form integer from the file — uncapped it reaches a raw
@@ -610,30 +586,15 @@ function parseContentXml(
 
   const tables = findChildren(spreadsheet, "table")
 
-  for (const table of tables) {
-    const name = table.attrs["table:name"] ?? `Sheet${sheets.length + 1}`
-
-    // Filter sheets if specified
-    if (options?.sheets !== undefined) {
-      const filter = options.sheets
-      const idx = sheets.length
-      let shouldRead: boolean
-      if (typeof filter === "function") {
-        // ODS does not expose visibility state in the table directory.
-        shouldRead = filter({ name, index: idx }, idx)
-      } else if (filter.length === 0) {
-        shouldRead = true
-      } else {
-        shouldRead = filter.some((spec) => {
-          if (typeof spec === "string") return spec === name
-          if (typeof spec === "number") return spec === idx
-          return false
-        })
-      }
-      if (!shouldRead) {
-        sheets.push({ name, rows: [] }) // placeholder to maintain index
-        continue
-      }
+  const filter = options?.sheets
+  for (const [index, table] of tables.entries()) {
+    const name = table.attrs["table:name"] ?? `Sheet${index + 1}`
+    // Use the source index even after skipping sheets. An empty table
+    // selected by name, index or predicate is still a selected sheet.
+    if (typeof filter === "function") {
+      if (!filter({ name, index }, index)) continue
+    } else if (filter?.length && !filter.some((spec) => spec === name || spec === index)) {
+      continue
     }
 
     const rows: CellValue[][] = []
@@ -648,18 +609,22 @@ function parseContentXml(
     const columnDefaultStyles = readColumnDefaultStyles(table)
 
     let pendingEmptyRows = 0
+    let maxWidth = 0
 
     // `maxRows` and `range` are on the shared `ReadOptions`, whose doc makes
     // no format-specific claim — but this reader used to read neither, so a
     // caller bounding a large ODS file got the whole thing and no warning.
     // See #439 §U. `maxRows` stops the walk; `range` masks afterwards,
     // matching what readXlsx returns for the same option.
-    const maxRowsLimit = options?.maxRows && options.maxRows > 0 ? options.maxRows : Infinity
+    const maxRowsLimit = Math.min(
+      MAX_ROW_INDEX + 1,
+      options?.maxRows && options.maxRows > 0 ? options.maxRows : Infinity,
+    )
     const rangeFilter = options?.range ? parseRange(options.range) : undefined
 
     for (const tableRow of tableRows(table)) {
       if (rows.length >= maxRowsLimit) break
-      const rowRepeat = Number(tableRow.attrs["table:number-rows-repeated"] ?? "1")
+      const rowRepeat = Math.ceil(Number(tableRow.attrs["table:number-rows-repeated"] ?? "1"))
       // Skip invalid repeats before they can flush or poison a pending gap.
       if (!(rowRepeat > 0)) continue
 
@@ -681,7 +646,7 @@ function parseContentXml(
 
       for (const child of tableRow.children) {
         if (typeof child === "string") continue
-        const local = child.local || child.tag
+        const local = child.local
 
         if (local !== "table-cell" && local !== "covered-table-cell") continue
         const repeat = Math.min(
@@ -747,32 +712,13 @@ function parseContentXml(
         continue
       }
 
-      // A populated row makes every held-back empty row an interior one, so
-      // flush them at the positions the file gave them. They carry no cells,
-      // which puts them outside the MAX_TOTAL_CELLS guard below — bound them
-      // by the sheet's row limit instead, or a file of nothing but huge
-      // repeated empty rows would allocate without limit.
-      if (pendingEmptyRows > 0) {
-        const flush = Math.min(
-          pendingEmptyRows,
-          MAX_ROW_INDEX + 1 - rows.length,
-          maxRowsLimit - rows.length,
-        )
-        for (let r = 0; r < flush; r++) {
-          rows.push([])
-        }
-        pendingEmptyRows = 0
-        if (rows.length >= maxRowsLimit) break
-      }
-
-      // A hostile file can set a huge number-rows-repeated on a one-cell row
-      // to force millions of allocations — clamp to Excel's row limit.
-      const effectiveRowRepeat = Math.min(rowRepeat, MAX_ROW_INDEX + 1, maxRowsLimit - rows.length)
-
-      // Each repeat attribute is capped on its own, but the aggregate is
-      // not: one row of 16,384 cells repeated 1,048,576 times is 1.7e10
-      // slots from a couple hundred bytes of content.xml. See #363.
-      const projected = (rows.length + effectiveRowRepeat) * width
+      // Check the retained bounding box before allocating even the gap.
+      // A wider earlier row still counts. A populated row beyond maxRows
+      // makes the gap interior but does not contribute its own width.
+      const start = Math.min(maxRowsLimit, rows.length + pendingEmptyRows)
+      const end = Math.min(maxRowsLimit, start + rowRepeat)
+      if (start < end) maxWidth = Math.max(maxWidth, width)
+      const projected = end * maxWidth
       if (projected > cellLimit) {
         throw new ParseError(
           `Sheet spans ${projected} cells, over the ${cellLimit} limit. ` +
@@ -780,9 +726,10 @@ function parseContentXml(
         )
       }
 
-      for (let row = 0; row < effectiveRowRepeat; row++) {
+      while (rows.length < start) rows.push([])
+      pendingEmptyRows = 0
+      for (let row = start; row < end; row++) {
         // Expand into row data and collect metadata
-        const currentRow = rows.length
         const rowData: CellValue[] = []
         rowData.length = width
         let col = 0
@@ -790,15 +737,17 @@ function parseContentXml(
         for (const entry of cellEntries) {
           for (let r = 0; r < entry.repeat; r++) {
             const value =
-              (row || r) && entry.value instanceof Date ? new Date(entry.value) : entry.value
+              (row > start || r) && entry.value instanceof Date
+                ? new Date(entry.value)
+                : entry.value
             rowData[col] = value
 
             // Collect merge ranges
             if (entry.colSpan > 1 || entry.rowSpan > 1) {
               merges.push({
-                startRow: currentRow,
+                startRow: row,
                 startCol: col,
-                endRow: currentRow + entry.rowSpan - 1,
+                endRow: row + entry.rowSpan - 1,
                 endCol: col + entry.colSpan - 1,
               })
             }
@@ -832,7 +781,7 @@ function parseContentXml(
                 }
               }
 
-              cells.set(`${currentRow},${col}`, cellData)
+              cells.set(`${row},${col}`, cellData)
             }
 
             col++
@@ -872,29 +821,7 @@ function parseContentXml(
     sheets.push(sheet)
   }
 
-  // If filter was applied, remove placeholder sheets with empty rows
-  if (options?.sheets !== undefined) {
-    const filter = options.sheets
-    const kept = sheets.filter((s, idx) => {
-      if (s.rows.length > 0 || s.merges !== undefined || s.cells !== undefined) {
-        return true
-      }
-      // Empty sheets that were genuinely selected by the filter must be kept.
-      if (typeof filter === "function") {
-        return filter({ name: s.name, index: idx }, idx)
-      }
-      if (filter.length === 0) return true
-      return filter.some((spec) => {
-        if (typeof spec === "string") return spec === s.name
-        return false
-      })
-    })
-    // The filter drops sheets, not names: a range naming a sheet the
-    // caller did not ask for still describes the document.
-    const filteredNames = parseNamedExpressions(spreadsheet)
-    return filteredNames ? { sheets: kept, namedRanges: filteredNames } : { sheets: kept }
-  }
-
+  // Named ranges describe the document even when sheets were filtered.
   const namedRanges = parseNamedExpressions(spreadsheet)
   return namedRanges ? { sheets, namedRanges } : { sheets }
 }
@@ -911,7 +838,7 @@ function parseMetaXml(xml: string): Partial<WorkbookProperties> {
 
   for (const child of meta.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     const text = child.children.filter((c: unknown) => typeof c === "string").join("")
 
     switch (local) {
@@ -985,8 +912,8 @@ export async function readOds(input: ReadInput, options?: ReadOptions): Promise<
       "Invalid ODS: missing 'mimetype' entry. The file may not be a valid OpenDocument Spreadsheet.",
     )
   }
-  const mimeData = await zip.extract("mimetype")
-  const mime = decodeUtf8(mimeData).trim()
+  const extract = async (path: string) => decodePart(await zip.extract(path), path)
+  const mime = (await extract("mimetype")).trim()
   if (!mime.startsWith("application/vnd.oasis.opendocument")) {
     throw new ParseError(
       `Invalid ODS mimetype: "${mime}". Expected an OpenDocument type starting with "application/vnd.oasis.opendocument".`,
@@ -997,16 +924,16 @@ export async function readOds(input: ReadInput, options?: ReadOptions): Promise<
   if (!zip.has("content.xml")) {
     throw new ParseError("Invalid ODS: missing content.xml")
   }
-  const contentXml = decodeUtf8(await zip.extract("content.xml"), "content.xml")
+  const contentXml = await extract("content.xml")
   const { sheets, namedRanges } = parseContentXml(contentXml, options)
 
   // 4. Parse meta.xml (optional)
   let properties: WorkbookProperties | undefined
   if (zip.has("meta.xml")) {
-    const metaXml = decodeUtf8(await zip.extract("meta.xml"), "meta.xml")
+    const metaXml = await extract("meta.xml")
     const metaProps = parseMetaXml(metaXml)
     if (Object.keys(metaProps).length > 0) {
-      properties = { ...metaProps }
+      properties = metaProps
     }
   }
 

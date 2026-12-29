@@ -642,9 +642,7 @@ describe("ODS reader — repeated cells, covered cells and merges", () => {
     expect(wb.sheets[0]!.rows[0]).toEqual(["wide", null, null, "after"])
   })
 
-  it("repeats a row that carries a merge without cloning the merge range", async () => {
-    // Repeated rows containing merges are unusual; the reader duplicates the
-    // row data but records the merge once, from the first occurrence.
+  it("records the merge at each repeated row's own position", async () => {
     const wb = await readBody(
       table(
         `<table:table-row table:number-rows-repeated="2">` +
@@ -657,7 +655,10 @@ describe("ODS reader — repeated cells, covered cells and merges", () => {
     const sheet = wb.sheets[0]!
     expect(sheet.rows.length).toBe(2)
     expect(sheet.rows[1]).toEqual(["m", null, "z"])
-    expect(sheet.merges).toEqual([{ startRow: 0, startCol: 0, endRow: 0, endCol: 1 }])
+    expect(sheet.merges).toEqual([
+      { startRow: 0, startCol: 0, endRow: 0, endCol: 1 },
+      { startRow: 1, startCol: 0, endRow: 1, endCol: 1 },
+    ])
   })
 
   it("keeps empty repeated rows that sit between populated ones", async () => {
@@ -822,8 +823,6 @@ describe("ODS reader — the sheets filter", () => {
   })
 
   it("keeps a selected sheet that genuinely has no rows", async () => {
-    // The skipped sheets are represented by empty placeholders, so the final
-    // pass has to tell "empty because skipped" from "empty in the file".
     const content = contentXml(
       table(
         `<table:table-row><table:table-cell office:value-type="string"><text:p>a</text:p></table:table-cell></table:table-row>`,
@@ -833,9 +832,17 @@ describe("ODS reader — the sheets filter", () => {
     const byName = await readOds(await odsFile({ content }), { sheets: ["Empty"] })
     expect(byName.sheets.map((s) => s.name)).toEqual(["Empty"])
 
+    const byIndex = await readOds(await odsFile({ content }), { sheets: [1] })
+    expect(byIndex.sheets.map((s) => s.name)).toEqual(["Empty"])
+
+    const seen: number[] = []
     const byPredicate = await readOds(await odsFile({ content }), {
-      sheets: (info) => info.name === "Empty",
+      sheets: (info, index) => {
+        seen.push(index)
+        return info.name === "Empty"
+      },
     })
+    expect(seen).toEqual([0, 1])
     expect(byPredicate.sheets.map((s) => s.name)).toEqual(["Empty"])
   })
 })
