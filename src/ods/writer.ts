@@ -615,7 +615,7 @@ function translateNumFmt(code: string): OdsNumFmtDef | undefined {
 }
 
 /**
- * `<table:named-expressions>`, or nothing when there is nothing to name.
+ * Collect named ranges by parent for the optional named-expressions blocks.
  *
  * ODF spells a range `$Sheet1.$A$1:$Sheet1.$B$5` where Excel writes
  * `Sheet1!$A$1:$B$5`: the sheet is prefixed with `$` and joined by a dot,
@@ -624,46 +624,60 @@ function translateNumFmt(code: string): OdsNumFmtDef | undefined {
  * required by the grammar, so a half-built one would invalidate the
  * document for the sake of a name nobody can resolve.
  *
- * Only workbook-level names. ODF scopes a name to a sheet by putting the
- * block inside that `<table:table>` instead, which `NamedRange.scope`
- * could drive; PARITY records that it does not yet.
+ * ODF 1.3 Part 3 §9.4.11 scopes names by their parent element. Group
+ * once so each sheet can emit its block without scanning other names.
  */
-function buildNamedExpressions(ranges: NamedRange[] | undefined): string | undefined {
-  if (!ranges || ranges.length === 0) return undefined
-
-  const children: string[] = []
-  for (const named of ranges) {
-    const address = excelRangeToOdsAddress(named.range)
+function groupNamedRanges(ranges: NamedRange[] | undefined) {
+  const groups = new Map<string | undefined, string[]>()
+  for (const named of ranges ?? []) {
+    const owner = named.scope ? rangeLocator(named.scope) : undefined
+    const address = excelRangeToOdsAddress(named.range, owner)
     if (!address) continue
+    let children = groups.get(named.scope)
+    if (!children) {
+      children = []
+      groups.set(named.scope, children)
+    }
     children.push(
       xmlSelfClose("table:named-range", {
         "table:name": named.name,
         "table:cell-range-address": address,
+        // ODF §19.597.8 requires a base for relative addresses. The
+        // model has no active cell, so anchor local names at their sheet's A1.
+        "table:base-cell-address": owner ? `${owner}.$A$1` : undefined,
       }),
     )
   }
 
-  if (children.length === 0) return undefined
-  return xmlElement("table:named-expressions", undefined, children)
+  return groups
+}
+
+function appendNames(children: string[], names?: string[]): void {
+  if (names) children.push(xmlElement("table:named-expressions", undefined, names))
 }
 
 /** `Sheet1!$A$1:$B$2` -> `$Sheet1.$A$1:$Sheet1.$B$2`, or undefined. */
-function excelRangeToOdsAddress(range: string): string | undefined {
+function excelRangeToOdsAddress(range: string, owner?: string): string | undefined {
   const match =
-    /^(?:'([^']*(?:''[^']*)*)'|([A-Za-z_][\w.]*))!(\$?[A-Z]{1,3}\$?\d+)(?::(\$?[A-Z]{1,3}\$?\d+))?$/.exec(
+    /^(?:(?:'([^']*(?:''[^']*)*)'|([A-Za-z_][\w.]*))!)?(\$?[A-Z]{1,3}\$?\d+)(?::(\$?[A-Z]{1,3}\$?\d+))?$/.exec(
       range.trim(),
     )
   if (!match) return undefined
 
-  const sheet = match[1] !== undefined ? match[1].replace(/''/g, "'") : match[2]!
+  const sheet = match[1] !== undefined ? match[1].replace(/''/g, "'") : match[2]
+  const locator = sheet ? rangeLocator(sheet) : owner
+  if (!locator) return undefined
+  const start = `${locator}.${match[3]}`
+  return match[4] ? `${start}:${locator}.${match[4]}` : start
+}
+
+function rangeLocator(sheet: string): string {
   // The grammar's own regular expression for `cell-range-address` allows
   // a sheet name to be either a run with no dot, space or apostrophe in
   // it, or a quoted string. `$My Sheet.$A$1` is neither, and jing said so
   // — the round trip did not, because this reader is lenient about it.
   const quoted = /^[^.' ]+$/.test(sheet) ? sheet : `'${sheet.replace(/'/g, "''")}'`
-  const locator = odsSheetLocator(quoted)
-  const start = `${locator}.${match[3]}`
-  return match[4] ? `${start}:${locator}.${match[4]}` : start
+  return odsSheetLocator(quoted)
 }
 
 // ── Style Generation ────────────────────────────────────────────────
@@ -1218,6 +1232,7 @@ function writeContentXml(options: WriteOptions): string {
 
   const styleCollector = createStyleCollector()
   const tableElements: string[] = []
+  const names = groupNamedRanges(options.namedRanges)
 
   // First pass: collect styles and build table XML (deferred because styles go before body)
   const sheetXmlParts: string[][] = []
@@ -1301,6 +1316,7 @@ function writeContentXml(options: WriteOptions): string {
       children.push(rowToOds(row, r, sheet, mergeMap, styleCollector, lastCols.get(r) ?? -1))
     }
 
+    appendNames(children, names.get(sheet.name))
     sheetXmlParts.push(children)
   }
 
@@ -1311,14 +1327,9 @@ function writeContentXml(options: WriteOptions): string {
     )
   }
 
-  // `<table:named-expressions>` lives in the epilogue of
-  // `<office:spreadsheet>` — after every `<table:table>`. The grammar is
-  // a sequence, so anywhere else is invalid ODF.
-  const namedExpressions = buildNamedExpressions(options.namedRanges)
-  const spreadsheetBody = xmlElement("office:spreadsheet", undefined, [
-    ...tableElements,
-    ...(namedExpressions ? [namedExpressions] : []),
-  ])
+  // Workbook names follow every table in the spreadsheet epilogue.
+  appendNames(tableElements, names.get(undefined))
+  const spreadsheetBody = xmlElement("office:spreadsheet", undefined, tableElements)
   const body = xmlElement("office:body", undefined, spreadsheetBody)
 
   // Build automatic styles from collected styles. Per ODS spec the data

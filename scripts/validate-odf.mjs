@@ -140,15 +140,16 @@ async function documents() {
           columns: [{ width: 20 }, { width: 10 }],
           merges: ["A1:B1"],
         },
-        { name: "Second", rows: [["a", "b"]] },
+        { name: "Second Sheet", rows: [["a", "b"]] },
       ],
       properties: { title: "T", creator: "C", description: "D" },
-      // Named ranges live in the epilogue and spell a sheet name with a
-      // space as `$'My Sheet'.$A$1`. The round trip could not tell the
-      // quoted form from the bare one; this could.
+      // Exercise both the spreadsheet epilogue and each table's local
+      // names, including a quoted address and a repeated local name.
       namedRanges: [
         { name: "Region", range: "Data!$A$1:$B$2" },
-        { name: "Quoted", range: "'Second'!$A$1:$A$1" },
+        { name: "Quoted", range: "'Second Sheet'!$A$1:$A$1" },
+        { name: "LocalValue", range: "Data!$A$2", scope: "Data" },
+        { name: "LocalValue", range: "B1", scope: "Second Sheet" },
       ],
     }),
   ])

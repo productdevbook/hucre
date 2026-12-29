@@ -498,16 +498,6 @@ function odsFormulaToExcel(formula: string): string {
 // ── Content XML Parsing ─────────────────────────────────────────────
 
 /**
- * `<table:named-expressions>` back into {@link NamedRange}s.
- *
- * ODF writes a range `$Sheet1.$A$1:$Sheet1.$B$5`, both halves carrying
- * the sheet; Excel writes `Sheet1!$A$1:$B$5` with one. A name whose
- * address does not parse is skipped rather than surfaced half-read.
- *
- * `<table:named-expression>` — a formula rather than a range — has no
- * `NamedRange` to land in and is left alone.
- */
-/**
  * The default cell style of each column, expanded by its repeat count.
  *
  * `table:default-cell-style-name` names an automatic style in
@@ -531,20 +521,19 @@ function readColumnDefaultStyles(table: XmlElement): Array<string | undefined> {
   return out
 }
 
-function parseNamedExpressions(spreadsheet: XmlElement): NamedRange[] | undefined {
-  const block = findChild(spreadsheet, "named-expressions")
-  if (!block) return undefined
-
-  const out: NamedRange[] = []
+// Scope comes from the containing table, even when the address points
+// to another sheet. Only range names have a cell-range-address.
+function readNamedRanges(parent: XmlElement, out: NamedRange[], scope?: string): void {
+  const block = findChild(parent, "named-expressions")
+  if (!block) return
   for (const child of findChildren(block, "named-range")) {
     const name = child.attrs["table:name"]
     const address = child.attrs["table:cell-range-address"]
     if (!name || !address) continue
 
     const range = odsAddressToExcelRange(address)
-    if (range) out.push({ name, range })
+    if (range) out.push(scope === undefined ? { name, range } : { name, range, scope })
   }
-  return out.length > 0 ? out : undefined
 }
 
 /** `$Sheet1.$A$1:$Sheet1.$B$2` -> `Sheet1!$A$1:$B$2`, or undefined. */
@@ -585,10 +574,14 @@ function parseContentXml(
   if (!spreadsheet) return { sheets }
 
   const tables = findChildren(spreadsheet, "table")
+  const namedRanges: NamedRange[] = []
+  readNamedRanges(spreadsheet, namedRanges)
 
   const filter = options?.sheets
   for (const [index, table] of tables.entries()) {
     const name = table.attrs["table:name"] ?? `Sheet${index + 1}`
+    // Named ranges describe the whole document even when filtering sheets.
+    readNamedRanges(table, namedRanges, name)
     // Use the source index even after skipping sheets. An empty table
     // selected by name, index or predicate is still a selected sheet.
     if (typeof filter === "function") {
@@ -821,9 +814,7 @@ function parseContentXml(
     sheets.push(sheet)
   }
 
-  // Named ranges describe the document even when sheets were filtered.
-  const namedRanges = parseNamedExpressions(spreadsheet)
-  return namedRanges ? { sheets, namedRanges } : { sheets }
+  return namedRanges.length ? { sheets, namedRanges } : { sheets }
 }
 
 // ── Meta XML Parsing ────────────────────────────────────────────────

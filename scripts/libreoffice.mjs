@@ -107,26 +107,35 @@ function resaveOds(name, bytes) {
 
 async function checkOdsFormulaEdit() {
   const formula = "'Unit Cost'!$A$1*'O''Brien Sales'!A1+Fee"
-  // ODS currently supports workbook-level names only.
-  const namedRanges = [{ name: "Fee", range: "'Unit Cost'!$B$1" }]
+  // The same spelling must resolve to a different cell in each formula.
+  const namedRanges = [
+    { name: "BasePrice", range: "'Unit Cost'!$A$1" },
+    { name: "Fee", range: "'Unit Cost'!$B$1", scope: "Summary" },
+    { name: "Fee", range: "'O''Brien Sales'!$A$1", scope: "O'Brien Sales" },
+  ]
   const original = await writeOds({
     sheets: [
       { name: "Summary", rows: [[null]], cells: new Map([["0,0", { formula, value: null }]]) },
       { name: "Unit Cost", rows: [[6, 3]] },
-      { name: "O'Brien Sales", rows: [[4]] },
+      {
+        name: "O'Brien Sales",
+        rows: [[4, null]],
+        cells: new Map([["0,1", { formula: "Fee+BasePrice", value: null }]]),
+      },
     ],
     namedRanges,
   })
 
-  async function verify(bytes, quantity, total) {
+  async function verify(bytes, quantity, total, subtotal) {
     const book = await readOds(bytes)
     const result = book.sheets[0].cells.get("0,0")
     deepStrictEqual(result.formula, formula)
     deepStrictEqual(result.value, total)
+    deepStrictEqual(book.sheets[2].cells.get("0,1").formula, "Fee+BasePrice")
     deepStrictEqual(book.namedRanges, namedRanges)
     deepStrictEqual(
       book.sheets.map((sheet) => sheet.rows),
-      [[[total]], [[6, 3]], [[quantity]]],
+      [[[total]], [[6, 3]], [[quantity, subtotal]]],
     )
     if (total !== null) {
       deepStrictEqual(
@@ -137,16 +146,21 @@ async function checkOdsFormulaEdit() {
     return book
   }
 
-  await verify(original, 4, null)
-  const book = await verify(resaveOds("formula.ods", original), 4, 27)
+  await verify(original, 4, null, null)
+  const book = await verify(resaveOds("formula.ods", original), 4, 27, 10)
   book.sheets[2].rows[0][0] = 7
-  // Clear the cached result in both views so only Calc can supply the new total.
-  book.sheets[0].rows[0][0] = null
-  book.sheets[0].cells.get("0,0").value = null
+  // Clear both cached results so only Calc can supply the new totals.
+  for (const [sheet, col] of [
+    [book.sheets[0], 0],
+    [book.sheets[2], 1],
+  ]) {
+    sheet.rows[0][col] = null
+    sheet.cells.get(`0,${col}`).value = null
+  }
   const edited = await writeOds(book)
-  await verify(edited, 7, null)
-  await verify(resaveOds("formula-edited.ods", edited), 7, 45)
-  console.log("  ok   Calc ODS quoted sheet references and workbook name after edit (27 → 45)")
+  await verify(edited, 7, null, null)
+  await verify(resaveOds("formula-edited.ods", edited), 7, 45, 13)
+  console.log("  ok   Calc ODS quoted sheets and scoped names after edit (27 → 45, 10 → 13)")
 }
 
 try {

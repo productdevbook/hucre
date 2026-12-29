@@ -17,7 +17,7 @@ import { ZipReader } from "../src/zip/reader"
 // changed is #552 — the output can now be validated against the OASIS
 // grammar, which is the authority the corpus was standing in for.
 //
-// ODF puts them in the epilogue of `<office:spreadsheet>`, after every
+// ODF puts workbook names in the epilogue of `<office:spreadsheet>`, after every
 // `<table:table>`, and spells an address `$Sheet1.$A$1:$Sheet1.$B$5`
 // where Excel writes `Sheet1!$A$1:$B$5`.
 // ═══════════════════════════════════════════════════════════════════════
@@ -62,6 +62,67 @@ describe("a named range survives ODS", () => {
 
     expect(wb.namedRanges?.map((r) => r.name)).toEqual(["One", "Two"])
     expect(wb.namedRanges?.[1]?.range).toBe("Data!$B$1:$B$2")
+  })
+
+  it("keeps identically named ranges local to each sheet even with a sheet filter", async () => {
+    // ODF 1.3 Part 3 §9.4.11. The parent table sets the scope, independently
+    // of which sheet the range references.
+    const namedRanges = [
+      { name: "Fee", range: "Data!$B$2" },
+      { name: "Region", range: "Data!$A$1:$A$2", scope: "Data" },
+      { name: "Region", range: "'O''Brien Sales'!$A$1:$A$2", scope: "O'Brien Sales" },
+      { name: "Remote", range: "Data!$A$1", scope: "O'Brien Sales" },
+    ]
+    const bytes = await writeOds({
+      sheets: [SHEETS[0]!, { name: "O'Brien Sales", rows: [[4], [7]] }],
+      namedRanges,
+    })
+    expect((await readOds(bytes)).namedRanges).toEqual(namedRanges)
+    const filtered = await readOds(bytes, { sheets: ["Data"] })
+    expect(filtered.sheets.map((s) => s.name)).toEqual(["Data"])
+    expect(filtered.namedRanges).toEqual(namedRanges)
+  })
+
+  it("writes local named ranges after their table rows and before the table closes", async () => {
+    // ODF 1.3 Part 3 §9.4.12 and §19.597.8. The address identifies the
+    // referenced cells. The enclosing table owns the name.
+    const xml = await contentXml(
+      await writeOds({
+        sheets: SHEETS,
+        namedRanges: [
+          { name: "Region", range: "Data!$B$2", scope: "Data" },
+          { name: "Region", range: "'My Sheet'!$A$1", scope: "My Sheet" },
+        ],
+      }),
+    )
+    const [first, second, epilogue] = xml.split("</table:table>")
+    expect(first).toContain("</table:table-row><table:named-expressions>")
+    expect(first).toContain('table:cell-range-address="$Data.$B$2"')
+    expect(second).toContain("</table:table-row><table:named-expressions>")
+    expect(second).toContain('table:cell-range-address="$&apos;My Sheet&apos;.$A$1"')
+    expect(epilogue).not.toContain("table:named-expressions")
+  })
+
+  it("anchors a relative local range at A1 on its owning sheet", async () => {
+    // ODF 1.3 Part 3 §19.597.8 requires a base cell for relative addresses.
+    const bytes = await writeOds({
+      sheets: SHEETS,
+      namedRanges: [{ name: "Offset", range: "B2:C3", scope: "My Sheet" }],
+    })
+    expect(await contentXml(bytes)).toContain(
+      'table:base-cell-address="$&apos;My Sheet&apos;.$A$1"',
+    )
+    expect((await readOds(bytes)).namedRanges).toEqual([
+      { name: "Offset", range: "'My Sheet'!B2:C3", scope: "My Sheet" },
+    ])
+  })
+
+  it("does not promote a missing sheet's local range to a workbook name", async () => {
+    const bytes = await writeOds({
+      sheets: SHEETS,
+      namedRanges: [{ name: "Region", range: "Data!$B$2", scope: "Excluded" }],
+    })
+    expect((await readOds(bytes)).namedRanges).toBeUndefined()
   })
 
   it("with a sheet name that needs quoting", async () => {
