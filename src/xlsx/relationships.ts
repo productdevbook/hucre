@@ -99,3 +99,22 @@ export function findRIdAttr(
   }
   return undefined
 }
+
+// ── OOXML Relationship Types ─────────────────────────────────────────
+
+// Transitional namespace (OOXML 2006/Transitional — most common)
+const NS_TRANSITIONAL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+// Strict namespace (OOXML Strict — Excel 2013+ "Strict Open XML" save mode)
+const NS_STRICT = "http://purl.oclc.org/ooxml/officeDocument/relationships"
+
+/**
+ * Match a relationship type against both Transitional and Strict OOXML namespaces.
+ * Excel 2013+ can save in Strict mode which uses different namespace URIs.
+ */
+export function matchesRelType(rel: string, type: string): boolean {
+  return (
+    rel === `${NS_TRANSITIONAL}/${type}` ||
+    rel === `${NS_STRICT}/${type}` ||
+    rel.endsWith("/" + type)
+  )
+}

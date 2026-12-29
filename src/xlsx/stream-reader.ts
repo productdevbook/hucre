@@ -6,17 +6,16 @@
 import type { CellType, CellValue, ReadOptions, StreamRow } from "../_types"
 import type { SharedString } from "./shared-strings"
 import type { ParsedStyles } from "./styles"
-import type { Relationship } from "./relationships"
-import { EncryptedFileError, ParseError, ZipError } from "../errors"
+import { decodePart } from "../_decode"
+import { EncryptedFileError, ParseError } from "../errors"
 import { MAX_COL_INDEX } from "../limits"
 import { isOle2Container } from "../_input"
 import { decryptAgile } from "./crypto/agile"
-import { ZipReader } from "../zip/reader"
 import { ZipStreamReader } from "../zip/stream-reader"
-import { matchesRelType } from "./reader"
-import { parseXml, parseSaxStream, decodeOoxmlEscapes } from "../xml/parser"
+import { openWorkbook, workbookPaths, sheetPaths, parseWorkbookXml } from "./workbook-reader"
+import { parseSaxStream, decodeOoxmlEscapes } from "../xml/parser"
 import { parseContentTypes } from "./content-types"
-import { dirname, findRIdAttr, parseRelationships, resolvePath } from "./relationships"
+import { matchesRelType, parseRelationships, resolvePath } from "./relationships"
 import { parseSharedStrings } from "./shared-strings"
 import { parseStyles, isDateStyle } from "./styles"
 import { cellCarriesData, parseCellRef, parseIsoCellDate } from "./worksheet"
@@ -46,94 +45,6 @@ export interface StreamXlsxOptions extends ReadOptions {
    * arrays per row.
    */
   cellTypes?: boolean
-}
-
-// ── OOXML Relationship Types ─────────────────────────────────────────
-// Use lenient matching (matchesRelType) so both Transitional and Strict
-// OOXML namespace URIs are accepted, matching the batch reader.
-
-const REL_WORKBOOK = "officeDocument"
-const REL_WORKSHEET = "worksheet"
-const REL_SHARED_STRINGS = "sharedStrings"
-const REL_STYLES = "styles"
-
-// ── Helpers ──────────────────────────────────────────────────────────
-
-/**
- * Decode a package part with no string-length ceiling.
- *
- * The buffered readers route the same job through `_decode.decodePart`,
- * which catches V8's `MAX_STRING_LENGTH` and reports it as the #514
- * `ParseError` naming the part. This path does not, and that is what
- * `docs/PARITY.md` records — `streamXlsxRows` is the answer *to* the
- * ceiling for worksheets, since it never builds one string for them.
- *
- * The parts decoded here are the small ones (content types, rels, the
- * workbook, styles); a `sharedStrings.xml` over the ceiling would still
- * throw V8's raw error. The name is `Unchecked` so a line moved between
- * the two readers cannot quietly drop the check.
- */
-function decodeUtf8Unchecked(data: Uint8Array): string {
-  return new TextDecoder("utf-8").decode(data)
-}
-
-// ── Workbook XML Parsing (minimal — just sheet info + date system) ───
-
-interface SheetInfo {
-  name: string
-  sheetId: number
-  rId: string
-}
-
-/**
- * Read the sheet names, relationship IDs, and date system needed to stream rows.
- * Worksheet data is parsed separately.
- */
-function parseWorkbookXml(
-  xml: string,
-  options?: ReadOptions,
-): { sheets: SheetInfo[]; dateSystem: "1900" | "1904" } {
-  const doc = parseXml(xml)
-  const sheets: SheetInfo[] = []
-  let dateSystem: "1900" | "1904" = "1900"
-
-  if (options?.dateSystem === "1904") {
-    dateSystem = "1904"
-  } else if (options?.dateSystem === "1900") {
-    dateSystem = "1900"
-  }
-
-  for (const child of doc.children) {
-    if (typeof child === "string") continue
-    const local = child.local || child.tag
-
-    if (local === "workbookPr") {
-      if (child.attrs["date1904"] === "1" || child.attrs["date1904"] === "true") {
-        if (!options?.dateSystem || options.dateSystem === "auto") {
-          dateSystem = "1904"
-        }
-      }
-    }
-
-    if (local === "sheets") {
-      for (const sheetChild of child.children) {
-        if (typeof sheetChild === "string") continue
-        const sheetLocal = sheetChild.local || sheetChild.tag
-        if (sheetLocal === "sheet") {
-          const name = sheetChild.attrs["name"] ?? ""
-          const sheetId = Number(sheetChild.attrs["sheetId"] ?? "0")
-          const rId =
-            findRIdAttr(sheetChild.attrs, [doc.attrs, child.attrs, sheetChild.attrs]) ?? ""
-
-          if (name && rId) {
-            sheets.push({ name, sheetId, rId })
-          }
-        }
-      }
-    }
-  }
-
-  return { sheets, dateSystem }
 }
 
 // ── Worksheet SAX handlers (shared between sync and streaming paths) ─
@@ -792,41 +703,26 @@ function resolveFromParts(
   const ct = parts.get("[Content_Types].xml")
   const rootRelsBytes = parts.get("_rels/.rels")
   if (!ct || !rootRelsBytes) return null
-  parseContentTypes(decodeUtf8Unchecked(ct))
+  parseContentTypes(decodePart(ct, "[Content_Types].xml"))
 
-  const rootRels = parseRelationships(decodeUtf8Unchecked(rootRelsBytes))
-  const workbookRel = rootRels.find((r) => matchesRelType(r.type, REL_WORKBOOK))
-  if (!workbookRel) return null
-  const workbookPath = workbookRel.target.startsWith("/")
-    ? workbookRel.target.slice(1)
-    : workbookRel.target
-
+  const paths = workbookPaths(decodePart(rootRelsBytes, "_rels/.rels"))
+  if (!paths) return null
+  const { workbookPath, workbookDir, workbookRelsPath } = paths
   const wbBytes = parts.get(workbookPath)
   if (!wbBytes) return null
-
-  const workbookDir = dirname(workbookPath)
-  const workbookRelsPath = workbookDir
-    ? `${workbookDir}/_rels/${workbookPath.slice(workbookDir.length + 1)}.rels`
-    : `_rels/${workbookPath}.rels`
   const wbRelsBytes = parts.get(workbookRelsPath)
-  const workbookRels = wbRelsBytes ? parseRelationships(decodeUtf8Unchecked(wbRelsBytes)) : []
+  const workbookRels = wbRelsBytes
+    ? parseRelationships(decodePart(wbRelsBytes, workbookRelsPath))
+    : []
 
-  const { sheets: sheetInfos, dateSystem } = parseWorkbookXml(decodeUtf8Unchecked(wbBytes), options)
+  const { sheets: sheetInfos, dateSystem } = parseWorkbookXml(
+    decodePart(wbBytes, workbookPath),
+    options,
+  )
   const targetSheet = resolveTargetSheet(sheetInfos, options?.sheet)
   if (!targetSheet) return null
 
-  const sheetRelMap = new Map<string, string>()
-  // A tab that is not a worksheet has no rows. Recognising it here is
-  // what separates "nothing to stream" from "the part is missing", which
-  // is real damage and still throws. See #499.
-  const nonWorksheetRIds = new Set<string>()
-  for (const rel of workbookRels) {
-    if (matchesRelType(rel.type, REL_WORKSHEET)) {
-      sheetRelMap.set(rel.id, resolvePath(workbookDir, rel.target))
-    } else if (matchesRelType(rel.type, "chartsheet") || matchesRelType(rel.type, "dialogsheet")) {
-      nonWorksheetRIds.add(rel.id)
-    }
-  }
+  const { sheetRelMap } = sheetPaths(workbookDir, workbookRels)
   const wsPath = sheetRelMap.get(targetSheet.rId)
   if (!wsPath) return null
 
@@ -834,21 +730,21 @@ function resolveFromParts(
   // collected (they precede the worksheet); otherwise we can't resolve
   // string cells while streaming, so bail to the buffered path.
   let sharedStrings: SharedString[] = []
-  const ssRel = workbookRels.find((r) => matchesRelType(r.type, REL_SHARED_STRINGS))
+  const ssRel = workbookRels.find((r) => matchesRelType(r.type, "sharedStrings"))
   if (ssRel) {
     const ssPath = resolvePath(workbookDir, ssRel.target)
     const ssBytes = parts.get(ssPath)
     if (!ssBytes) return null
-    sharedStrings = parseSharedStrings(decodeUtf8Unchecked(ssBytes))
+    sharedStrings = parseSharedStrings(decodePart(ssBytes, ssPath))
   }
 
   let parsedStyles: ParsedStyles | null = null
-  const stylesRel = workbookRels.find((r) => matchesRelType(r.type, REL_STYLES))
+  const stylesRel = workbookRels.find((r) => matchesRelType(r.type, "styles"))
   if (stylesRel) {
     const stylesPath = resolvePath(workbookDir, stylesRel.target)
     const stylesBytes = parts.get(stylesPath)
     if (!stylesBytes) return null
-    parsedStyles = parseStyles(decodeUtf8Unchecked(stylesBytes))
+    parsedStyles = parseStyles(decodePart(stylesBytes, stylesPath))
   }
 
   return { wsPath, sharedStrings, parsedStyles, dateSystem }
@@ -963,93 +859,15 @@ export async function* streamXlsxRows(
     }
   }
 
-  // 1. Open ZIP archive
-  let zip: ZipReader
-  try {
-    zip = new ZipReader(data, options?.maxDecompressedBytes)
-  } catch (err) {
-    if (err instanceof ZipError) throw err
-    throw new ParseError("Failed to open XLSX file: not a valid ZIP archive", undefined, {
-      cause: err,
-    })
-  }
-
-  // 2. Validate content types
-  if (!zip.has("[Content_Types].xml")) {
-    throw new ParseError("Invalid XLSX: missing [Content_Types].xml")
-  }
-  const contentTypesXml = decodeUtf8Unchecked(await zip.extract("[Content_Types].xml"))
-  parseContentTypes(contentTypesXml)
-
-  // 3. Parse _rels/.rels to find the workbook path
-  if (!zip.has("_rels/.rels")) {
-    throw new ParseError("Invalid XLSX: missing _rels/.rels")
-  }
-  const rootRelsXml = decodeUtf8Unchecked(await zip.extract("_rels/.rels"))
-  const rootRels = parseRelationships(rootRelsXml)
-  const workbookRel = rootRels.find((r) => matchesRelType(r.type, REL_WORKBOOK))
-  if (!workbookRel) {
-    throw new ParseError("Invalid XLSX: cannot find workbook relationship in _rels/.rels")
-  }
-
-  const workbookPath = workbookRel.target.startsWith("/")
-    ? workbookRel.target.slice(1)
-    : workbookRel.target
-
-  // 4. Parse workbook relationships
-  const workbookDir = dirname(workbookPath)
-  const workbookRelsPath = workbookDir
-    ? `${workbookDir}/_rels/${workbookPath.slice(workbookDir.length + 1)}.rels`
-    : `_rels/${workbookPath}.rels`
-
-  let workbookRels: Relationship[] = []
-  if (zip.has(workbookRelsPath)) {
-    const wbRelsXml = decodeUtf8Unchecked(await zip.extract(workbookRelsPath))
-    workbookRels = parseRelationships(wbRelsXml)
-  }
-
-  // 5. Parse workbook XML for sheet names and date system
-  if (!zip.has(workbookPath)) {
-    throw new ParseError(`Invalid XLSX: missing workbook at ${workbookPath}`)
-  }
-  const workbookXml = decodeUtf8Unchecked(await zip.extract(workbookPath))
-  const { sheets: sheetInfos, dateSystem } = parseWorkbookXml(workbookXml, options)
-
-  // 6. Parse shared strings (small, needed for cell resolution)
-  let sharedStrings: SharedString[] = []
-  const ssRel = workbookRels.find((r) => matchesRelType(r.type, REL_SHARED_STRINGS))
-  if (ssRel) {
-    const ssPath = resolvePath(workbookDir, ssRel.target)
-    if (zip.has(ssPath)) {
-      const ssXml = decodeUtf8Unchecked(await zip.extract(ssPath))
-      sharedStrings = parseSharedStrings(ssXml)
-    }
-  }
-
-  // 7. Parse styles (needed for date detection)
-  let parsedStyles: ParsedStyles | null = null
-  const stylesRel = workbookRels.find((r) => matchesRelType(r.type, REL_STYLES))
-  if (stylesRel) {
-    const stylesPath = resolvePath(workbookDir, stylesRel.target)
-    if (zip.has(stylesPath)) {
-      const stylesXml = decodeUtf8Unchecked(await zip.extract(stylesPath))
-      parsedStyles = parseStyles(stylesXml)
-    }
-  }
-
-  // 8. Build rId → worksheet path map
-  const sheetRelMap = new Map<string, string>()
-  // A tab that is not a worksheet has no rows. Recognising it here is
-  // what separates "nothing to stream" from "the part is missing", which
-  // is real damage and still throws. See #499.
-  const nonWorksheetRIds = new Set<string>()
-  for (const rel of workbookRels) {
-    if (matchesRelType(rel.type, REL_WORKSHEET)) {
-      sheetRelMap.set(rel.id, resolvePath(workbookDir, rel.target))
-    } else if (matchesRelType(rel.type, "chartsheet") || matchesRelType(rel.type, "dialogsheet")) {
-      nonWorksheetRIds.add(rel.id)
-    }
-  }
+  const {
+    zip,
+    sheets: sheetInfos,
+    dateSystem,
+    sharedStrings,
+    parsedStyles,
+    sheetRelMap,
+    nonWorksheetKinds,
+  } = await openWorkbook(data, options)
 
   // 9. Resolve the target sheet
   const targetSheet = resolveTargetSheet(sheetInfos, options?.sheet)
@@ -1057,7 +875,7 @@ export async function* streamXlsxRows(
     return // No matching sheet — yield nothing
   }
 
-  if (nonWorksheetRIds.has(targetSheet.rId)) return
+  if (nonWorksheetKinds.has(targetSheet.rId)) return
 
   const wsPath = sheetRelMap.get(targetSheet.rId)
   if (!wsPath || !zip.has(wsPath)) {
