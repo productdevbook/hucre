@@ -153,3 +153,16 @@ export function validateRowIndex(row: number): void {
     )
   }
 }
+
+/** A cell-map key must round-trip through the canonical row,col lookup.
+ * parseInt alone silently maps "1.5,2" to C2. */
+export function parseCellKey(key: string): { row: number; col: number } {
+  const comma = key.indexOf(",")
+  const row = Number(key.slice(0, comma))
+  const col = Number(key.slice(comma + 1))
+  if (key !== `${row},${col}`)
+    throw new InvalidArgumentError(`Invalid cell key "${key}", expected row,col`)
+  validateRowIndex(row)
+  validateColumnIndex(col)
+  return { row, col }
+}

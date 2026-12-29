@@ -1,6 +1,5 @@
 import type { Cell, WriteSheet } from "../_types"
-import { validateColumnIndex, validateRowIndex } from "../_validate"
-import { InvalidArgumentError } from "../errors"
+import { parseCellKey } from "../_validate"
 
 interface OverrideRow {
   index: number
@@ -26,14 +25,7 @@ export function* overrideRows(cells: WriteSheet["cells"]): Generator<OverrideRow
   const byRow = ordered(cells) ? undefined : new Map<number, OverrideRow>()
   let current: OverrideRow | undefined
   for (const [key, cell] of cells) {
-    // parseInt alone silently maps "1.5,2" to C2.
-    if (!/^\d+,\d+$/.test(key))
-      throw new InvalidArgumentError(`Invalid cell key "${key}", expected row,col`)
-    const comma = key.indexOf(",")
-    const index = Number(key.slice(0, comma))
-    const col = Number(key.slice(comma + 1))
-    validateRowIndex(index)
-    validateColumnIndex(col)
+    const { row: index, col } = parseCellKey(key)
     if (current?.index !== index) {
       if (current && !byRow) yield current
       current = byRow?.get(index) ?? { index, edits: [] }

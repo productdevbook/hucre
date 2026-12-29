@@ -43,7 +43,7 @@ it("uses a single repeated row for the gap before a distant override", async () 
   expect(indexes).toEqual([0, 10000])
 })
 
-it.each(["1048576,0", "0,16384"])(
+it.each(["1048576,0", "0,16384", "00,2", "-1,1", "1.5,0", "A1"])(
   "rejects out-of-grid override %s before expanding it",
   async (key) => {
     const cells = new Map([[key, { value: 1 }]])

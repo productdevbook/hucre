@@ -15,9 +15,7 @@ import type {
   RichTextRun,
 } from "../_types"
 import { ZipWriter } from "../zip/writer"
-import { validPropertyDate, validateColumnIndex, validateSheetNames } from "../_validate"
-import { MAX_ROW_INDEX } from "../limits"
-import { InvalidArgumentError } from "../errors"
+import { validPropertyDate, parseCellKey, validateSheetNames } from "../_validate"
 import { unwrapCellValue } from "../xlsx/hyperlink"
 import {
   dropIllegalXmlChars,
@@ -1262,14 +1260,7 @@ function writeContentXml(options: WriteOptions): string {
     }
     if (sheet.cells) {
       for (const key of sheet.cells.keys()) {
-        const comma = key.indexOf(",")
-        if (comma === -1) continue
-        const r = Number(key.slice(0, comma))
-        const c = Number(key.slice(comma + 1))
-        if (!Number.isInteger(r) || r < 0) continue
-        if (r > MAX_ROW_INDEX)
-          throw new InvalidArgumentError(`Row index ${r} exceeds the sheet grid`)
-        validateColumnIndex(c)
+        const { row: r, col: c } = parseCellKey(key)
         if (rows[r]?.[c] != null) continue
         rowCount = Math.max(rowCount, r + 1)
         colCount = Math.max(colCount, c + 1)
