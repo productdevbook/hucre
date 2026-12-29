@@ -166,3 +166,77 @@ describe("openXlsx -> edit -> saveXlsx on styled cells", () => {
     expect(back.sheets[0].rows[0][2]).toBe("From cells")
   })
 })
+
+async function richInput() {
+  const value = "Hello world"
+  const richText = [{ text: "Hello", font: { bold: true } }, { text: " world" }]
+  return openXlsx(
+    await writeXlsx({
+      sheets: [
+        {
+          name: "S",
+          rows: [[value]],
+          cells: new Map([["0,0", { value, richText, style: { font: { italic: true } } }]]),
+        },
+      ],
+    }),
+  )
+}
+
+describe("saveXlsx reconciles rich text and explicit clears", () => {
+  it("writes a cell value edit instead of its original runs without mutating the workbook", async () => {
+    const wb = await richInput()
+    const cell = wb.sheets[0].cells!.get("0,0")!
+    cell.value = "From cell"
+    const back = (await readXlsx(await saveXlsx(wb), { readStyles: true })).sheets[0]
+    expect(back.rows[0][0]).toBe("From cell")
+    expect(back.cells!.get("0,0")?.richText).toBeUndefined()
+    expect(back.cells!.get("0,0")?.style?.font?.italic).toBe(true)
+    expect(cell.richText?.[0].text).toBe("Hello")
+    expect(wb.sheets[0].rows[0][0]).toBe("Hello world")
+  })
+
+  it("retains updated runs when the caller edits the runs too", async () => {
+    const wb = await richInput()
+    const cell = wb.sheets[0].cells!.get("0,0")!
+    cell.value = "Hi world"
+    cell.richText![0].text = "Hi"
+    const back = (await readXlsx(await saveXlsx(wb))).sheets[0]
+    expect(back.rows[0][0]).toBe("Hi world")
+    expect(back.cells!.get("0,0")?.richText?.[0]).toMatchObject({
+      text: "Hi",
+      font: { bold: true },
+    })
+  })
+
+  it("saves replaceCells and direct edits to copied rich text independently", async () => {
+    const wb = await richInput()
+    const sheet = wb.sheets[0]
+    copyRange(sheet, "A1", "B1")
+    replaceCells(sheet, "Hello world", "Updated")
+    sheet.cells!.get("0,1")!.value = 7
+    expect((await readXlsx(await saveXlsx(wb))).sheets[0].rows[0]).toEqual(["Updated", 7])
+  })
+
+  it("lets a new formula replace the old rich text", async () => {
+    const wb = await richInput()
+    const cell = wb.sheets[0].cells!.get("0,0")!
+    cell.formula = "1+2"
+    cell.formulaResult = 3
+    const back = (await readXlsx(await saveXlsx(wb))).sheets[0]
+    expect(back.cells!.get("0,0")).toMatchObject({ formula: "1+2", formulaResult: 3 })
+  })
+
+  it("clears multiple values from cells without falling back to stale rows", async () => {
+    const wb = await openXlsx(await styledInput())
+    const sheet = wb.sheets[0]
+    sheet.rows[0][0] = "Also edited"
+    sheet.rows[0].push("keep")
+    sheet.cells!.get("0,0")!.value = null
+    sheet.cells!.get("0,1")!.value = null
+    const back = (await readXlsx(await saveXlsx(wb), { readStyles: true })).sheets[0]
+    expect(back.rows[0]).toEqual([null, null, "keep"])
+    expect(back.cells!.get("0,0")?.style?.font?.bold).toBe(true)
+    expect(sheet.rows[0]).toEqual(["Also edited", 1234.5, "keep"])
+  })
+})

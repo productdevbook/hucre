@@ -301,21 +301,43 @@ function cellTypeOf(value: CellValue): CellType {
  * formula cell is left alone: its row value is the cached result, not
  * something to replace the formula with.
  */
-function cellsWithRowEdits(sheet: Sheet): Map<string, Cell> | undefined {
-  const { cells } = sheet
-  if (!cells) return cells
+function valuesForSave(sheet: Sheet): Pick<Sheet, "rows" | "cells"> {
+  const { cells, rows } = sheet
+  if (!cells) return { rows }
   let out: Map<string, Cell> | undefined
+  let cleared: CellValue[][] | undefined
   for (const [key, cell] of cells) {
-    if (cell.formula !== undefined) continue
-    const value = rowValueAt(sheet.rows, key)
-    if (value === undefined || sameValue(value, cell.value)) continue
+    if (cell.formula !== undefined && !cell.richText?.length) continue
+    const row = rowValueAt(rows, key)
+    if (!cell.richText?.length && (row === undefined || sameValue(row, cell.value))) continue
     const at = openedValues(cell)
-    if (!at || sameValue(value, at[0]) || !sameValue(cell.value, at[1])) continue
+    if (!at) continue
+    const edited = !sameValue(cell.value, at[1])
+    const useRow =
+      cell.formula === undefined && !edited && row !== undefined && !sameValue(row, at[0])
+
+    // The writer treats null as a missing override. Clear its fallback
+    // only for an explicit edit, copying affected rows once for this save.
+    if (edited && cell.value === null && row != null) {
+      const comma = key.indexOf(",")
+      const r = Number(key.slice(0, comma))
+      const c = Number(key.slice(comma + 1))
+      cleared ??= rows.slice()
+      if (cleared[r] === rows[r]) cleared[r] = rows[r].slice()
+      cleared[r][c] = null
+    }
+
+    // Runs take precedence over both a value and a formula in the writer.
+    // Drop stale runs, but keep runs whose text the caller also changed.
+    if (cell.richText?.length) {
+      if (!edited && !useRow && cell.formula === undefined) continue
+      if (cell.richText.map((run) => run.text).join("") !== at[1]) continue
+    } else if (!useRow) continue
     out ??= new Map(cells)
     const { richText: _richText, ...rest } = cell
-    out.set(key, { ...rest, value, type: cellTypeOf(value) })
+    out.set(key, useRow ? { ...rest, value: row, type: cellTypeOf(row) } : rest)
   }
-  return out ?? cells
+  return { rows: cleared ?? rows, cells: out ?? cells }
 }
 
 // ── saveXlsx ─────────────────────────────────────────────────────────
@@ -338,8 +360,7 @@ export async function saveXlsx(
     columns: sheet.columns,
     columnRanges: sheet.columnRanges,
     defaultColWidth: sheet.defaultColWidth,
-    rows: sheet.rows,
-    cells: cellsWithRowEdits(sheet),
+    ...valuesForSave(sheet),
     merges: sheet.merges,
     dataValidations: sheet.dataValidations,
     conditionalRules: sheet.conditionalRules,
