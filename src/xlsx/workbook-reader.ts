@@ -177,6 +177,7 @@ export function parseWorkbookXml(
    * collapse the chart reader applies to `<c:overlay val="0"/>`.
    */
   activeSheet?: number
+  workbookViews: Record<string, string>[]
   /**
    * Pivot cache wiring read off the workbook's `<pivotCaches>` block.
    * Each entry maps a cacheId (Excel's stable handle) to an rId in
@@ -193,6 +194,7 @@ export function parseWorkbookXml(
 
   let wbProtection: Workbook["workbookProtection"]
   let activeSheet: number | undefined
+  const workbookViews: Record<string, string>[] = []
 
   // First pass: collect sheets (needed for resolving localSheetId)
   for (const child of doc.children) {
@@ -237,7 +239,8 @@ export function parseWorkbookXml(
         const tab = Number(viewChild.attrs["activeTab"])
         // Excel writes one workbookView per window; the first is the one
         // that decides the opening tab.
-        if (Number.isInteger(tab) && tab > 0 && activeSheet === undefined) activeSheet = tab
+        if (!workbookViews.length && Number.isInteger(tab) && tab > 0) activeSheet = tab
+        workbookViews.push(viewChild.attrs)
       }
     }
 
@@ -326,6 +329,7 @@ export function parseWorkbookXml(
     namedRanges,
     workbookProtection: wbProtection,
     activeSheet,
+    workbookViews,
     pivotCacheRefs,
   }
 }

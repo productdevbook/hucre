@@ -43,6 +43,7 @@ export function writeWorkbookXml(
   pivotCacheRefs?: ReadonlyArray<PivotCacheRef>,
   slicerCacheRels?: ReadonlyArray<{ rId: string }>,
   timelineCacheRels?: ReadonlyArray<{ rId: string }>,
+  workbookViews?: Record<string, string>[],
 ): string {
   const sheetElements: string[] = []
 
@@ -93,12 +94,15 @@ export function writeWorkbookXml(
   parts.push(
     xmlElement("bookViews", undefined, [
       xmlSelfClose("workbookView", {
-        xWindow: 0,
-        yWindow: 0,
-        windowWidth: 16384,
-        windowHeight: 8192,
+        ...(workbookViews?.[0] ?? {
+          xWindow: 0,
+          yWindow: 0,
+          windowWidth: 16384,
+          windowHeight: 8192,
+        }),
         activeTab,
       }),
+      ...(workbookViews?.slice(1).map((view) => xmlSelfClose("workbookView", view)) ?? []),
     ]),
   )
 

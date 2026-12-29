@@ -1,6 +1,7 @@
 // ── Worksheet Parser ─────────────────────────────────────────────────
 // Parses xl/worksheets/sheetN.xml into a Sheet object.
 
+import { viewAttributes, type SavedSheetView, type SavedSheetViews } from "./view-state"
 import { isOn } from "../xml/tree"
 import { parseCellRef, parseRangeFilter, parseRange as parseRangeRef } from "../_cell-ref"
 export { parseCellRef } from "../_cell-ref"
@@ -115,6 +116,8 @@ export function assertCellMapCapacity(
 // ── Types ────────────────────────────────────────────────────────────
 
 export interface WorksheetContext {
+  /** Populated only by openXlsx. */
+  views?: SavedSheetViews
   sharedStrings: StringTableEntry[]
   styles: ParsedStyles | null
   readStyles: boolean
@@ -339,6 +342,9 @@ function worksheetParser(
 
   // Sheet view settings (gridlines, zoom, RTL, tab color)
   let sheetView: SheetView | undefined
+  let currentView: SavedSheetView | undefined
+  let inSheetViews = false
+  let primaryView = false
   let inSheetPr = false
   let fitToPageFlag = false
   let outlineProperties: import("../_types").OutlineProperties | undefined
@@ -767,9 +773,22 @@ function worksheetParser(
             sheetView.tabColor = parseColorAttrs(attrs)
           }
           break
-        case "sheetView":
-          if (!inSheetData) {
-            if (!sheetView) sheetView = {}
+        case "sheetViews":
+          inSheetViews = !inSheetData
+          break
+        case "sheetView": {
+          if (!inSheetViews) break
+          const id = Number(attrs.workbookViewId ?? 0)
+          primaryView = id === 0
+          if (ctx.views) {
+            currentView = { attrs: viewAttributes(attrs), selections: [] }
+            ctx.views.set(id, currentView)
+          }
+          if (primaryView) {
+            // With duplicate window IDs the last definition wins (§18.3.1.87).
+            sheetView = sheetView?.tabColor ? { tabColor: sheetView.tabColor } : {}
+            freezePane = undefined
+            splitPane = undefined
             if (attrs["showGridLines"] === "0" || attrs["showGridLines"] === "false") {
               sheetView.showGridLines = false
             }
@@ -787,8 +806,15 @@ function worksheetParser(
             }
           }
           break
+        }
+        case "selection":
+          // CT_SheetView allows one selection per pane, at most four (§A.2).
+          if (currentView && currentView.selections.length < 4)
+            currentView.selections.push(viewAttributes(attrs))
+          break
         case "pane":
-          if (!inSheetData) {
+          if (currentView) currentView.pane = viewAttributes(attrs)
+          if (primaryView) {
             const state = attrs["state"]
             if (state === "frozen" || state === "frozenSplit") {
               // Freeze pane
@@ -799,7 +825,7 @@ function worksheetParser(
                 if (xSplit > 0) freezePane.columns = xSplit
                 if (ySplit > 0) freezePane.rows = ySplit
               }
-            } else if (state === "split") {
+            } else if (state === "split" || state === undefined) {
               // Split pane
               const xSplit = Number(attrs["xSplit"] || "0")
               const ySplit = Number(attrs["ySplit"] || "0")
@@ -1161,6 +1187,13 @@ function worksheetParser(
       const local = tag.includes(":") ? tag.slice(tag.indexOf(":") + 1) : tag
 
       switch (local) {
+        case "sheetViews":
+          inSheetViews = false
+          break
+        case "sheetView":
+          currentView = undefined
+          primaryView = false
+          break
         case "cols":
           inCols = false
           break

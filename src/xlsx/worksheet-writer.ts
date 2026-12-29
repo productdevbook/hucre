@@ -484,6 +484,7 @@ export function writeWorksheetXml(
   inlineStrings?: boolean,
   globalPivotStartIndex?: number,
   reconcile?: ReconcileCell,
+  restoreViews?: (attrs: Record<string, string | number>, pane: string[]) => string[],
 ): WorksheetResult {
   const is1904 = dateSystem === "1904"
 
@@ -595,11 +596,13 @@ export function writeWorksheetXml(
   }
 
   parts.push(
-    xmlElement("sheetViews", undefined, [
-      sheetViewParts.length > 0
-        ? xmlElement("sheetView", viewAttrs, sheetViewParts)
-        : xmlSelfClose("sheetView", viewAttrs),
-    ]),
+    xmlElement(
+      "sheetViews",
+      undefined,
+      restoreViews?.(viewAttrs, sheetViewParts) ?? [
+        xmlElement("sheetView", viewAttrs, sheetViewParts),
+      ],
+    ),
   )
 
   // ── SheetFormatPr ──

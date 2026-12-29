@@ -39,6 +39,7 @@ import {
   resolvePath,
 } from "./relationships"
 import { parseWorksheet, parseWorksheetStream } from "./worksheet"
+import type { SavedSheetViews } from "./view-state"
 import type { WorksheetContext } from "./worksheet"
 import { parseDynamicArrayCellMetadata } from "./metadata"
 import {
@@ -108,6 +109,7 @@ export async function readWorkbookParts(
   parts: Awaited<ReturnType<typeof openWorkbook>>,
   options?: ReadOptions,
   consumed?: Set<string>,
+  views?: WeakMap<Sheet, SavedSheetViews>,
 ): Promise<Workbook> {
   const {
     zip,
@@ -335,7 +337,8 @@ export async function readWorkbookParts(
       worksheetRels = parseRelationships(wsRelsXml)
     }
 
-    const worksheetCtx = {
+    const worksheetCtx: WorksheetContext = {
+      views: views ? new Map() : undefined,
       sharedStrings,
       styles: parsedStyles,
       readStyles,
@@ -354,6 +357,7 @@ export async function readWorkbookParts(
     }
 
     const sheet = await readWorksheet(zip, wsPath, info.name, worksheetCtx)
+    if (worksheetCtx.views?.size) views?.set(sheet, worksheetCtx.views)
     consumed?.add(wsPath)
     if (info.state === "hidden") sheet.hidden = true
     if (info.state === "veryHidden") sheet.veryHidden = true

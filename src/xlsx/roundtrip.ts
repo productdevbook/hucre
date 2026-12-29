@@ -14,6 +14,7 @@ import type {
   Chart,
   SheetChart,
 } from "../_types"
+import { restoreSheetViews, viewAttributes, type SavedSheetViews } from "./view-state"
 import { readWorkbookParts } from "./reader"
 import { openWorkbook } from "./workbook-reader"
 import { ZipWriter } from "../zip/writer"
@@ -75,6 +76,9 @@ import { writeCoreProperties, writeAppProperties } from "./doc-props-writer"
  * @internal
  */
 export interface RoundtripState {
+  workbookViews: Record<string, string>[]
+  sheetViews: WeakMap<Sheet, SavedSheetViews>
+  originalActiveSheet: number
   /** Raw ZIP entries from the original file (for preservation) */
   rawEntries: Map<string, Uint8Array>
   /** Paths of parts that were modified and need regeneration */
@@ -205,10 +209,12 @@ export async function openXlsx(
 
   const parts = await openWorkbook(data, options)
   const consumed = new Set<string>()
+  const sheetViews = new WeakMap<Sheet, SavedSheetViews>()
   const workbook = await readWorkbookParts(
     parts,
     { ...options, readStyles: options?.readStyles ?? true },
     consumed,
+    sheetViews,
   )
   const strings = parts.workbookRels.find((rel) => matchesRelType(rel.type, "sharedStrings"))
   if (strings) consumed.add(resolvePath(parts.workbookDir, strings.target))
@@ -236,6 +242,9 @@ export async function openXlsx(
   const rtWorkbook = { ...workbook, hasMacros } as RoundtripWorkbook
 
   const state: RoundtripState = {
+    workbookViews: parts.workbookViews.map(viewAttributes),
+    sheetViews,
+    originalActiveSheet: workbook.activeSheet ?? 0,
     rawEntries,
     modifiedParts: new Set<string>(),
     contentTypes,
@@ -339,7 +348,7 @@ export async function saveXlsx(
   saveOptions?: { encryption?: { password: string; spinCount?: number } },
 ): Promise<Uint8Array> {
   const { sheets, properties, namedRanges, dateSystem, defaultFont, activeSheet } = workbook
-  const { rawEntries } = roundtripState(workbook)
+  const { rawEntries, workbookViews, sheetViews, originalActiveSheet } = roundtripState(workbook)
 
   // Convert Sheet[] to WriteSheet[] for the writer infrastructure
   const writeSheets: WriteSheet[] = sheets.map((sheet) => ({
@@ -411,6 +420,11 @@ export async function saveXlsx(
       undefined,
       undefined,
       reconcileOpenedCell,
+      restoreSheetViews(
+        sheets[i],
+        sheetViews.get(sheets[i]),
+        (activeSheet ?? 0) === originalActiveSheet ? undefined : i === (activeSheet ?? 0),
+      ),
     )
     worksheetResults.push(result)
   }
@@ -1049,6 +1063,7 @@ export async function saveXlsx(
         pivotCacheRefs.length > 0 ? pivotCacheRefs : undefined,
         slicerCacheRels.length > 0 ? slicerCacheRels : undefined,
         timelineCacheRels.length > 0 ? timelineCacheRels : undefined,
+        workbookViews,
       ),
     ),
   )
