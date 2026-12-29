@@ -49,7 +49,7 @@ import {
   writeFeaturePropertyBagXml,
 } from "./feature-property-bag"
 import { METADATA_PART_PATH, writeMetadataXml } from "./metadata"
-import type { WorksheetResult } from "./worksheet-writer"
+import type { ResolvedCell, WorksheetResult } from "./worksheet-writer"
 import { writeDrawing } from "./drawing-writer"
 import type { DrawingResult } from "./drawing-writer"
 import { writeChart } from "./chart-writer"
@@ -301,43 +301,33 @@ function cellTypeOf(value: CellValue): CellType {
  * formula cell is left alone: its row value is the cached result, not
  * something to replace the formula with.
  */
-function valuesForSave(sheet: Sheet): Pick<Sheet, "rows" | "cells"> {
-  const { cells, rows } = sheet
-  if (!cells) return { rows }
-  let out: Map<string, Cell> | undefined
-  let cleared: CellValue[][] | undefined
-  for (const [key, cell] of cells) {
-    if (cell.formula !== undefined && !cell.richText?.length) continue
-    const row = rowValueAt(rows, key)
-    if (!cell.richText?.length && (row === undefined || sameValue(row, cell.value))) continue
-    const at = openedValues(cell)
-    if (!at) continue
-    const edited = !sameValue(cell.value, at[1])
-    const useRow =
-      cell.formula === undefined && !edited && row !== undefined && !sameValue(row, at[0])
+function reconcileOpenedCell(
+  cell: Partial<Cell>,
+  row: CellValue | undefined,
+  target: ResolvedCell,
+): void {
+  if (cell.formula !== undefined && !cell.richText?.length) return
+  if (!cell.richText?.length && (row === undefined || sameValue(row, cell.value))) return
+  // WriteSheet also accepts partial overrides. Only cells recorded at open
+  // have a snapshot, and those are complete Cell objects.
+  const at = openedValues(cell as Cell)
+  if (!at) return
+  const edited = !sameValue(cell.value, at[1])
+  const useRow =
+    cell.formula === undefined && !edited && row !== undefined && !sameValue(row, at[0])
 
-    // The writer treats null as a missing override. Clear its fallback
-    // only for an explicit edit, copying affected rows once for this save.
-    if (edited && cell.value === null && row != null) {
-      const comma = key.indexOf(",")
-      const r = Number(key.slice(0, comma))
-      const c = Number(key.slice(comma + 1))
-      cleared ??= rows.slice()
-      if (cleared[r] === rows[r]) cleared[r] = rows[r].slice()
-      cleared[r][c] = null
-    }
-
-    // Runs take precedence over both a value and a formula in the writer.
-    // Drop stale runs, but keep runs whose text the caller also changed.
-    if (cell.richText?.length) {
-      if (!edited && !useRow && cell.formula === undefined) continue
-      if (cell.richText.map((run) => run.text).join("") !== at[1]) continue
-    } else if (!useRow) continue
-    out ??= new Map(cells)
-    const { richText: _richText, ...rest } = cell
-    out.set(key, useRow ? { ...rest, value: row, type: cellTypeOf(row) } : rest)
+  // Mutate only this row's temporary resolved cell. A single edit used to
+  // copy the entire cells map, and explicit clears copied the row grid.
+  if (edited && cell.value === null) target.value = null
+  if (cell.richText?.length) {
+    if (!edited && !useRow && cell.formula === undefined) return
+    if (cell.richText.map((run) => run.text).join("") !== at[1]) return
+    target.richText = undefined
   }
-  return { rows: cleared ?? rows, cells: out ?? cells }
+  if (useRow) {
+    target.value = row
+    target.type = cellTypeOf(row)
+  }
 }
 
 // ── saveXlsx ─────────────────────────────────────────────────────────
@@ -360,7 +350,8 @@ export async function saveXlsx(
     columns: sheet.columns,
     columnRanges: sheet.columnRanges,
     defaultColWidth: sheet.defaultColWidth,
-    ...valuesForSave(sheet),
+    rows: sheet.rows,
+    cells: sheet.cells,
     merges: sheet.merges,
     dataValidations: sheet.dataValidations,
     conditionalRules: sheet.conditionalRules,
@@ -420,6 +411,9 @@ export async function saveXlsx(
       sharedStrings,
       dateSystem,
       sheetTableStartIndices[i],
+      undefined,
+      undefined,
+      reconcileOpenedCell,
     )
     worksheetResults.push(result)
   }

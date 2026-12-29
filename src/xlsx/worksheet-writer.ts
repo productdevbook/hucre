@@ -599,6 +599,13 @@ const EXTRA_CACHED_ERRORS = new Set([
 
 // ── Worksheet Writer ───────────────────────────────────────────────
 
+// Only saveXlsx reconciles changes against the original opened cells.
+type ReconcileCell = (
+  source: Partial<Cell>,
+  row: CellValue | undefined,
+  target: ResolvedCell,
+) => void
+
 /** Generate xl/worksheets/sheetN.xml along with any hyperlink relationships */
 export function writeWorksheetXml(
   sheet: WriteSheet,
@@ -608,10 +615,11 @@ export function writeWorksheetXml(
   globalTableStartIndex?: number,
   inlineStrings?: boolean,
   globalPivotStartIndex?: number,
+  reconcile?: ReconcileCell,
 ): WorksheetResult {
   const is1904 = dateSystem === "1904"
 
-  const rows = resolveRows(sheet)
+  const rows = resolveRows(sheet, reconcile)
   let maxCols = sheet.columns?.length ?? 0
 
   const parts = [xmlDeclaration(), `<worksheet xmlns="${NS_SPREADSHEET}" xmlns:r="${NS_R}">`]
@@ -1017,7 +1025,7 @@ interface ResolvedRow {
 
 /** Index only the exceptions to the row source. In particular a single
  * override in A1048576 must not allocate a million intermediate arrays. */
-function* resolveRows(sheet: WriteSheet): Generator<ResolvedRow> {
+function* resolveRows(sheet: WriteSheet, reconcile?: ReconcileCell): Generator<ResolvedRow> {
   const columnStyle = columnStyleLookup(sheet.columns, sheet.columnRanges)
   const columns = sheet.columns ?? []
   const data = sheet.columns && sheet.data
@@ -1104,6 +1112,7 @@ function* resolveRows(sheet: WriteSheet): Generator<ResolvedRow> {
           richText: cellOverride.richText ?? existing?.richText,
           hyperlink: cellOverride.hyperlink ?? existing?.hyperlink,
         }
+        reconcile?.(cellOverride, existing?.value, row[c])
       }
     }
     // A total formula must not replace a caller's value or a cached result

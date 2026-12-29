@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { readXlsx } from "../src/xlsx/reader"
+import * as worksheetWriter from "../src/xlsx/worksheet-writer"
 import { writeXlsx } from "../src/xlsx/writer"
 import { openXlsx, saveXlsx } from "../src/xlsx/roundtrip"
 import { cloneSheet, copyRange, replaceCells } from "../src/sheet-ops"
@@ -261,4 +262,30 @@ it("copies a replacement as the new baseline for a later row edit", async () => 
     "Updated",
     "Later",
   ])
+})
+
+it("reconciles edits in the current writer row without copying the input grid or cell map", async () => {
+  const wb = await openXlsx(await styledInput())
+  const { rows, cells } = wb.sheets[0]
+  rows[0][0] = "New title"
+  cells!.get("0,1")!.value = null
+  rows[0].push("keep")
+  const write = vi.spyOn(worksheetWriter, "writeWorksheetXml")
+  try {
+    const saved = await saveXlsx(wb)
+    const sheet = write.mock.calls[0][0]
+    expect(sheet.rows === rows).toBe(true)
+    expect(sheet.cells === cells).toBe(true)
+    expect((await readXlsx(saved)).sheets[0].rows[0]).toEqual(["New title", null, "keep"])
+    expect(cells!.get("0,0")!.value).toBe("Title")
+    expect(rows[0][1]).toBe(1234.5)
+    rows[0][0] = "Another save"
+    expect((await readXlsx(await saveXlsx(wb))).sheets[0].rows[0]).toEqual([
+      "Another save",
+      null,
+      "keep",
+    ])
+  } finally {
+    write.mockRestore()
+  }
 })
