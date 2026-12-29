@@ -76,9 +76,16 @@ export type CrSpelling = "ooxml" | "charRef"
  * Escape the underscore that opens a literal `_xHHHH_` as `_x005F_`, which is
  * how Excel keeps the reader from decoding it. Only that underscore is
  * touched, so ordinary underscored text is written as it is.
+ *
+ * The closing underscore need not be in the text: `xmlEscape` writes a CR or
+ * an XML-illegal character as `_xHHHH_`, and after `_x0041` the underscore
+ * that opens it closes the literal, so `_x0041\r` would read back as `Ax000D_`.
  */
 function escapeOoxmlUnderscore(text: string): string {
-  return text.indexOf("_x") === -1 ? text : text.replace(/_(?=x[0-9A-Fa-f]{4}_)/g, "_x005F_")
+  if (text.indexOf("_x") === -1) return text
+  return text.replace(/_(?=x[0-9A-Fa-f]{4}([\s\S]))/g, (underscore, next: string) =>
+    next === "_" || next === "\r" || isIllegalXmlChar(next.charCodeAt(0)) ? "_x005F_" : underscore,
+  )
 }
 
 /** Escape text content for safe embedding in XML */

@@ -81,6 +81,34 @@ describe("a literal _xHHHH_ in cell text survives a round trip", () => {
     expect(xmlTextElement("code_x0041_end")).toBe("<t>code_x005F_x0041_end</t>")
   })
 
+  // The writer spells each of these followers as `_xHHHH_` itself, so its
+  // first underscore would close a `_xHHHH` the text left open.
+  const beforeEscapedChar = [
+    "code_x0041\r\nnext",
+    "code_x0041\rnext",
+    "code_x0041\u0001",
+    "code_x0041\uFFFE",
+    "_x0041_x0042\r\n",
+  ]
+
+  it.each(["shared", "inline"] as const)(
+    "round-trips _xHHHH directly before a character that is itself escaped (%s strings)",
+    async (stringMode) => {
+      const bytes = await writeXlsx({
+        sheets: [{ name: "S", rows: [beforeEscapedChar] }],
+        stringMode,
+      })
+
+      expect((await readXlsx(bytes)).sheets[0]!.rows[0]).toEqual(beforeEscapedChar)
+    },
+  )
+
+  it("leaves _xHHHH alone when nothing closes it", () => {
+    expect(xmlTextElement("v_x2024")).toBe("<t>v_x2024</t>")
+    expect(xmlTextElement("v_x2024 notes")).toBe("<t>v_x2024 notes</t>")
+    expect(xmlTextElement("v_x2024\nnotes")).toBe('<t xml:space="preserve">v_x2024\nnotes</t>')
+  })
+
   it("leaves ordinary underscored text alone", async () => {
     const bytes = await writeXlsx({
       sheets: [{ name: "S", rows: [["snake_case_name", "_x", "x_0041_"]] }],
