@@ -101,6 +101,16 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
     }
   }
 
+  return readWorkbookParts(await openWorkbook(data, options), options)
+}
+
+/** The edit path also needs the archive after parsing. Track worksheets
+ * already verified so it can avoid inflating their XML a second time. */
+export async function readWorkbookParts(
+  parts: Awaited<ReturnType<typeof openWorkbook>>,
+  options?: ReadOptions,
+  consumed?: Set<string>,
+): Promise<Workbook> {
   const {
     zip,
     workbookDir,
@@ -115,7 +125,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
     parsedStyles,
     sheetRelMap,
     nonWorksheetKinds,
-  } = await openWorkbook(data, options)
+  } = parts
 
   // 7b. Parse theme colors if theme1.xml exists
   let themeColors: string[] | undefined
@@ -339,6 +349,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
     }
 
     const sheet = await readWorksheet(zip, wsPath, info.name, worksheetCtx)
+    consumed?.add(wsPath)
     if (info.state === "hidden") sheet.hidden = true
     if (info.state === "veryHidden") sheet.veryHidden = true
 

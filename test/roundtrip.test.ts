@@ -114,6 +114,20 @@ describe("roundtrip — openXlsx", () => {
     expect(rawEntries.has("xl/styles.xml")).toBe(true)
   })
 
+  it("retains relationships but releases verified XML that save regenerates", async () => {
+    const bytes = await createBasicXlsx([{ name: "S", rows: [["first"], ["second"]] }])
+    const opened = await openXlsx(bytes)
+    const { rawEntries } = opened[ROUNDTRIP_STATE]
+    expect(rawEntries.has("xl/worksheets/sheet1.xml")).toBe(false)
+    expect(rawEntries.has("xl/sharedStrings.xml")).toBe(false)
+    expect(rawEntries.has("xl/_rels/workbook.xml.rels")).toBe(true)
+    opened.sheets[0].rows[0][0] = "changed"
+    for (let i = 0; i < 2; i++) {
+      const result = await readXlsx(await saveXlsx(opened))
+      expect(result.sheets[0].rows).toEqual([["changed"], ["second"]])
+    }
+  })
+
   it("stores content types and root rels", async () => {
     const xlsx = await createBasicXlsx([{ name: "Sheet1", rows: [["A"]] }])
 

@@ -14,8 +14,8 @@ import type {
   Chart,
   SheetChart,
 } from "../_types"
-import { readXlsx } from "./reader"
-import { ZipReader } from "../zip/reader"
+import { readWorkbookParts } from "./reader"
+import { openWorkbook } from "./workbook-reader"
 import { ZipWriter } from "../zip/writer"
 import { writeContentTypes } from "./content-types-writer"
 import type { ContentTypesOptions } from "./content-types-writer"
@@ -26,7 +26,13 @@ import {
   type PivotCacheRef,
   type PivotCacheRel,
 } from "./workbook-writer"
-import { dirname, findRIdAttr, parseRelationships, resolvePath } from "./relationships"
+import {
+  dirname,
+  matchesRelType,
+  findRIdAttr,
+  parseRelationships,
+  resolvePath,
+} from "./relationships"
 import { parseSax } from "../xml/parser"
 import { createStylesCollector } from "./styles-writer"
 import { parseStyles } from "./styles"
@@ -200,19 +206,29 @@ export async function openXlsx(
     }
   }
 
-  // 1. Parse the workbook normally
-  const workbook = await readXlsx(data, { ...options, readStyles: options?.readStyles ?? true })
+  const parts = await openWorkbook(data, options)
+  const consumed = new Set<string>()
+  const workbook = await readWorkbookParts(
+    parts,
+    { ...options, readStyles: options?.readStyles ?? true },
+    consumed,
+  )
+  const strings = parts.workbookRels.find((rel) => matchesRelType(rel.type, "sharedStrings"))
+  if (strings) consumed.add(resolvePath(parts.workbookDir, strings.target))
 
-  // 2. Extract ALL raw ZIP entries
-  const zip = new ZipReader(data, options?.maxDecompressedBytes)
-  const rawEntries = await zip.extractAll()
-
-  // 3. Read content types and root rels for preservation
-  const decoder = new TextDecoder("utf-8")
-  const contentTypes = zip.has("[Content_Types].xml")
-    ? decoder.decode(await zip.extract("[Content_Types].xml"))
-    : ""
-  const rootRels = zip.has("_rels/.rels") ? decoder.decode(await zip.extract("_rels/.rels")) : ""
+  // Save rebuilds worksheet data and the shared string table. Retain the
+  // original relationships and opaque parts. Keep validating unselected
+  // entries, and preserve nonstandard paths that save may copy verbatim.
+  const rawEntries = new Map<string, Uint8Array>()
+  for (const path of parts.zip.entries()) {
+    if (path.endsWith("/")) continue
+    if (consumed.has(path) && /^xl\/(?:worksheets\/sheet\d+|sharedStrings)\.xml$/i.test(path))
+      continue
+    rawEntries.set(path, await parts.zip.extract(path))
+  }
+  const decoder = new TextDecoder()
+  const contentTypes = decoder.decode(rawEntries.get("[Content_Types].xml"))
+  const rootRels = decoder.decode(rawEntries.get("_rels/.rels"))
 
   // 4. Detect VBA macros
   const hasMacros = rawEntries.has("xl/vbaProject.bin")
