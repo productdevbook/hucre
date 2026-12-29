@@ -1385,6 +1385,91 @@ export function copyRange(
       ? (({ row, col }) => ({ startRow: row, startCol: col }))(parseCellRef(targetStart))
       : targetStart
 
+  if (sheet.cells && sheet.rows.length === 0) {
+    copySparseCells(sheet.cells, source, target)
+  } else {
+    copyGridCells(sheet, source, target)
+  }
+
+  // Copy merges that are fully within the source range
+  if (sheet.merges) {
+    const newMerges: MergeRange[] = []
+    for (const merge of sheet.merges) {
+      if (
+        merge.startRow >= source.startRow &&
+        merge.endRow <= source.endRow &&
+        merge.startCol >= source.startCol &&
+        merge.endCol <= source.endCol
+      ) {
+        const rowOffset = target.startRow - source.startRow
+        const colOffset = target.startCol - source.startCol
+        newMerges.push({
+          startRow: merge.startRow + rowOffset,
+          startCol: merge.startCol + colOffset,
+          endRow: merge.endRow + rowOffset,
+          endCol: merge.endCol + colOffset,
+        })
+      }
+    }
+    // Append new merges (avoid duplicates by checking if already exists)
+    for (const nm of newMerges) {
+      const exists = sheet.merges.some(
+        (m) =>
+          m.startRow === nm.startRow &&
+          m.startCol === nm.startCol &&
+          m.endRow === nm.endRow &&
+          m.endCol === nm.endCol,
+      )
+      if (!exists) {
+        sheet.merges.push(nm)
+      }
+    }
+  }
+}
+
+// A sparse sheet has no row grid. Walking the rectangle could allocate
+// millions of empty slots, which saveXlsx would also mistake for edits.
+function copySparseCells(
+  cells: Map<string, Cell>,
+  source: MergeRange,
+  target: Pick<MergeRange, "startRow" | "startCol">,
+): void {
+  const dr = target.startRow - source.startRow
+  const dc = target.startCol - source.startCol
+  const copies = new Map<string, Cell>()
+  for (const [key, cell] of cells) {
+    const comma = key.indexOf(",")
+    const row = Number(key.slice(0, comma))
+    const col = Number(key.slice(comma + 1))
+    if (
+      row >= source.startRow &&
+      row <= source.endRow &&
+      col >= source.startCol &&
+      col <= source.endCol
+    ) {
+      const copy = cloneCell(cell, undefined, undefined)
+      carryOpenedValues(cell, undefined, copy)
+      copies.set(`${row + dr},${col + dc}`, copy)
+    }
+    // A blank source clears its destination. Defer inserting copies until
+    // iteration ends so overlapping ranges always read the original cells.
+    if (
+      row >= target.startRow &&
+      row <= source.endRow + dr &&
+      col >= target.startCol &&
+      col <= source.endCol + dc
+    ) {
+      cells.delete(key)
+    }
+  }
+  for (const [key, copy] of copies) cells.set(key, copy)
+}
+
+function copyGridCells(
+  sheet: Sheet,
+  source: MergeRange,
+  target: Pick<MergeRange, "startRow" | "startCol">,
+): void {
   const rowCount = source.endRow - source.startRow + 1
   const colCount = source.endCol - source.startCol + 1
 
@@ -1443,41 +1528,6 @@ export function copyRange(
         sheet.cells.set(`${tgtRow},${tgtCol}`, srcCell)
       } else if (sheet.cells) {
         sheet.cells.delete(`${tgtRow},${tgtCol}`)
-      }
-    }
-  }
-
-  // Copy merges that are fully within the source range
-  if (sheet.merges) {
-    const newMerges: MergeRange[] = []
-    for (const merge of sheet.merges) {
-      if (
-        merge.startRow >= source.startRow &&
-        merge.endRow <= source.endRow &&
-        merge.startCol >= source.startCol &&
-        merge.endCol <= source.endCol
-      ) {
-        const rowOffset = target.startRow - source.startRow
-        const colOffset = target.startCol - source.startCol
-        newMerges.push({
-          startRow: merge.startRow + rowOffset,
-          startCol: merge.startCol + colOffset,
-          endRow: merge.endRow + rowOffset,
-          endCol: merge.endCol + colOffset,
-        })
-      }
-    }
-    // Append new merges (avoid duplicates by checking if already exists)
-    for (const nm of newMerges) {
-      const exists = sheet.merges.some(
-        (m) =>
-          m.startRow === nm.startRow &&
-          m.startCol === nm.startCol &&
-          m.endRow === nm.endRow &&
-          m.endCol === nm.endCol,
-      )
-      if (!exists) {
-        sheet.merges.push(nm)
       }
     }
   }

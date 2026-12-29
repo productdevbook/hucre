@@ -1,0 +1,47 @@
+import { expect, it } from "vitest"
+import { copyRange } from "../src/sheet-ops"
+import { readXlsx } from "../src/xlsx/reader"
+import { openXlsx, saveXlsx } from "../src/xlsx/roundtrip"
+import { writeXlsx } from "../src/xlsx/writer"
+
+async function fixture() {
+  const input = await writeXlsx({
+    sheets: [
+      {
+        name: "Sparse",
+        rows: [["Hello", 7, null, 9]],
+        cells: new Map([
+          ["0,0", { value: "Hello", richText: [{ text: "Hello", font: { bold: true } }] }],
+        ]),
+      },
+    ],
+  })
+  return openXlsx(input, { sparse: true })
+}
+
+it("copies sparse cells and their formatting without inventing dense row edits", async () => {
+  const book = await fixture()
+  const sheet = book.sheets[0]
+  copyRange(sheet, "A1:B1", "C1")
+  expect(sheet.rows).toEqual([])
+  const saved = (await readXlsx(await saveXlsx(book))).sheets[0]
+  expect(saved.rows).toEqual([["Hello", 7, "Hello", 7]])
+  expect(saved.cells?.get("0,2")?.richText?.[0].font?.bold).toBe(true)
+})
+
+it("applies overlapping sparse copies from the original values and clears holes", async () => {
+  const book = await fixture()
+  copyRange(book.sheets[0], "A1:C1", "B1")
+  expect((await readXlsx(await saveXlsx(book))).sheets[0].rows).toEqual([["Hello", "Hello", 7]])
+})
+
+it("keeps a distant target and fully contained merges sparse", async () => {
+  const {
+    sheets: [sheet],
+  } = await fixture()
+  sheet.merges = [{ startRow: 0, endRow: 0, startCol: 0, endCol: 1 }]
+  copyRange(sheet, "A1:B1", "A10001")
+  expect(sheet.rows.length).toBe(0)
+  expect(sheet.cells?.get("10000,1")?.value).toBe(7)
+  expect(sheet.merges[1]).toEqual({ startRow: 10000, endRow: 10000, startCol: 0, endCol: 1 })
+})
