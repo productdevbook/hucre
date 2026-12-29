@@ -15,7 +15,7 @@ import {
   resolvePath,
   type Relationship,
 } from "./relationships"
-import { parseSharedStringsStream, type SharedString } from "./shared-strings"
+import { parseSharedStringsStream, type StringTableEntry } from "./shared-strings"
 import { parseStyles, type ParsedStyles } from "./styles"
 
 export function workbookPaths(
@@ -74,7 +74,7 @@ export async function openWorkbook(
       zip: ZipReader
       workbookDir: string
       workbookRels: Relationship[]
-      sharedStrings: SharedString[]
+      sharedStrings: StringTableEntry[]
       parsedStyles: ParsedStyles | null
     }
 > {
@@ -118,7 +118,7 @@ export async function openWorkbook(
   const metadata = parseWorkbookXml(workbookXml, options)
 
   // 6. Parse shared strings if present
-  let sharedStrings: SharedString[] = []
+  let sharedStrings: StringTableEntry[] = []
   const ssRel = workbookRels.find((r) => matchesRelType(r.type, "sharedStrings"))
   if (ssRel) {
     const ssPath = resolvePath(workbookDir, ssRel.target)

@@ -10,6 +10,9 @@ export interface SharedString {
   richText?: RichTextRun[]
 }
 
+// Plain entries need no per-string object in the workbook index.
+export type StringTableEntry = string | SharedString
+
 /**
  * Parse xl/sharedStrings.xml into an array of SharedString entries.
  * Each `<si>` element is one entry in the table.
@@ -18,25 +21,27 @@ export function parseSharedStrings(xml: string): SharedString[] {
   const strings: SharedString[] = []
   // A large SST can contain millions of nodes. Retain only the indexed
   // values needed for random access, never the entire XML tree.
-  visitXmlChildren(xml, (child) => appendString(strings, child))
+  visitXmlChildren(xml, (child) => {
+    if (child.local !== "si") return
+    const entry = parseSiElement(child)
+    strings.push(typeof entry === "string" ? { text: entry } : entry)
+  })
   return strings
-}
-
-function appendString(strings: SharedString[], child: XmlElement): void {
-  if (child.local === "si") strings.push(parseSiElement(child))
 }
 
 /** Build only the index, without decoding the whole SST to one string. */
 export async function parseSharedStringsStream(
   stream: ReadableStream<Uint8Array>,
-): Promise<SharedString[]> {
-  const strings: SharedString[] = []
-  await visitXmlChildrenStream(stream, (child) => appendString(strings, child))
+): Promise<StringTableEntry[]> {
+  const strings: StringTableEntry[] = []
+  await visitXmlChildrenStream(stream, (child) => {
+    if (child.local === "si") strings.push(parseSiElement(child))
+  })
   return strings
 }
 
 /** Parse a single <si> (String Item) element */
-function parseSiElement(si: XmlElement): SharedString {
+function parseSiElement(si: XmlElement): StringTableEntry {
   // Check if this is a simple string (<t>) or rich text (<r> elements)
   const rElements: XmlElement[] = []
   let simpleText: string | null = null
@@ -54,7 +59,7 @@ function parseSiElement(si: XmlElement): SharedString {
 
   // Simple string case
   if (rElements.length === 0) {
-    return { text: decodeOoxmlEscapes(simpleText ?? "") }
+    return decodeOoxmlEscapes(simpleText ?? "")
   }
 
   // Rich text case — multiple <r> elements

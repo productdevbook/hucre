@@ -1,7 +1,7 @@
 import type { CellType, CellValue, ReadOptions, RichTextRun } from "../_types"
 import { dateToSerial, serialToDate } from "../_date"
 import { decodeOoxmlEscapes } from "../xml/parser"
-import type { SharedString } from "./shared-strings"
+import type { StringTableEntry } from "./shared-strings"
 import { isDateStyle, type ParsedStyles } from "./styles"
 
 /**
@@ -14,12 +14,12 @@ export class CellDecoder {
   richText: RichTextRun[] | undefined
   resultType: "error" | undefined
   readonly styles: ParsedStyles | null
-  private readonly strings: SharedString[]
+  private readonly strings: StringTableEntry[]
   private readonly use1904: boolean
   private readonly serial: boolean
 
   constructor(
-    strings: SharedString[],
+    strings: StringTableEntry[],
     styles: ParsedStyles | null,
     system: "1900" | "1904",
     dates: ReadOptions["dates"],
@@ -47,6 +47,10 @@ export class CellDecoder {
       case "s": {
         // Number("") would silently select the first shared string (#647).
         const entry = text === "" ? undefined : this.strings[Number(text)]
+        if (typeof entry === "string") {
+          this.type = "string"
+          return entry
+        }
         if (!entry) {
           this.type = "empty"
           return null

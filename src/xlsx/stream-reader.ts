@@ -4,7 +4,7 @@
 // worksheet rows without buffering the entire sheet in memory.
 
 import type { RichTextRun, ReadOptions, StreamRow } from "../_types"
-import type { SharedString } from "./shared-strings"
+import type { StringTableEntry } from "./shared-strings"
 import type { ParsedStyles } from "./styles"
 import { decodePart } from "../_decode"
 import { EncryptedFileError, ParseError } from "../errors"
@@ -299,7 +299,7 @@ const PARSE_SLICE_BYTES = 16 * 1024
 
 async function* parseWorksheetRowsStreaming(
   stream: ReadableStream<Uint8Array>,
-  sharedStrings: SharedString[],
+  sharedStrings: StringTableEntry[],
   styles: ParsedStyles | null,
   dateSystem: "1900" | "1904",
   dates: ReadOptions["dates"],
@@ -407,7 +407,7 @@ async function* parseWorksheetRowsStreaming(
 
 interface ResolvedMeta {
   wsPath: string
-  sharedStrings: SharedString[]
+  sharedStrings: StringTableEntry[]
   parsedStyles: ParsedStyles | null
   dateSystem: "1900" | "1904"
 }
@@ -464,7 +464,7 @@ async function resolveFromParts(
   // Shared strings — if the workbook references them they MUST already be
   // collected (they precede the worksheet); otherwise we can't resolve
   // string cells while streaming, so bail to the buffered path.
-  let sharedStrings: SharedString[] = []
+  let sharedStrings: StringTableEntry[] = []
   const ssRel = workbookRels.find((r) => matchesRelType(r.type, "sharedStrings"))
   if (ssRel) {
     const ssPath = resolvePath(workbookDir, ssRel.target)

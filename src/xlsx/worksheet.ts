@@ -33,7 +33,7 @@ import type {
   Sparkline,
   DataTableFormula,
 } from "../_types"
-import { applyFontProp, type SharedString } from "./shared-strings"
+import { applyFontProp, type StringTableEntry } from "./shared-strings"
 import type { ParsedStyles } from "./styles"
 import type { Relationship } from "./relationships"
 import { resolveStyle } from "./styles"
@@ -113,7 +113,7 @@ export function assertCellMapCapacity(
 // ── Types ────────────────────────────────────────────────────────────
 
 export interface WorksheetContext {
-  sharedStrings: SharedString[]
+  sharedStrings: StringTableEntry[]
   styles: ParsedStyles | null
   readStyles: boolean
   dateSystem: "1900" | "1904"
