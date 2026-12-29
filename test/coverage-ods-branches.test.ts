@@ -589,6 +589,7 @@ describe("ODS reader — formula namespace prefixes", () => {
 
 describe("ODS reader — repeated cells, covered cells and merges", () => {
   it("expands table:number-columns-repeated in place", async () => {
+    // ODF 1.3 Part 3 §19.679.3. A repeated table:table-cell occupies successive columns.
     const wb = await readBody(
       table(
         `<table:table-row>` +
@@ -643,6 +644,8 @@ describe("ODS reader — repeated cells, covered cells and merges", () => {
   })
 
   it("records the merge at each repeated row's own position", async () => {
+    // ODF 1.3 Part 3 §19.681. Row repetition permits the horizontal span used here. Vertical
+    // merges preclude repetition.
     const wb = await readBody(
       table(
         `<table:table-row table:number-rows-repeated="2">` +

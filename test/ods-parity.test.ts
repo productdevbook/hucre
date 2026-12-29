@@ -69,6 +69,7 @@ describe("ODS parity — merged cells", () => {
   })
 
   it("writes number-columns-spanned and number-rows-spanned attributes", async () => {
+    // ODF 1.3 Part 3 §19.680, §19.682. The anchor records both dimensions of the span.
     const sheet: WriteSheet = {
       name: "Sheet1",
       rows: [["A", null, null]],
@@ -83,6 +84,7 @@ describe("ODS parity — merged cells", () => {
   })
 
   it("writes covered-table-cell for cells covered by a merge", async () => {
+    // ODF 1.3 Part 3 §9.1.5. A covered position has its own table:covered-table-cell element.
     const sheet: WriteSheet = {
       name: "Sheet1",
       rows: [
@@ -409,6 +411,8 @@ describe("ODS parity — formulas", () => {
   })
 
   it("writes table:formula attribute with of:= prefix", async () => {
+    // ODF 1.3 Part 3 §19.646. The formula attribute can begin with a namespace prefix. Hucre uses
+    // of: for OpenFormula.
     const cells = new Map<string, Partial<Cell>>()
     cells.set("0,0", {
       value: 42,

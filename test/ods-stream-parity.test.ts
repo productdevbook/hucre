@@ -24,6 +24,8 @@ async function odsFromContent(bodyXml: string): Promise<Uint8Array> {
 
 describe("streamOdsRows — text element parity with batch reader", () => {
   it("reads print headers and nested row groups in order without annotation text", async () => {
+    // ODF 1.3 Part 3 §9.1.7, §9.1.8, §9.1.9. Header rows, row containers and nested groups
+    // preserve table order.
     const row = (value: string) =>
       `<table:table-row><table:table-cell office:value-type="string">` +
       `<office:annotation><text:p>note</text:p></office:annotation>` +
@@ -103,6 +105,8 @@ describe("streamOdsRows — text element parity with batch reader", () => {
   })
 
   it("preserves attribute-only strings and durations in repeated cells", async () => {
+    // ODF 1.3 Part 3 §19.383, §19.386. Check the attribute-only string and the duration values.
+    // The separate display-text preference is reader policy.
     const buf = await odsFromContent(
       `<table:table table:name="S"><table:table-row table:number-rows-repeated="2">` +
         `<table:table-cell office:value-type="string" office:string-value="a &amp; b" table:number-columns-repeated="2"/>` +
