@@ -31,6 +31,11 @@ export function clampRepeat(raw: string | undefined): number {
  * honoured; only an unqualified time is taken to mean UTC.
  */
 export function parseOdsDateTime(text: string): Date | undefined {
+  // Convert extended XML years to the signed six digits Date expects.
+  if (text[4] !== "-") {
+    const year = /^(-?)(\d{4,6})-/.exec(text)
+    if (year) text = (year[1] || "+") + year[2].padStart(6, "0") + text.slice(year[0].length - 1)
+  }
   return parseUtcDefaultDateTime(text)
 }
 

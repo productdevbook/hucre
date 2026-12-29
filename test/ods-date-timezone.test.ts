@@ -8,6 +8,8 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { writeOds } from "../src/ods/writer"
+import { OdsStreamWriter } from "../src/ods/incremental-writer"
+import { writeOdsStream } from "../src/ods/stream-writer"
 import { readOds } from "../src/ods/reader"
 import { streamOdsRows } from "../src/ods/stream"
 import { ZipWriter } from "../src/zip/writer"
@@ -98,9 +100,41 @@ describe("ODS #415 — dates do not drift with the reader's time zone", () => {
     expect((rows[0]!.values[0] as Date).toISOString()).toBe("2024-01-15T00:00:00.000Z")
   })
 
+  it("preserves fractional seconds and padded UTC years across all ODS writers and readers", async () => {
+    const dates = [
+      new Date("2024-01-15T00:00:00.001Z"),
+      new Date("2024-12-31T23:59:59.999Z"),
+      new Date("0007-03-01T04:05:06.010Z"),
+      new Date("-000001-01-01T00:00:00.125Z"),
+      new Date("+010000-01-01T00:00:00Z"),
+    ]
+    const name = "Dates"
+    const writer = new OdsStreamWriter({ name })
+    writer.addRow(dates)
+    const streamed = new Uint8Array(
+      await new Response(writeOdsStream([dates], { name })).arrayBuffer(),
+    )
+    for (const data of [
+      await writeOds({ sheets: [{ name, rows: [dates] }] }),
+      streamed,
+      await writer.finish(),
+    ]) {
+      const book = await readOds(data)
+      expect(book.sheets[0].rows[0]).toEqual(dates)
+      const rows = await Array.fromAsync(streamOdsRows(data))
+      expect(rows[0].values).toEqual(dates)
+    }
+  })
+
+  it("still accepts explicitly signed six-digit ISO years", async () => {
+    const dates = ["-000001-01-01T00:00:00.125Z", "+010000-01-01T00:00:00Z"]
+    const book = await readOds(await odsWithDates(...dates))
+    expect(book.sheets[0].rows[0]).toEqual(dates.map((date) => new Date(date)))
+  })
+
   it("round-trips the meta.xml document dates", async () => {
-    const created = new Date("2024-01-15T00:00:00Z")
-    const modified = new Date("2024-06-30T12:34:56Z")
+    const created = new Date("2024-01-15T00:00:00.123Z")
+    const modified = new Date("2024-06-30T12:34:56.900Z")
     const data = await writeOds({
       sheets: [{ name: "Sheet1", rows: [[1]] }],
       properties: { created, modified },

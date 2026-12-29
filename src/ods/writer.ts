@@ -77,19 +77,18 @@ export function formatNumberDisplay(value: number): string {
 }
 
 function formatOdsDate(date: Date): string {
-  return date.toISOString().replace(/\.\d{3}Z$/, "Z")
+  // Preserve milliseconds and four-digit years in every ODS writer.
+  // Extended XML years omit the "+" and any padding beyond four digits.
+  const iso = date.toISOString().replace(/\.000Z$/, "Z")
+  const year = date.getUTCFullYear()
+  if (year > 9999) return year + iso.slice(7)
+  if (year < 0) return "-" + String(-year).padStart(4, "0") + iso.slice(7)
+  return iso
 }
 
 export function formatOdsDateValue(date: Date): string {
-  // ODS date values use ISO 8601 without time zone: YYYY-MM-DDTHH:MM:SS
-  // Must use UTC methods to avoid local timezone offset corruption
-  const y = date.getUTCFullYear()
-  const m = String(date.getUTCMonth() + 1).padStart(2, "0")
-  const d = String(date.getUTCDate()).padStart(2, "0")
-  const hh = String(date.getUTCHours()).padStart(2, "0")
-  const mm = String(date.getUTCMinutes()).padStart(2, "0")
-  const ss = String(date.getUTCSeconds()).padStart(2, "0")
-  return `${y}-${m}-${d}T${hh}:${mm}:${ss}`
+  // Spreadsheet cells store a zone-less UTC value, metadata includes Z.
+  return formatOdsDate(date).slice(0, -1)
 }
 
 // ── Number Format Translation ───────────────────────────────────────
