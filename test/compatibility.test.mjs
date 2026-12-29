@@ -8,10 +8,15 @@ function run({ excel = "skipped", omit, badPart = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "hucre-report-"))
   try {
     const jobs = Object.fromEntries(
-      ["onlyoffice", "libreoffice", "openxml", "xlsx_schema", "ods_schema", "excel"].map((id) => [
-        id,
-        { result: id === "excel" ? excel : "success" },
-      ]),
+      [
+        "onlyoffice",
+        "libreoffice",
+        "gnumeric",
+        "openxml",
+        "xlsx_schema",
+        "ods_schema",
+        "excel",
+      ].map((id) => [id, { result: id === "excel" ? excel : "success" }]),
     )
     const save = (file, data) => {
       if (file !== omit) writeFileSync(join(dir, file + ".json"), JSON.stringify(data))

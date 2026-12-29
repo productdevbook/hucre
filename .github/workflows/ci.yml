@@ -191,6 +191,30 @@ jobs:
       - run: bun run build
       - run: bash scripts/ci-onlyoffice.sh
 
+  gnumeric:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Install Gnumeric
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 update -qq
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y -qq --no-install-recommends gnumeric
+          ssconvert --version
+      - run: node scripts/gnumeric.mjs
+
   xlsx_schema:
     runs-on: ubuntu-24.04
     permissions:
@@ -268,7 +292,7 @@ jobs:
 
   compatibility:
     if: always() && !cancelled()
-    needs: [openxml, libreoffice, onlyoffice, xlsx_schema, ods_schema, excel]
+    needs: [openxml, libreoffice, onlyoffice, gnumeric, xlsx_schema, ods_schema, excel]
     runs-on: ubuntu-24.04
     permissions:
       contents: read

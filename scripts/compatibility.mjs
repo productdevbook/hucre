@@ -12,6 +12,7 @@ const checks = [
   ["openxml", "Microsoft Open XML SDK", "Office 2019 validation, edit and reopen"],
   ["libreoffice", "LibreOffice Calc", "Conversion, edits, calculation and chart data"],
   ["onlyoffice", "ONLYOFFICE x2t", "Conversion, edits, cache and chart data"],
+  ["gnumeric", "Gnumeric ssconvert", "XLSX and ODS import, recalculation and CSV export"],
   ["excel", "Microsoft Excel desktop", "Windows open, edit, recalculate and reopen"],
 ].map(([id, name, scope]) => ({ id, name, scope, result: jobs[id]?.result ?? "unverified" }))
 
