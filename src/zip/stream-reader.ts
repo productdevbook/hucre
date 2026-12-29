@@ -70,7 +70,6 @@ export interface ZipStreamEntry {
 export class ZipStreamReader {
   private reader: ReadableStreamDefaultReader<Uint8Array>
   private leftover: Uint8Array = EMPTY
-  private ended = false
   /** Raw chunks pulled from the source, retained for {@link drainToBuffer}. */
   private fallbackLog: Uint8Array[] | null = []
   /** Bytes of the current entry's body still to be consumed. */
@@ -88,31 +87,37 @@ export class ZipStreamReader {
   private async pull(): Promise<Uint8Array | null> {
     const { value, done } = await this.reader.read()
     if (done || !value) {
-      this.ended = true
       return null
     }
-    if (this.fallbackLog) this.fallbackLog.push(value)
+    if (value.length) this.fallbackLog?.push(value)
     return value
   }
 
   /** Read exactly `n` bytes, or return null if the source ends first. */
-  private async readExact(n: number): Promise<Uint8Array | null> {
+  private async readExact(n: number, owned = false): Promise<Uint8Array | null> {
     if (n === 0) return EMPTY
+    // Collect only the requested bytes. Merging each new chunk copied the
+    // prefix repeatedly and could duplicate a whole archive for a split header.
+    // Wait for all parts before allocating a size supplied by a local header.
+    let parts: Uint8Array[] | undefined
     while (this.leftover.length < n) {
+      if (this.leftover.length) {
+        parts ??= []
+        parts.push(this.leftover)
+        n -= this.leftover.length
+      }
       const chunk = await this.pull()
       if (!chunk) return null
-      if (this.leftover.length === 0) {
-        this.leftover = chunk
-      } else {
-        const merged = new Uint8Array(this.leftover.length + chunk.length)
-        merged.set(this.leftover, 0)
-        merged.set(chunk, this.leftover.length)
-        this.leftover = merged
-      }
+      this.leftover = chunk
     }
     const out = this.leftover.subarray(0, n)
     this.leftover = this.leftover.subarray(n)
-    return out
+    if (parts) {
+      parts.push(out)
+      return concat(parts)
+    }
+    // Buffer.slice() aliases the source in Node.
+    return owned ? new Uint8Array(out) : out
   }
 
   /**
@@ -163,11 +168,22 @@ export class ZipStreamReader {
   /** Skip the current entry's body without decompressing it. */
   async skipEntry(): Promise<void> {
     if (this.bodyConsumed) return
+    await this.consumeBody()
+  }
+
+  /** Skip bytes in place, optionally retaining views for deferred decoding. */
+  private async consumeBody(chunks?: Uint8Array[]): Promise<void> {
     let remaining = this.pendingBody
     while (remaining > 0) {
-      const take = await this.readExact(Math.min(remaining, 1 << 20))
-      if (!take) throw new ZipError("ZipStreamReader: truncated entry body")
-      remaining -= take.length
+      while (!this.leftover.length) {
+        const chunk = await this.pull()
+        if (!chunk) throw new ZipError("ZipStreamReader: truncated entry body")
+        this.leftover = chunk
+      }
+      const n = Math.min(remaining, ENTRY_PULL_BYTES, this.leftover.length)
+      chunks?.push(this.leftover.subarray(0, n))
+      this.leftover = this.leftover.subarray(n)
+      remaining -= n
     }
     this.bodyConsumed = true
   }
@@ -176,20 +192,17 @@ export class ZipStreamReader {
   async readEntryBytes(entry: ZipStreamEntry): Promise<Uint8Array> {
     if (this.bodyConsumed) throw new ZipError("ZipStreamReader: entry body already consumed")
     // Reject oversized STORE metadata before readExact joins its chunks.
-    if (entry.compressionMethod === 0) assertByteLimit(this.pendingBody, this.maxDecompressedBytes)
-    const compressed = (await this.readExact(this.pendingBody)) ?? EMPTY
-    if (compressed.length !== this.pendingBody) {
-      throw new ZipError("ZipStreamReader: truncated entry body")
-    }
+    const stored = entry.compressionMethod === 0
+    if (stored) assertByteLimit(this.pendingBody, this.maxDecompressedBytes)
+    const compressed = await this.readExact(this.pendingBody, stored)
+    if (!compressed) throw new ZipError("ZipStreamReader: truncated entry body")
     this.bodyConsumed = true
-    // Copy out of the leftover-backed view so later reads can't alias it.
-    const owned = compressed.slice()
-    if (entry.compressionMethod === 0) return owned
+    if (stored) return compressed
     const cap =
       entry.uncompressedSize > 0
         ? Math.min(entry.uncompressedSize, this.maxDecompressedBytes)
         : this.maxDecompressedBytes
-    return inflate(owned, cap)
+    return inflate(compressed, cap)
   }
 
   /**
@@ -200,19 +213,7 @@ export class ZipStreamReader {
   async deferEntry(entry: ZipStreamEntry): Promise<() => ReadableStream<Uint8Array>> {
     if (this.bodyConsumed) throw new ZipError("ZipStreamReader: entry body already consumed")
     const chunks: Uint8Array[] = []
-    let remaining = this.pendingBody
-    while (remaining > 0) {
-      while (!this.leftover.length) {
-        const chunk = await this.pull()
-        if (!chunk) throw new ZipError("ZipStreamReader: truncated entry body")
-        this.leftover = chunk
-      }
-      const n = Math.min(remaining, ENTRY_PULL_BYTES, this.leftover.length)
-      chunks.push(this.leftover.subarray(0, n))
-      this.leftover = this.leftover.subarray(n)
-      remaining -= n
-    }
-    this.bodyConsumed = true
+    await this.consumeBody(chunks)
     return () => {
       let at = 0
       return this.decodeEntryStream(
@@ -353,6 +354,8 @@ export class ZipStreamReader {
    * file handle — is never released.
    */
   async close(): Promise<void> {
+    this.leftover = EMPTY
+    this.fallbackLog = null
     try {
       await this.reader.cancel()
     } catch {
