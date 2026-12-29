@@ -1,0 +1,94 @@
+// Local Microsoft Excel interoperability check for all three XLSX writers.
+//
+// Run in a Windows checkout with desktop Excel and VBScript installed.
+//   bun run build
+//   node scripts/excel.mjs
+//
+// A separate Excel instance opens each generated file normally, checks the
+// cells, edits an input, calculates, saves a copy, then reopens it. Node
+// checks both the originals and the Excel copies. No files are published.
+// This checks data and formatting, not the appearance of the Excel UI.
+//
+// To check fixture generation and both readers without Excel on any OS:
+//   node scripts/excel.mjs --self-test
+
+import { deepStrictEqual, strictEqual } from "node:assert"
+import { spawnSync } from "node:child_process"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
+import {
+  readXlsx,
+  streamXlsxRows,
+  writeXlsx,
+  writeXlsxStream,
+  XlsxStreamWriter,
+} from "../dist/index.mjs"
+
+const selfTest = process.argv[2] === "--self-test"
+if (!selfTest && process.platform !== "win32") {
+  throw new Error("Native Excel checks require Windows. Use --self-test to check fixtures only.")
+}
+
+const name = "Totals"
+const label = { value: "Price & <Tax>", style: { font: { bold: true } } }
+const price = { value: 12.5, style: { numFmt: "0.00" } }
+const total = { formula: "B1*C1", value: 37.5 }
+
+async function fixtures() {
+  const row = [label, price, 3, total]
+  const cells = new Map([
+    ["0,0", label],
+    ["0,1", price],
+    ["0,3", { ...total, formulaResult: total.value }],
+  ])
+  const rows = [[label.value, price.value, 3, total.value]]
+  const writer = new XlsxStreamWriter({ name })
+  writer.addRow(row)
+  return {
+    batch: await writeXlsx({ sheets: [{ name, rows, cells }] }),
+    stream: new Uint8Array(await new Response(writeXlsxStream([row], { name })).arrayBuffer()),
+    incremental: await writer.finish(),
+  }
+}
+
+async function verify(path, quantity) {
+  const bytes = readFileSync(path)
+  const expected = [["Price & <Tax>", 12.5, quantity, 12.5 * quantity]]
+  const { sheets } = await readXlsx(bytes, { readStyles: true })
+  strictEqual(sheets.length, 1)
+  const sheet = sheets[0]
+  strictEqual(sheet.name, name)
+  deepStrictEqual(sheet.rows, expected)
+  strictEqual(sheet.cells.get("0,0").style.font.bold, true)
+  strictEqual(sheet.cells.get("0,1").style.numFmt, "0.00")
+  strictEqual(sheet.cells.get("0,3").formula, "B1*C1")
+  strictEqual(sheet.cells.get("0,3").formulaResult, 12.5 * quantity)
+  deepStrictEqual(await Array.fromAsync(streamXlsxRows(bytes), (row) => row.values), expected)
+  console.log("  verified", path)
+}
+
+const work = mkdtempSync(join(tmpdir(), "hucre-excel-"))
+try {
+  const files = await fixtures()
+  for (const [id, bytes] of Object.entries(files)) {
+    const input = join(work, id + ".xlsx")
+    writeFileSync(input, bytes)
+    await verify(input, 3)
+  }
+  if (selfTest) {
+    console.log("Fixture checks passed. Microsoft Excel was not run.")
+  } else {
+    const script = fileURLToPath(new URL("./fixtures/check-excel.vbs", import.meta.url))
+    const result = spawnSync("cscript.exe", ["//Nologo", script, work, ...Object.keys(files)], {
+      stdio: "inherit",
+    })
+    if (result.error) throw result.error
+    if (result.status !== 0) throw new Error("Excel validation failed")
+    for (const id of Object.keys(files)) await verify(join(work, id + "-excel.xlsx"), 5)
+    console.log("All Excel round trips passed.")
+  }
+} finally {
+  rmSync(work, { recursive: true, force: true, maxRetries: 5 })
+}
