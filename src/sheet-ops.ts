@@ -1368,9 +1368,29 @@ export function copySheetToWorkbook(
 
 // ── Copy Range ──────────────────────────────────────────────────────
 
+function copyOffset(start: number, end: number, target: number, max: number): number {
+  const offset = target - start
+  if (
+    !Number.isInteger(start) ||
+    !Number.isInteger(end) ||
+    !Number.isInteger(target) ||
+    start < 0 ||
+    end < start ||
+    end > max ||
+    target < 0 ||
+    end + offset > max
+  ) {
+    throw new InvalidArgumentError("Copy source and destination must fit within the sheet grid")
+  }
+  return offset
+}
+
 /**
  * Copy a range of cells from one location to another within the same sheet.
- * Copies values, styles, and merges.
+ * Copies values, styles, and fully contained merges. Existing merges that
+ * intersect the paste area are removed so they cannot hide pasted cells.
+ * Pasting one cell on a merge's top-left anchor keeps that merge intact.
+ * Invalid bounds throw before the sheet is changed.
  */
 export function copyRange(
   sheet: Sheet,
@@ -1385,45 +1405,47 @@ export function copyRange(
       ? (({ row, col }) => ({ startRow: row, startCol: col }))(parseCellRef(targetStart))
       : targetStart
 
+  const dr = copyOffset(source.startRow, source.endRow, target.startRow, MAX_ROW_INDEX)
+  const dc = copyOffset(source.startCol, source.endCol, target.startCol, MAX_COL_INDEX)
+  if (dr === 0 && dc === 0) return
+
   if (sheet.cells && sheet.rows.length === 0) {
-    copySparseCells(sheet.cells, source, target)
+    copySparseCells(sheet.cells, source, dr, dc)
   } else {
     copyGridCells(sheet, source, target)
   }
 
-  // Copy merges that are fully within the source range
-  if (sheet.merges) {
-    const newMerges: MergeRange[] = []
+  if (sheet.merges?.length) {
+    // Read from the original layout even when a paste covers part of its
+    // own source. A stale target merge would discard covered values in ODS
+    // and could overlap a copied merge in XLSX.
+    const single = source.startRow === source.endRow && source.startCol === source.endCol
+    const kept: MergeRange[] = []
+    const copies: MergeRange[] = []
     for (const merge of sheet.merges) {
+      if (
+        merge.endRow < target.startRow ||
+        merge.startRow > source.endRow + dr ||
+        merge.endCol < target.startCol ||
+        merge.startCol > source.endCol + dc ||
+        (single && merge.startRow === target.startRow && merge.startCol === target.startCol)
+      )
+        kept.push(merge)
       if (
         merge.startRow >= source.startRow &&
         merge.endRow <= source.endRow &&
         merge.startCol >= source.startCol &&
         merge.endCol <= source.endCol
       ) {
-        const rowOffset = target.startRow - source.startRow
-        const colOffset = target.startCol - source.startCol
-        newMerges.push({
-          startRow: merge.startRow + rowOffset,
-          startCol: merge.startCol + colOffset,
-          endRow: merge.endRow + rowOffset,
-          endCol: merge.endCol + colOffset,
+        copies.push({
+          startRow: merge.startRow + dr,
+          startCol: merge.startCol + dc,
+          endRow: merge.endRow + dr,
+          endCol: merge.endCol + dc,
         })
       }
     }
-    // Append new merges (avoid duplicates by checking if already exists)
-    for (const nm of newMerges) {
-      const exists = sheet.merges.some(
-        (m) =>
-          m.startRow === nm.startRow &&
-          m.startCol === nm.startCol &&
-          m.endRow === nm.endRow &&
-          m.endCol === nm.endCol,
-      )
-      if (!exists) {
-        sheet.merges.push(nm)
-      }
-    }
+    sheet.merges = kept.concat(copies)
   }
 }
 
@@ -1432,10 +1454,9 @@ export function copyRange(
 function copySparseCells(
   cells: Map<string, Cell>,
   source: MergeRange,
-  target: Pick<MergeRange, "startRow" | "startCol">,
+  dr: number,
+  dc: number,
 ): void {
-  const dr = target.startRow - source.startRow
-  const dc = target.startCol - source.startCol
   const copies = new Map<string, Cell>()
   for (const [key, cell] of cells) {
     const comma = key.indexOf(",")
@@ -1454,9 +1475,9 @@ function copySparseCells(
     // A blank source clears its destination. Defer inserting copies until
     // iteration ends so overlapping ranges always read the original cells.
     if (
-      row >= target.startRow &&
+      row >= source.startRow + dr &&
       row <= source.endRow + dr &&
-      col >= target.startCol &&
+      col >= source.startCol + dc &&
       col <= source.endCol + dc
     ) {
       cells.delete(key)

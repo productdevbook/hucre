@@ -678,7 +678,7 @@ describe("copyRange", () => {
     expect(s.rows[0]).toEqual([null, null])
   })
 
-  it("does not duplicate a merge that the target range already has", () => {
+  it("replaces a taller target merge and keeps repeated pastes idempotent", () => {
     const s = sheet({
       rows: grid(6, 4),
       merges: [
@@ -690,11 +690,14 @@ describe("copyRange", () => {
 
     const src = { startRow: 0, startCol: 0, endRow: 1, endCol: 1 }
     copyRange(s, src, { startRow: 3, startCol: 0 })
-    const afterFirst = s.merges!.length
+    const expected = [
+      { startRow: 0, startCol: 0, endRow: 0, endCol: 1 },
+      { startRow: 3, startCol: 2, endRow: 3, endCol: 3 },
+      { startRow: 3, startCol: 0, endRow: 3, endCol: 1 },
+    ]
+    expect(s.merges).toEqual(expected)
     copyRange(s, src, { startRow: 3, startCol: 0 })
-
-    expect(afterFirst).toBe(4)
-    expect(s.merges).toHaveLength(4) // second copy adds nothing
+    expect(s.merges).toEqual(expected)
   })
 })
 

@@ -1,4 +1,7 @@
 import { expect, it } from "vitest"
+import { readOds } from "../src/ods/reader"
+import { writeOds } from "../src/ods/writer"
+import { InvalidArgumentError } from "../src/errors"
 import { copyRange } from "../src/sheet-ops"
 import { readXlsx } from "../src/xlsx/reader"
 import { openXlsx, saveXlsx } from "../src/xlsx/roundtrip"
@@ -44,4 +47,53 @@ it("keeps a distant target and fully contained merges sparse", async () => {
   expect(sheet.rows.length).toBe(0)
   expect(sheet.cells?.get("10000,1")?.value).toBe(7)
   expect(sheet.merges[1]).toEqual({ startRow: 10000, endRow: 10000, startCol: 0, endCol: 1 })
+})
+
+it("removes a stale destination merge so the ODS writer keeps both copied values", async () => {
+  const sheet = {
+    name: "S",
+    rows: [["left", "right", "old", null]],
+    merges: [{ startRow: 0, endRow: 0, startCol: 2, endCol: 3 }],
+  }
+  copyRange(sheet, "A1:B1", "C1")
+  const saved = await readOds(await writeOds({ sheets: [sheet] }))
+  expect(saved.sheets[0].rows[0]).toEqual(["left", "right", "left", "right"])
+})
+
+it("moves an overlapping merge from the original sparse layout", async () => {
+  const book = await fixture()
+  const sheet = book.sheets[0]
+  sheet.merges = [{ startRow: 0, endRow: 0, startCol: 0, endCol: 1 }]
+  copyRange(sheet, "A1:B1", "B1")
+  expect(sheet.rows).toEqual([])
+  expect((await readXlsx(await saveXlsx(book))).sheets[0].merges).toEqual([
+    { startRow: 0, endRow: 0, startCol: 1, endCol: 2 },
+  ])
+})
+
+it("preserves a merge when pasting on its anchor but exposes a covered target", async () => {
+  const {
+    sheets: [sheet],
+  } = await fixture()
+  const merge = { startRow: 0, endRow: 1, startCol: 2, endCol: 3 }
+  sheet.merges = [merge]
+  copyRange(sheet, "A1", "C1")
+  expect(sheet.merges).toEqual([merge])
+  copyRange(sheet, "D2", "D2")
+  expect(sheet.merges).toEqual([merge])
+  copyRange(sheet, "B1", "D2")
+  expect(sheet.merges).toEqual([])
+  expect(sheet.cells?.get("1,3")?.value).toBe(7)
+})
+
+it("rejects out-of-grid pastes before changing cells or merges", async () => {
+  const {
+    sheets: [sheet],
+  } = await fixture()
+  sheet.merges = [{ startRow: 0, endRow: 0, startCol: 0, endCol: 1 }]
+  const before = structuredClone(sheet)
+  for (const target of ["XFD1", "A1048576", "B0", "B?"]) {
+    expect(() => copyRange(sheet, "A1:B2", target)).toThrow(InvalidArgumentError)
+    expect(sheet).toEqual(before)
+  }
 })
