@@ -207,9 +207,11 @@ The error also reports how full the box actually is, which is what turns
 "your sheet is too large" into "your sheet is mostly nothing" — a
 different problem with a different answer.
 
-`sparse` is XLSX-only and off by default. With it on, anything that reads
-`Sheet.rows` — `sheetToObjects`, `readObjects`, the writers — sees an
-empty sheet; `cells` is the whole answer.
+`sparse` is XLSX-only and off by default. With it on, `Sheet.rows` is
+empty. Helpers that use only those rows, such as `sheetToObjects`, see
+no data. Use `Sheet.cells` to access the values. Both `copyRange` and
+`saveXlsx` use the cell map directly on sheets opened in sparse mode.
+Passing just the empty rows to a writer loses the values.
 
 **`sparse` has a ceiling of its own: 16,777,216 filled cells.** `cells`
 is a `Map`, and V8 caps a `Map` at 2^24 entries. That is not a bound
