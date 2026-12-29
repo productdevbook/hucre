@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { ZipWriter } from "../src/zip/writer"
+import { writeXlsx } from "../src/xlsx/writer"
 import { readXlsx } from "../src/xlsx/reader"
 import { streamXlsxRows } from "../src/xlsx/stream-reader"
 import type { StreamRow, StreamXlsxOptions } from "../src/xlsx/stream-reader"
@@ -109,6 +110,48 @@ describe("streamXlsxRows with cellTypes", () => {
     expect(row.formulaResultTypes![11]).toBe("error")
     expect(row.types![14]).toBe("formula")
     expect(row.types![15]).toBe("formula")
+  })
+
+  it("keeps formulas whose cached text points at plain and rich shared strings", async () => {
+    const bytes = await workbook(
+      '<row r="1"><c r="A1" t="s"><f>"plain"</f><v>0</v></c>' +
+        '<c r="B1" t="s"><f>"bold tail"</f><v>1</v></c></row>',
+    )
+    const sheet = (await readXlsx(bytes)).sheets[0]!
+    const [row] = await streamed(bytes, { cellTypes: true })
+    expect(row.values).toEqual(["plain", "bold tail"])
+    const rewritten = await writeXlsx({
+      sheets: [{ name: "S", rows: sheet.rows, cells: sheet.cells }],
+    })
+    for (const input of [(await readXlsx(rewritten)).sheets[0]!, sheet]) {
+      expect(input.rows).toEqual([["plain", "bold tail"]])
+      expect(input.cells?.get("0,0")).toMatchObject({
+        type: "formula",
+        formula: '"plain"',
+        formulaResult: "plain",
+      })
+      expect(input.cells?.get("0,1")).toMatchObject({
+        type: "formula",
+        formula: '"bold tail"',
+        formulaResult: "bold tail",
+      })
+    }
+    expect(row.types).toEqual(["formula", "formula"])
+  })
+
+  it("does not invent cached results for uncached error and shared string formulas", async () => {
+    const bytes = await workbook(
+      '<row r="1"><c r="A1" t="e"><f>1/0</f></c>' + '<c r="B1" t="s"><f>"plain"</f></c></row>',
+    )
+    const [row] = await streamed(bytes, { cellTypes: true })
+    expect(row.values).toEqual([null, null])
+    expect(row.types).toEqual(["formula", "formula"])
+    expect(row.formulaResultTypes).toEqual([undefined, undefined])
+    const sheet = (await readXlsx(bytes)).sheets[0]!
+    for (const key of ["0,0", "0,1"]) {
+      expect(sheet.cells?.get(key)).toMatchObject({ type: "formula", formulaResult: null })
+      expect(sheet.cells?.get(key)).not.toHaveProperty("formulaResultType")
+    }
   })
 
   it("types a formula with no cached result as a formula", async () => {

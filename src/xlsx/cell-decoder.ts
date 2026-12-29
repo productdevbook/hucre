@@ -50,16 +50,20 @@ export class CellDecoder {
       case "s": {
         // Number("") would silently select the first shared string (#647).
         const entry = text === "" ? undefined : this.strings[Number(text)]
-        if (typeof entry === "string") {
-          this.type = "string"
-          return entry
-        }
+        // A formula pointing at the SST needs a text cache, even when
+        // the entry has runs. Passing runs on as cell formatting would
+        // make the writer emit a rich string and discard the formula.
+        this.type = hasFormula ? "formula" : "string"
+        if (typeof entry === "string") return entry
+        if (hasFormula) return entry?.text ?? null
         if (!entry) {
           this.type = "empty"
           return null
         }
-        if (entry.richText?.length) this.richText = entry.richText
-        this.type = this.richText ? "richText" : "string"
+        if (entry.richText?.length) {
+          this.richText = entry.richText
+          this.type = "richText"
+        }
         return entry.text
       }
       case "inlineStr":
@@ -81,7 +85,10 @@ export class CellDecoder {
       case "e":
         this.type = hasFormula ? "formula" : "error"
         // Distinguish an error result from text such as "#DIV/0!" (#599).
-        if (hasFormula) this.resultType = "error"
+        if (hasFormula) {
+          if (text === "") return null
+          this.resultType = "error"
+        }
         return text
       case "d": {
         const date = parseIsoCellDate(text)
