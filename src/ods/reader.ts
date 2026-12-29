@@ -146,7 +146,7 @@ function parseStyles(doc: XmlElement, stylesXml?: string): Map<string, OdsStyleD
 function parseDataStyles(autoStyles: XmlElement): Map<string, string> {
   const out = new Map<string, string>()
   /** style name → the sections it maps to, by `<style:map>` condition */
-  const mapped = new Map<string, Array<{ condition: string; target: string }>>()
+  const mapped = new Map<string, XmlElement[]>()
 
   for (const child of autoStyles.children) {
     if (typeof child === "string") continue
@@ -160,15 +160,8 @@ function parseDataStyles(autoStyles: XmlElement): Map<string, string> {
     out.set(name, code)
 
     const maps = findChildren(child, "map")
-    if (maps.length > 0) {
-      mapped.set(
-        name,
-        maps.map((m) => ({
-          condition: m.attrs["style:condition"] ?? "",
-          target: m.attrs["style:apply-style-name"] ?? "",
-        })),
-      )
-    }
+    if (maps.length) mapped.set(name, maps)
+    else mapped.delete(name) // An automatic style may replace a mapped common style.
   }
 
   // Reassemble Excel's `positive;negative;zero` from the styles a
@@ -179,8 +172,9 @@ function parseDataStyles(autoStyles: XmlElement): Map<string, string> {
   for (const [name, maps] of mapped) {
     let positive: string | undefined
     let zero: string | undefined
-    for (const { condition, target } of maps) {
-      const code = out.get(target)
+    for (const { attrs } of maps) {
+      const condition = attrs["style:condition"] ?? ""
+      const code = out.get(attrs["style:apply-style-name"]!)
       if (!code) continue
       if (condition.includes(">")) positive = code
       else if (condition.includes("=")) zero = code
@@ -336,47 +330,22 @@ function odsStyleToCellStyle(def: OdsStyleDef): CellStyle {
 
 // ── Hyperlink Parsing ───────────────────────────────────────────────
 
-/** Find the first <text:a> hyperlink anywhere under an element. */
-function findHyperlink(el: XmlElement): { href: string; display: string } | undefined {
-  for (const child of el.children) {
-    if (typeof child === "string") continue
-    const local = child.local
-    if (local === "a") {
-      const href = child.attrs["xlink:href"]
-      if (href) return { href, display: collectText(child) }
-    }
-    const nested = findHyperlink(child)
-    if (nested) return nested
-  }
-  return undefined
+interface CellText {
+  text: string
+  hyperlink?: Hyperlink
 }
 
-/** Extract text and hyperlink from a cell's children */
-function extractTextAndHyperlink(cell: XmlElement): { text: string; hyperlink?: Hyperlink } {
-  // A cell may hold multiple <text:p> paragraphs (ODF joins them with a
-  // newline). Collect the full text of every paragraph — including any text
-  // surrounding a hyperlink — rather than only the first paragraph or only
-  // the anchor text.
-  const paragraphs = findChildren(cell, "p")
-  if (paragraphs.length === 0) return { text: "" }
-
-  const text = paragraphs.map((p) => collectText(p)).join("\n")
-
-  // Surface the first hyperlink found in the cell, if any, without dropping
-  // the surrounding text.
-  for (const p of paragraphs) {
-    const link = findHyperlink(p)
-    if (link) {
-      return { text, hyperlink: { target: link.href, display: link.display } }
-    }
-  }
-
-  return { text }
+// Collect paragraphs and the first link in one traversal. The full value
+// includes text outside the link, while display contains only the anchor.
+function extractTextAndHyperlink(cell: XmlElement): CellText {
+  const result: CellText = { text: "" }
+  result.text = findChildren(cell, "p")
+    .map((p) => collectText(p, result))
+    .join("\n")
+  return result
 }
 
-/** Recursively collect text from an element and its children,
- *  handling ODS special elements: text:span, text:s, text:line-break, text:tab */
-function collectText(el: XmlElement): string {
+function collectText(el: XmlElement, result: CellText): string {
   let text = ""
   for (const child of el.children) {
     if (typeof child === "string") {
@@ -396,8 +365,12 @@ function collectText(el: XmlElement): string {
         // <text:tab/> — tab character
         text += "\t"
       } else {
-        // <text:span> and any other element — recurse into children
-        text += collectText(child)
+        const target = local === "a" && child.attrs["xlink:href"]
+        if (target && !result.hyperlink) {
+          const link = (result.hyperlink = { target, display: "" })
+          link.display = collectText(child, result)
+          text += link.display
+        } else text += collectText(child, result)
       }
     }
   }
@@ -823,36 +796,15 @@ function parseMetaXml(xml: string): Partial<WorkbookProperties> {
     const local = child.local
     const text = directText(child)
 
-    switch (local) {
-      case "title":
-        if (text) props.title = text
-        break
-      case "subject":
-        if (text) props.subject = text
-        break
-      case "initial-creator":
-        if (text) props.creator = text
-        break
-      case "description":
-        if (text) props.description = text
-        break
-      case "keyword":
-        if (text) props.keywords = text
-        break
-      case "creation-date":
-        if (text) {
-          // LibreOffice writes these without a zone designator, so they
-          // need the same UTC reading as office:date-value. See #415.
-          const d = parseOdsDateTime(text)
-          if (d) props.created = d
-        }
-        break
-      case "date":
-        if (text) {
-          const d = parseOdsDateTime(text)
-          if (d) props.modified = d
-        }
-        break
+    if (!text) continue
+    if (local === "title" || local === "subject" || local === "description") props[local] = text
+    else if (local === "initial-creator") props.creator = text
+    else if (local === "keyword") props.keywords = text
+    else if (local === "date" || local === "creation-date") {
+      // LibreOffice writes zoneless timestamps. Use the same UTC rule
+      // as office:date-value. See #415.
+      const date = parseOdsDateTime(text)
+      if (date) props[local === "date" ? "modified" : "created"] = date
     }
   }
 

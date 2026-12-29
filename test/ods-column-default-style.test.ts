@@ -122,6 +122,21 @@ describe("named cell styles in styles.xml", () => {
     expect(sheet.cells?.get("0,1")?.style).toEqual({ numFmt: "0.00", font: { italic: true } })
   })
 
+  it("drops common section rules when an automatic number style overrides them", async () => {
+    const bytes = await styledFile(
+      common.replace(
+        "</number:number-style>",
+        `
+      <style:map style:condition="value()&gt;=0" style:apply-style-name="Positive"/>
+      </number:number-style>
+      <number:number-style style:name="Positive"><number:number number:decimal-places="1"/></number:number-style>`,
+      ),
+      '<number:number-style style:name="Money"><number:number number:decimal-places="3"/></number:number-style>',
+    )
+    const sheet = (await readOds(bytes, { readStyles: true })).sheets[0]!
+    expect(sheet.cells?.get("0,0")?.style?.numFmt).toBe("0.000")
+  })
+
   it("prefers an automatic number format over the same name in styles.xml", async () => {
     const bytes = await styledFile(
       common,
