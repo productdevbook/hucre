@@ -56,6 +56,7 @@ describe("ODS Writer", () => {
     expect(zip.has("META-INF/manifest.xml")).toBe(true)
   })
 
+  // ODF 1.3 Part 2 §3.3 specifies position, storage method and absence of an extra field.
   it("writes mimetype as the first entry and uncompressed", async () => {
     const data = await writeOds({
       sheets: [{ name: "Sheet1", rows: [["test"]] }],

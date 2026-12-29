@@ -48,7 +48,8 @@ it("requires a unique pass for every mapped title in the right file", () => {
   const suites = new Map()
   for (const { file, title } of clauses.flatMap((c) => c.tests)) {
     if (!suites.has(file)) suites.set(file, { name: resolve(file), assertionResults: [] })
-    suites.get(file).assertionResults.push({ title, status: "passed" })
+    const tests = suites.get(file).assertionResults
+    if (!tests.some((t) => t.title === title)) tests.push({ title, status: "passed" })
   }
   const report = { success: true, testResults: [...suites.values()] }
   const passed = evidence(report)
