@@ -92,7 +92,9 @@ describe("ZipStreamReader (local-header streaming)", () => {
         return this.subarray(start, end)
       }
     }
-    const reader = new ZipStreamReader(chunkedStream(new BufferView(bytes), bytes.length).stream)
+    const reader = new ZipStreamReader(
+      chunkedStream(new BufferView(bytes.slice().buffer), bytes.length).stream,
+    )
     const data = await reader.readEntryBytes((await reader.nextEntry())!)
     data.fill(0)
     expect(await reader.drainToBuffer()).toEqual(bytes)
