@@ -956,10 +956,18 @@ They do **not** agree on how many sheets they walk. `streamXlsxRows` and
 while `streamOdsRows` walks every sheet in the document and tags each row
 with `sheetIndex`. So the same loop over a three-sheet workbook gives you
 one sheet of it as `.xlsx` or `.xls` and all three as `.ods`, silently.
-Pass `sheet` when you mean one, and read `row.sheetIndex` when you mean all.
+For XLSX and XLS, pass `sheet` to select one sheet. For ODS use
+`sheets: ["Sales"]` or `sheets: [0]`. Unknown names yield no rows.
+An empty list selects all sheets.
 
-`streamOdsRows` buffers the ZIP archive for random access, then decodes
-`content.xml` incrementally. The parser feeds at most 8 KiB at a time,
+With sequential input, `streamOdsRows` can start at `content.xml` if
+`mimetype` precedes it and the local ZIP headers give usable sizes.
+It checks the local CRC when present and can finish before the archive
+tail arrives. Otherwise it buffers the archive for random access and
+checks the central directory CRC. `maxInputBytes` limits both the retained
+prefix and any full archive buffered from the source.
+
+Both paths decode `content.xml` incrementally. The parser feeds at most 8 KiB at a time,
 holds the unfinished row and drains completed rows before parsing more.
 Repeated rows expand as requested. Without native raw DEFLATE support the
 ZIP fallback still inflates the complete entry. A complete read checks the
