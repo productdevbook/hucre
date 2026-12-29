@@ -4,7 +4,7 @@
 import type { CellValue, ReadInput, StreamRow } from "../_types"
 import { ParseError, ZipError } from "../errors"
 import { assertNotEncrypted, readInputToUint8Array } from "../_input"
-import { ZipReader } from "../zip/reader"
+import { BufferedZipReader } from "../zip/reader"
 import { parseSax } from "../xml/parser"
 import { parseOdsDateTime } from "./reader"
 import { MAX_COL_INDEX, MAX_REPEAT_COUNT, MAX_ROW_INDEX } from "../limits"
@@ -324,9 +324,9 @@ export async function* streamOdsRows(
   assertNotEncrypted(data, "ods")
 
   // 1. Open ZIP archive
-  let zip: ZipReader
+  let zip: BufferedZipReader
   try {
-    zip = new ZipReader(data, options?.maxDecompressedBytes)
+    zip = new BufferedZipReader(data, options?.maxDecompressedBytes)
   } catch (err) {
     if (err instanceof ZipError) throw err
     throw new ParseError("Failed to open ODS file: not a valid ZIP archive", undefined, {

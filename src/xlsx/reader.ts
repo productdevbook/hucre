@@ -1,7 +1,8 @@
 // ── XLSX Reader ──────────────────────────────────────────────────────
 // Reads Office Open XML (.xlsx) spreadsheet files.
 
-import { openWorkbook, type SheetInfo } from "./workbook-reader"
+import { isOn } from "../xml/tree"
+import { openWorkbook, readPart, type SheetInfo } from "./workbook-reader"
 import type {
   Sheet,
   Workbook,
@@ -21,7 +22,6 @@ import type {
   TimelineCache,
   ChartAnchor,
 } from "../_types"
-import { decodePart, isPartTooLargeToDecode } from "../_decode"
 import { parsePersons, parseThreadedComments } from "./threaded-comments-reader"
 import { parseExternalLink } from "./external-link-reader"
 import { assembleCellImages, parseCellImages, REL_CELL_IMAGES } from "./cell-images-reader"
@@ -33,7 +33,13 @@ import { isOle2Container, readInputToUint8Array } from "../_input"
 import { decryptAgile } from "./crypto/agile"
 import { ZipReader } from "../zip/reader"
 import { parseXml } from "../xml/parser"
-import { dirname, matchesRelType, parseRelationships, resolvePath } from "./relationships"
+import {
+  dirname,
+  matchesRelType,
+  relsPathFor,
+  parseRelationships,
+  resolvePath,
+} from "./relationships"
 import { parseWorksheet, parseWorksheetStream } from "./worksheet"
 import type { WorksheetContext } from "./worksheet"
 import { parseDynamicArrayCellMetadata } from "./metadata"
@@ -52,10 +58,6 @@ import { parseThemeColors } from "./theme"
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
-function decodeUtf8(data: Uint8Array, path = "(unknown)"): string {
-  return decodePart(data, path)
-}
-
 // Keep the synchronous SAX fast path for small sheets. Large sheets no
 // longer need a full inflated buffer and a decoded string alongside rows.
 // A complete worksheet read can verify the checksum incrementally.
@@ -68,16 +70,8 @@ async function readWorksheet(
   ctx: WorksheetContext,
 ): Promise<Sheet> {
   const declared = zip.declaredSize(wsPath)
-  if (declared === undefined || declared <= BUFFERED_SHEET_BYTES) {
-    try {
-      return parseWorksheet(decodeUtf8(await zip.extract(wsPath), wsPath), name, ctx)
-    } catch (error) {
-      // Only `tooLargeToDecode` produces this one, so a `ParseError` the
-      // handlers raised — a malformed ref, the cell bound — is rethrown
-      // rather than retried. Retrying it would parse the part twice to
-      // arrive at the same error.
-      if (!isPartTooLargeToDecode(error)) throw error
-    }
+  if (declared !== undefined && declared <= BUFFERED_SHEET_BYTES) {
+    return parseWorksheet(await readPart(zip, wsPath), name, ctx)
   }
   return parseWorksheetStream(zip.extractStream(wsPath, { verifyCrc: true }), name, ctx)
 }
@@ -127,7 +121,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
   let themeColors: string[] | undefined
   const themePath = workbookDir ? `${workbookDir}/theme/theme1.xml` : "theme/theme1.xml"
   if (zip.has(themePath)) {
-    const themeXml = decodeUtf8(await zip.extract(themePath), themePath)
+    const themeXml = await readPart(zip, themePath)
     themeColors = parseThemeColors(themeXml)
   }
 
@@ -138,7 +132,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
   if (personsRel) {
     const personsPath = resolvePath(workbookDir, personsRel.target)
     if (zip.has(personsPath)) {
-      const personsXml = decodeUtf8(await zip.extract(personsPath), personsPath)
+      const personsXml = await readPart(zip, personsPath)
       persons = parsePersons(personsXml)
     }
   }
@@ -154,11 +148,9 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
   for (const rel of externalLinkRels) {
     const linkPath = resolvePath(workbookDir, rel.target)
     if (!zip.has(linkPath)) continue
-    const linkXml = decodeUtf8(await zip.extract(linkPath), linkPath)
+    const linkXml = await readPart(zip, linkPath)
     const linkRelsPath = relsPathFor(linkPath)
-    const linkRelsXml = zip.has(linkRelsPath)
-      ? decodeUtf8(await zip.extract(linkRelsPath), linkRelsPath)
-      : undefined
+    const linkRelsXml = zip.has(linkRelsPath) ? await readPart(zip, linkRelsPath) : undefined
     externalLinks.push(parseExternalLink(linkXml, linkRelsXml))
   }
 
@@ -172,7 +164,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
   if (cellImagesRel) {
     const cellImagesPath = resolvePath(workbookDir, cellImagesRel.target)
     if (zip.has(cellImagesPath)) {
-      const ciXml = decodeUtf8(await zip.extract(cellImagesPath), cellImagesPath)
+      const ciXml = await readPart(zip, cellImagesPath)
       const refs = parseCellImages(ciXml)
 
       // Resolve each embed rId against the sibling _rels file and
@@ -181,7 +173,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
       const ciDir = dirname(cellImagesPath)
       const media = new Map<string, { data: Uint8Array; type: SheetImage["type"] }>()
       if (zip.has(ciRelsPath)) {
-        const ciRelsXml = decodeUtf8(await zip.extract(ciRelsPath), ciRelsPath)
+        const ciRelsXml = await readPart(zip, ciRelsPath)
         for (const rel of parseRelationships(ciRelsXml)) {
           if (!matchesRelType(rel.type, "image")) continue
           const mediaPath = resolvePath(ciDir, rel.target)
@@ -210,14 +202,14 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
     if (!rel) continue
     const cachePath = resolvePath(workbookDir, rel.target)
     if (!zip.has(cachePath)) continue
-    const cacheXml = decodeUtf8(await zip.extract(cachePath), cachePath)
+    const cacheXml = await readPart(zip, cachePath)
     const cache = parsePivotCacheDefinition(cacheXml)
     if (!cache) continue
     cache.cacheId = ref.cacheId
     // Detect a sibling pivotCacheRecords part via the cache's _rels.
     const cacheRelsPath = relsPathFor(cachePath)
     if (zip.has(cacheRelsPath)) {
-      const cacheRelsXml = decodeUtf8(await zip.extract(cacheRelsPath), cacheRelsPath)
+      const cacheRelsXml = await readPart(zip, cacheRelsPath)
       const cacheRels = parseRelationships(cacheRelsXml)
       if (cacheRels.some((r) => matchesRelType(r.type, "pivotCacheRecords"))) {
         cache.hasRecords = true
@@ -243,7 +235,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
   for (const rel of slicerCacheRels) {
     const cachePath = resolvePath(workbookDir, rel.target)
     if (!zip.has(cachePath)) continue
-    const cacheXml = decodeUtf8(await zip.extract(cachePath), cachePath)
+    const cacheXml = await readPart(zip, cachePath)
     const cache = parseSlicerCache(cacheXml)
     if (cache) slicerCaches.push(cache)
   }
@@ -257,7 +249,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
   for (const rel of timelineCacheRels) {
     const cachePath = resolvePath(workbookDir, rel.target)
     if (!zip.has(cachePath)) continue
-    const cacheXml = decodeUtf8(await zip.extract(cachePath), cachePath)
+    const cacheXml = await readPart(zip, cachePath)
     const cache = parseTimelineCache(cacheXml)
     if (cache) timelineCaches.push(cache)
   }
@@ -272,7 +264,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
   if (metadataRel) {
     const metadataPath = resolvePath(workbookDir, metadataRel.target)
     if (zip.has(metadataPath)) {
-      metadataXml = decodeUtf8(await zip.extract(metadataPath), metadataPath)
+      metadataXml = await readPart(zip, metadataPath)
       dynamicArrayCm = parseDynamicArrayCellMetadata(metadataXml)
     }
   }
@@ -324,7 +316,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
     const wsRelsPath = relsPathFor(wsPath)
     let worksheetRels: Relationship[] | undefined
     if (zip.has(wsRelsPath)) {
-      const wsRelsXml = decodeUtf8(await zip.extract(wsRelsPath), wsRelsPath)
+      const wsRelsXml = await readPart(zip, wsRelsPath)
       worksheetRels = parseRelationships(wsRelsXml)
     }
 
@@ -371,7 +363,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
           const charts: import("../_types").Chart[] = []
           for (const chartRef of drawing.chartRefs) {
             if (!zip.has(chartRef.path)) continue
-            const chartXml = decodeUtf8(await zip.extract(chartRef.path), chartRef.path)
+            const chartXml = await readPart(zip, chartRef.path)
             const chart = parseChart(chartXml)
             if (!chart) continue
             if (chartRef.anchor) chart.anchor = chartRef.anchor
@@ -390,7 +382,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
       if (commentsRel) {
         const commentsPath = resolvePath(wsDir, commentsRel.target)
         if (zip.has(commentsPath)) {
-          const commentsXml = decodeUtf8(await zip.extract(commentsPath), commentsPath)
+          const commentsXml = await readPart(zip, commentsPath)
           const commentsMap = parseComments(commentsXml)
 
           // Attach comments to cell objects
@@ -423,7 +415,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
       if (threadedRel) {
         const tcPath = resolvePath(wsDir, threadedRel.target)
         if (zip.has(tcPath)) {
-          const tcXml = decodeUtf8(await zip.extract(tcPath), tcPath)
+          const tcXml = await readPart(zip, tcPath)
           const threaded = parseThreadedComments(tcXml)
           if (threaded.length > 0) sheet.threadedComments = threaded
         }
@@ -438,7 +430,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
         for (const tableRel of tableRels) {
           const tablePath = resolvePath(wsDir, tableRel.target)
           if (zip.has(tablePath)) {
-            const tableXml = decodeUtf8(await zip.extract(tablePath), tablePath)
+            const tableXml = await readPart(zip, tablePath)
             const tableDef = parseTableXml(tableXml)
             if (tableDef) {
               tables.push(tableDef)
@@ -473,7 +465,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
         for (const ptRel of pivotTableRels) {
           const ptPath = resolvePath(wsDir, ptRel.target)
           if (!zip.has(ptPath)) continue
-          const ptXml = decodeUtf8(await zip.extract(ptPath), ptPath)
+          const ptXml = await readPart(zip, ptPath)
           const pivot = parsePivotTable(ptXml)
           if (!pivot) continue
           // Resolve the pivot's owning cache via its sibling _rels —
@@ -482,7 +474,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
           // stay tolerant of caches living anywhere under xl/.
           const ptRelsPath = relsPathFor(ptPath)
           if (zip.has(ptRelsPath)) {
-            const ptRelsXml = decodeUtf8(await zip.extract(ptRelsPath), ptRelsPath)
+            const ptRelsXml = await readPart(zip, ptRelsPath)
             const ptInternalRels = parseRelationships(ptRelsXml)
             const cacheRel = ptInternalRels.find((r) =>
               matchesRelType(r.type, "pivotCacheDefinition"),
@@ -518,7 +510,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
         for (const rel of slicerRels) {
           const path = resolvePath(wsDir, rel.target)
           if (!zip.has(path)) continue
-          const slicerXml = decodeUtf8(await zip.extract(path), path)
+          const slicerXml = await readPart(zip, path)
           for (const s of parseSlicers(slicerXml)) slicers.push(s)
         }
         if (slicers.length > 0) sheet.slicers = slicers
@@ -531,7 +523,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
         for (const rel of timelineRels) {
           const path = resolvePath(wsDir, rel.target)
           if (!zip.has(path)) continue
-          const tlXml = decodeUtf8(await zip.extract(path), path)
+          const tlXml = await readPart(zip, path)
           for (const t of parseTimelines(tlXml)) timelines.push(t)
         }
         if (timelines.length > 0) sheet.timelines = timelines
@@ -545,7 +537,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
   let properties: import("../_types").WorkbookProperties | undefined
 
   if (zip.has("docProps/core.xml")) {
-    const coreXml = decodeUtf8(await zip.extract("docProps/core.xml"), "docProps/core.xml")
+    const coreXml = await readPart(zip, "docProps/core.xml")
     const coreProps = parseCoreProperties(coreXml)
     if (Object.keys(coreProps).length > 0) {
       properties = { ...coreProps }
@@ -553,7 +545,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
   }
 
   if (zip.has("docProps/app.xml")) {
-    const appXml = decodeUtf8(await zip.extract("docProps/app.xml"), "docProps/app.xml")
+    const appXml = await readPart(zip, "docProps/app.xml")
     const appProps = parseAppProperties(appXml)
     if (Object.keys(appProps).length > 0) {
       properties = { ...properties, ...appProps }
@@ -561,7 +553,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
   }
 
   if (zip.has("docProps/custom.xml")) {
-    const customXml = decodeUtf8(await zip.extract("docProps/custom.xml"), "docProps/custom.xml")
+    const customXml = await readPart(zip, "docProps/custom.xml")
     const customProps = parseCustomProperties(customXml)
     if (Object.keys(customProps).length > 0) {
       if (!properties) properties = {}
@@ -654,17 +646,6 @@ function relIdNum(rId: string): number {
   return m ? parseInt(m[1], 10) : Number.POSITIVE_INFINITY
 }
 
-/**
- * Path of the `_rels` file belonging to `partPath`. Returns
- * `xl/externalLinks/_rels/externalLink1.xml.rels` for input
- * `xl/externalLinks/externalLink1.xml`.
- */
-function relsPathFor(partPath: string): string {
-  const slash = partPath.lastIndexOf("/")
-  if (slash === -1) return `_rels/${partPath}.rels`
-  return `${partPath.slice(0, slash)}/_rels/${partPath.slice(slash + 1)}.rels`
-}
-
 // ── Drawing / Image Extraction ────────────────────────────────────────
 
 /**
@@ -695,17 +676,16 @@ async function readInCellPictures(
   const richRelRelsPath = relsPathFor(richRelPath)
   if (!zip.has(richRelRelsPath)) return undefined
 
-  const text = async (path: string): Promise<string> => decodeUtf8(await zip.extract(path), path)
   const relIndexOfVm = resolveLocalImageRels(
     richOfVm,
-    parseRichValueStructures(await text(structuresPath)),
-    parseRichValues(await text(valuesPath)),
+    parseRichValueStructures(await readPart(zip, structuresPath)),
+    parseRichValues(await readPart(zip, valuesPath)),
   )
-  const relIds = parseRichValueRels(await text(richRelPath))
+  const relIds = parseRichValueRels(await readPart(zip, richRelPath))
 
   const mediaOfRel = new Map<string, string>()
   const richRelDir = dirname(richRelPath)
-  for (const rel of parseRelationships(await text(richRelRelsPath))) {
+  for (const rel of parseRelationships(await readPart(zip, richRelRelsPath))) {
     if (!matchesRelType(rel.type, "image")) continue
     mediaOfRel.set(rel.id, resolvePath(richRelDir, rel.target))
   }
@@ -779,7 +759,7 @@ async function extractSheetDrawing(
 ): Promise<DrawingExtraction> {
   if (!zip.has(drawingPath)) return { images: [], textBoxes: [], chartRefs: [] }
 
-  const drawingXml = decodeUtf8(await zip.extract(drawingPath), drawingPath)
+  const drawingXml = await readPart(zip, drawingPath)
 
   // Parse drawing relationships. Same fix as the worksheet path — the
   // hand-rolled slice dropped the first character for a root-level
@@ -793,7 +773,7 @@ async function extractSheetDrawing(
   // graphicFrame walk below can map each chart reference to a file.
   const chartRelMap = new Map<string, string>()
   if (zip.has(drawRelsPath)) {
-    const drawRelsXml = decodeUtf8(await zip.extract(drawRelsPath), drawRelsPath)
+    const drawRelsXml = await readPart(zip, drawRelsPath)
     const drawRels = parseRelationships(drawRelsXml)
     for (const rel of drawRels) {
       if (matchesRelType(rel.type, "image")) {
@@ -849,43 +829,12 @@ async function extractSheetDrawing(
         textBoxes.push(textBox)
         continue
       }
-
-      const imageInfo = parseTwoCellAnchor(child, imageRelMap)
-      if (imageInfo) {
-        // Extract image data from ZIP
-        const imagePath = imageInfo.mediaPath
-        if (zip.has(imagePath)) {
-          const data = await zip.extract(imagePath)
-          const img: SheetImage = {
-            data,
-            type: imageInfo.type,
-            anchor: imageInfo.anchor,
-          }
-          if (imageInfo.width !== undefined) img.width = imageInfo.width
-          if (imageInfo.height !== undefined) img.height = imageInfo.height
-          if (imageInfo.altText !== undefined) img.altText = imageInfo.altText
-          if (imageInfo.title !== undefined) img.title = imageInfo.title
-          images.push(img)
-        }
-      }
-    } else if (local === "oneCellAnchor") {
-      const imageInfo = parseOneCellAnchor(child, imageRelMap)
-      if (imageInfo) {
-        const imagePath = imageInfo.mediaPath
-        if (zip.has(imagePath)) {
-          const data = await zip.extract(imagePath)
-          const img: SheetImage = {
-            data,
-            type: imageInfo.type,
-            anchor: imageInfo.anchor,
-          }
-          if (imageInfo.width !== undefined) img.width = imageInfo.width
-          if (imageInfo.height !== undefined) img.height = imageInfo.height
-          if (imageInfo.altText !== undefined) img.altText = imageInfo.altText
-          if (imageInfo.title !== undefined) img.title = imageInfo.title
-          images.push(img)
-        }
-      }
+    }
+    if (local === "twoCellAnchor" || local === "oneCellAnchor") {
+      const info = parseImageAnchor(child, imageRelMap, local === "twoCellAnchor")
+      if (!info || !zip.has(info.mediaPath)) continue
+      const { mediaPath, ...image } = info
+      images.push({ data: await zip.extract(mediaPath), ...image })
     }
   }
 
@@ -950,10 +899,12 @@ function findChartRid(el: { children: Array<unknown> }): string | undefined {
   return undefined
 }
 
-/** Parse a twoCellAnchor element to extract image position and reference */
-function parseTwoCellAnchor(
+/** One-cell pictures have an explicit extent. Two-cell pictures use a
+ * second position and may carry an additional rendered shape size. */
+function parseImageAnchor(
   el: { children: Array<unknown> },
   relMap: Map<string, string>,
+  twoCell: boolean,
 ): {
   mediaPath: string
   type: SheetImage["type"]
@@ -968,7 +919,8 @@ function parseTwoCellAnchor(
   let embedId: string | undefined
   let altText: string | undefined
   let title: string | undefined
-  let size: { width: number; height: number } | undefined
+  let width: number | undefined
+  let height: number | undefined
 
   for (const child of el.children) {
     if (typeof child === "string") continue
@@ -984,12 +936,21 @@ function parseTwoCellAnchor(
       from = parseAnchorPosition(c)
     } else if (local === "to") {
       to = parseAnchorPosition(c)
+    } else if (!twoCell && local === "ext") {
+      const cx = Number(c.attrs["cx"])
+      const cy = Number(c.attrs["cy"])
+      width = cx > 0 ? Math.round(cx / EMU_PER_PIXEL) : undefined
+      height = cy > 0 ? Math.round(cy / EMU_PER_PIXEL) : undefined
     } else if (local === "pic") {
       embedId = findBlipEmbed(c)
       const meta = findCNvPrMeta(c, "nvPicPr")
       altText = meta.altText
       title = meta.title
-      size = findShapeExtent(c)
+      if (twoCell) {
+        const size = findShapeExtent(c)
+        width = size?.width
+        height = size?.height
+      }
     }
   }
 
@@ -1013,15 +974,10 @@ function parseTwoCellAnchor(
   } = {
     mediaPath,
     type: imageType,
-    anchor: {
-      from,
-      to,
-    },
+    anchor: twoCell ? { from, to } : { from },
   }
-  if (size) {
-    result.width = size.width
-    result.height = size.height
-  }
+  if (width !== undefined) result.width = width
+  if (height !== undefined) result.height = height
   if (altText) result.altText = altText
   if (title) result.title = title
   return result
@@ -1037,7 +993,7 @@ function parseTwoCellAnchor(
  * to recover {@link SheetImage.width} from a `twoCellAnchor`, which is what
  * hucre writes for an image with `anchor.to` (#407). An image without `to`
  * is written as a `oneCellAnchor`, whose size is the anchor's own
- * `<xdr:ext>` — see `parseOneCellAnchor` (#598).
+ * `<xdr:ext>` — see `parseImageAnchor` (#598).
  */
 function findShapeExtent(shapeEl: {
   children: Array<unknown>
@@ -1081,7 +1037,7 @@ function parseTwoCellAnchorTextBox(el: { children: Array<unknown> }): SheetTextB
       const nvSpPr = findChildEl(c, "nvSpPr")
       if (nvSpPr) {
         const cNvSpPr = findChildEl(nvSpPr, "cNvSpPr")
-        if (cNvSpPr && (cNvSpPr.attrs["txBox"] === "1" || cNvSpPr.attrs["txBox"] === "true")) {
+        if (cNvSpPr && isOn(cNvSpPr.attrs["txBox"])) {
           spElement = c
         }
       }
@@ -1235,7 +1191,7 @@ function extractParagraphText(pEl: { children: Array<unknown> }): {
         if (rPr.attrs["sz"]) {
           fontSize = Number(rPr.attrs["sz"]) / 100
         }
-        if (rPr.attrs["b"] === "1" || rPr.attrs["b"] === "true") {
+        if (isOn(rPr.attrs["b"])) {
           bold = true
         }
         // Check for color in solidFill child
@@ -1259,86 +1215,6 @@ function extractParagraphText(pEl: { children: Array<unknown> }): {
 
 /** EMU per pixel (at 96 DPI) */
 const EMU_PER_PIXEL = 9525
-
-/** Parse a oneCellAnchor element to extract image position, dimensions, and reference */
-function parseOneCellAnchor(
-  el: { children: Array<unknown> },
-  relMap: Map<string, string>,
-): {
-  mediaPath: string
-  type: SheetImage["type"]
-  anchor: SheetImage["anchor"]
-  width?: number
-  height?: number
-  altText?: string
-  title?: string
-} | null {
-  let from: AnchorPos = { row: 0, col: 0 }
-  let widthEmu = 0
-  let heightEmu = 0
-  let embedId: string | undefined
-  let altText: string | undefined
-  let title: string | undefined
-
-  for (const child of el.children) {
-    if (typeof child === "string") continue
-    const c = child as {
-      local?: string
-      tag: string
-      children: Array<unknown>
-      attrs: Record<string, string>
-    }
-    const local = c.local || c.tag
-
-    if (local === "from") {
-      from = parseAnchorPosition(c)
-    } else if (local === "ext") {
-      // <xdr:ext cx="..." cy="..."/>
-      widthEmu = Number(c.attrs["cx"]) || 0
-      heightEmu = Number(c.attrs["cy"]) || 0
-    } else if (local === "pic") {
-      embedId = findBlipEmbed(c)
-      const meta = findCNvPrMeta(c, "nvPicPr")
-      altText = meta.altText
-      title = meta.title
-    }
-  }
-
-  if (!embedId) return null
-
-  const mediaPath = relMap.get(embedId)
-  if (!mediaPath) return null
-
-  const ext = mediaPath.split(".").pop()?.toLowerCase() ?? ""
-  const imageType = EXT_TO_IMAGE_TYPE[ext] ?? "png"
-
-  const result: {
-    mediaPath: string
-    type: SheetImage["type"]
-    anchor: SheetImage["anchor"]
-    width?: number
-    height?: number
-    altText?: string
-    title?: string
-  } = {
-    mediaPath,
-    type: imageType,
-    anchor: {
-      from,
-    },
-  }
-
-  if (widthEmu > 0) {
-    result.width = Math.round(widthEmu / EMU_PER_PIXEL)
-  }
-  if (heightEmu > 0) {
-    result.height = Math.round(heightEmu / EMU_PER_PIXEL)
-  }
-  if (altText) result.altText = altText
-  if (title) result.title = title
-
-  return result
-}
 
 /**
  * Walk a `<xdr:pic>`, `<xdr:sp>` or `<xdr:graphicFrame>` element and

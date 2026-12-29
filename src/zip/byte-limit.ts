@@ -57,10 +57,14 @@ export function byteLimitStream(maxBytes: number): TransformStream<Uint8Array, U
 export const STREAM_CHUNK_BYTES: number = 1024 * 1024
 
 /** Emit an in-memory buffer as a stream of {@link STREAM_CHUNK_BYTES} pieces. */
-export function chunkedStream(data: Uint8Array): ReadableStream<Uint8Array> {
+export function chunkedStream(
+  data: Uint8Array,
+  maxBytes: number = data.length,
+): ReadableStream<Uint8Array> {
   let offset = 0
   return new ReadableStream<Uint8Array>({
     pull(controller) {
+      if (offset === 0) assertByteLimit(data.length, maxBytes)
       if (offset >= data.length) {
         controller.close()
         return

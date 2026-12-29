@@ -65,3 +65,8 @@ export function parseIntSafe(s: string | undefined, fallback: number): number {
   const n = parseInt(s, 10)
   return Number.isNaN(n) ? fallback : n
 }
+
+/** Both true values of an XML Schema boolean attribute. */
+export function isOn(value: string | undefined): boolean {
+  return value === "1" || value === "true"
+}

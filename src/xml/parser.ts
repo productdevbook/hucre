@@ -173,119 +173,7 @@ function isWhitespace(code: number): boolean {
 export function parseSax(xml: string, handlers: SaxHandlers): void {
   // Strip UTF-8 BOM (U+FEFF) if present at the start of the input
   const input = xml.charCodeAt(0) === 0xfeff ? xml.slice(1) : xml
-  const len = input.length
-  let i = 0
-
-  function error(msg: string): never {
-    // Calculate line/column for error reporting
-    let line = 1
-    let col = 1
-    for (let j = 0; j < i && j < len; j++) {
-      if (input.charCodeAt(j) === 10 /* \n */) {
-        line++
-        col = 1
-      } else {
-        col++
-      }
-    }
-    throw new XmlError(`${msg} at line ${line}, column ${col}`)
-  }
-
-  while (i < len) {
-    if (input.charCodeAt(i) === 60 /* < */) {
-      // Possible tag
-      const next = i + 1 < len ? input.charCodeAt(i + 1) : 0
-
-      if (next === 33 /* ! */) {
-        // Comment or CDATA
-        if (input.slice(i, i + 4) === "<!--") {
-          // Comment: skip to -->
-          const end = input.indexOf("-->", i + 4)
-          if (end === -1) error("Unterminated comment")
-          i = end + 3
-          continue
-        }
-        if (input.slice(i, i + 9) === "<![CDATA[") {
-          // CDATA section
-          const end = input.indexOf("]]>", i + 9)
-          if (end === -1) error("Unterminated CDATA section")
-          const text = input.slice(i + 9, end)
-          handlers.onCData?.(text)
-          handlers.onText?.(text)
-          i = end + 3
-          continue
-        }
-        // DOCTYPE or other declaration — skip
-        const end = input.indexOf(">", i + 2)
-        if (end === -1) error("Unterminated declaration")
-        i = end + 1
-        continue
-      }
-
-      if (next === 63 /* ? */) {
-        // Processing instruction: <?...?>
-        const end = input.indexOf("?>", i + 2)
-        if (end === -1) error("Unterminated processing instruction")
-        i = end + 2
-        continue
-      }
-
-      if (next === 47 /* / */) {
-        // Closing tag: </tagName>
-        const end = input.indexOf(">", i + 2)
-        if (end === -1) error("Unterminated closing tag")
-        const tag = input.slice(i + 2, end).trim()
-        handlers.onCloseTag?.(tag)
-        i = end + 1
-        continue
-      }
-
-      // Opening tag
-      // Find end of tag — need to handle > inside attribute values
-      let j = i + 1
-      let inQuote = 0
-      while (j < len) {
-        const c = input.charCodeAt(j)
-        if (inQuote) {
-          if (c === inQuote) inQuote = 0
-        } else if (c === 34 /* " */ || c === 39 /* ' */) {
-          inQuote = c
-        } else if (c === 62 /* > */) {
-          break
-        }
-        j++
-      }
-      if (j >= len) error("Unterminated opening tag")
-
-      const selfClosing = input.charCodeAt(j - 1) === 47 /* / */
-      const tagContent = input.slice(i + 1, selfClosing ? j - 1 : j)
-
-      // Split tag name from attributes
-      let spaceIdx = 0
-      const tcLen = tagContent.length
-      while (spaceIdx < tcLen && !isWhitespace(tagContent.charCodeAt(spaceIdx))) spaceIdx++
-      const tag = tagContent.slice(0, spaceIdx)
-      const attrStr = spaceIdx < tcLen ? tagContent.slice(spaceIdx + 1) : ""
-      const attrs = attrStr ? parseAttrs(attrStr) : {}
-
-      handlers.onOpenTag?.(tag, attrs)
-      if (selfClosing) {
-        handlers.onCloseTag?.(tag)
-      }
-
-      i = j + 1
-      continue
-    }
-
-    // Text content
-    const textStart = i
-    while (i < len && input.charCodeAt(i) !== 60 /* < */) i++
-    const rawText = input.slice(textStart, i)
-    if (rawText) {
-      const decoded = decodeEntities(normalizeEol(rawText))
-      handlers.onText?.(decoded)
-    }
-  }
+  processSaxBuffer(input, handlers, true, true, true)
 }
 
 // ── Streaming SAX Parser ─────────────────────────────────────────
@@ -408,8 +296,28 @@ function safeTextSplit(buf: string, from: number, to: number): number {
  * identical part under the ceiling threw. Two drivers over one handler
  * set have to agree about failure as well as about success.
  */
-function endOfInput(reject: boolean, buf: string, i: number, message: string): string {
-  if (reject) throw new XmlError(message)
+function endOfInput(
+  reject: boolean,
+  buf: string,
+  i: number,
+  message: string,
+  whole: boolean,
+): string {
+  if (reject) {
+    // Only the synchronous driver has all preceding lines available.
+    if (whole) {
+      let line = 1
+      let start = 0
+      for (let j = 0; j < i; j++) {
+        if (buf.charCodeAt(j) === 10) {
+          line++
+          start = j + 1
+        }
+      }
+      message += ` at line ${line}, column ${i - start + 1}`
+    }
+    throw new XmlError(message)
+  }
   return buf.slice(i)
 }
 
@@ -423,6 +331,7 @@ function processSaxBuffer(
   handlers: SaxHandlers,
   final: boolean,
   strict: boolean,
+  whole = false,
 ): string {
   let i = 0
   const len = buf.length
@@ -441,7 +350,7 @@ function processSaxBuffer(
         if (buf.slice(i, i + 4) === "<!--") {
           const end = buf.indexOf("-->", i + 4)
           if (end === -1) {
-            return endOfInput(final && strict, buf, i, "Unterminated comment")
+            return endOfInput(final && strict, buf, i, "Unterminated comment", whole)
           }
           i = end + 3
           continue
@@ -449,7 +358,7 @@ function processSaxBuffer(
         if (buf.slice(i, i + 9) === "<![CDATA[") {
           const end = buf.indexOf("]]>", i + 9)
           if (end === -1) {
-            return endOfInput(final && strict, buf, i, "Unterminated CDATA section")
+            return endOfInput(final && strict, buf, i, "Unterminated CDATA section", whole)
           }
           const text = buf.slice(i + 9, end)
           handlers.onCData?.(text)
@@ -464,7 +373,7 @@ function processSaxBuffer(
         // DOCTYPE or other declaration — skip
         const end = buf.indexOf(">", i + 2)
         if (end === -1) {
-          return endOfInput(final && strict, buf, i, "Unterminated declaration")
+          return endOfInput(final && strict, buf, i, "Unterminated declaration", whole)
         }
         i = end + 1
         continue
@@ -474,7 +383,7 @@ function processSaxBuffer(
         // Processing instruction: <?...?>
         const end = buf.indexOf("?>", i + 2)
         if (end === -1) {
-          return endOfInput(final && strict, buf, i, "Unterminated processing instruction")
+          return endOfInput(final && strict, buf, i, "Unterminated processing instruction", whole)
         }
         i = end + 2
         continue
@@ -484,7 +393,7 @@ function processSaxBuffer(
         // Closing tag: </tagName>
         const end = buf.indexOf(">", i + 2)
         if (end === -1) {
-          return endOfInput(final && strict, buf, i, "Unterminated closing tag")
+          return endOfInput(final && strict, buf, i, "Unterminated closing tag", whole)
         }
         const tag = buf.slice(i + 2, end).trim()
         handlers.onCloseTag?.(tag)
@@ -508,7 +417,7 @@ function processSaxBuffer(
       }
       if (j >= len) {
         // Tag not complete in this chunk
-        return endOfInput(final && strict, buf, i, "Unterminated opening tag")
+        return endOfInput(final && strict, buf, i, "Unterminated opening tag", whole)
       }
 
       const selfClosing = buf.charCodeAt(j - 1) === 47 /* / */
@@ -623,21 +532,14 @@ function documentBuilder(visit?: (child: XmlElement) => void) {
         throw new XmlError(`Mismatched closing tag: expected </${el.tag}> but found </${tag}>`)
       }
       stack.pop()
-      // Collect direct text from text-only children
-      if (el.children.length > 0) {
-        const texts: string[] = []
-        for (const child of el.children) {
-          if (typeof child === "string") texts.push(child)
-        }
-        if (texts.length > 0) {
-          el.text = texts.join("")
-        }
-      }
       if (visit && stack[stack.length - 1] === documentElement) visit(el)
     },
     onText(text) {
       const parent = stack[stack.length - 1]
-      if (!visit || parent !== documentElement) parent.children.push(text)
+      if (!visit || parent !== documentElement) {
+        parent.children.push(text)
+        if (parent !== root) parent.text = (parent.text ?? "") + text
+      }
     },
   }
 
@@ -657,11 +559,7 @@ function documentBuilder(visit?: (child: XmlElement) => void) {
       throw new XmlError("Empty document: no root element found")
     }
 
-    // Find the first element child (skip text nodes like whitespace)
-    for (const child of root.children) {
-      if (typeof child !== "string") return child
-    }
-
+    if (documentElement) return documentElement
     throw new XmlError("No root element found in document")
   }
 }

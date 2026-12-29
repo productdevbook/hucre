@@ -1,3 +1,4 @@
+import { isOn } from "../xml/tree"
 import type { ReadOptions, SheetKind, NamedRange, Workbook } from "../_types"
 import { decodePart } from "../_decode"
 import { ParseError, ZipError } from "../errors"
@@ -8,6 +9,7 @@ import { readPasswordDigest } from "./password"
 import {
   matchesRelType,
   dirname,
+  relsPathFor,
   findRIdAttr,
   parseRelationships,
   resolvePath,
@@ -31,9 +33,7 @@ export function workbookPaths(
 
   // 4. Parse workbook relationships (xl/_rels/workbook.xml.rels)
   const workbookDir = dirname(workbookPath)
-  const workbookRelsPath = workbookDir
-    ? `${workbookDir}/_rels/${workbookPath.slice(workbookDir.length + 1)}.rels`
-    : `_rels/${workbookPath}.rels`
+  const workbookRelsPath = relsPathFor(workbookPath)
 
   return { workbookPath, workbookDir, workbookRelsPath }
 }
@@ -93,23 +93,20 @@ export async function openWorkbook(
   if (!zip.has("[Content_Types].xml")) {
     throw new ParseError("Invalid XLSX: missing [Content_Types].xml")
   }
-  const contentTypesXml = decodePart(
-    await zip.extract("[Content_Types].xml"),
-    "[Content_Types].xml",
-  )
+  const contentTypesXml = await readPart(zip, "[Content_Types].xml")
   parseContentTypes(contentTypesXml) // Validate, not strictly needed for reading
 
   // 3. Parse _rels/.rels to find the workbook path
   if (!zip.has("_rels/.rels")) {
     throw new ParseError("Invalid XLSX: missing _rels/.rels")
   }
-  const rootRelsXml = decodePart(await zip.extract("_rels/.rels"), "_rels/.rels")
+  const rootRelsXml = await readPart(zip, "_rels/.rels")
   const paths = workbookPaths(rootRelsXml)
   if (!paths) throw new ParseError("Invalid XLSX: cannot find workbook relationship in _rels/.rels")
   const { workbookPath, workbookDir, workbookRelsPath } = paths
   let workbookRels: Relationship[] = []
   if (zip.has(workbookRelsPath)) {
-    const wbRelsXml = decodePart(await zip.extract(workbookRelsPath), workbookRelsPath)
+    const wbRelsXml = await readPart(zip, workbookRelsPath)
     workbookRels = parseRelationships(wbRelsXml)
   }
 
@@ -117,7 +114,7 @@ export async function openWorkbook(
   if (!zip.has(workbookPath)) {
     throw new ParseError(`Invalid XLSX: missing workbook at ${workbookPath}`)
   }
-  const workbookXml = decodePart(await zip.extract(workbookPath), workbookPath)
+  const workbookXml = await readPart(zip, workbookPath)
   const metadata = parseWorkbookXml(workbookXml, options)
 
   // 6. Parse shared strings if present
@@ -136,7 +133,7 @@ export async function openWorkbook(
   if (stylesRel) {
     const stylesPath = resolvePath(workbookDir, stylesRel.target)
     if (zip.has(stylesPath)) {
-      const stylesXml = decodePart(await zip.extract(stylesPath), stylesPath)
+      const stylesXml = await readPart(zip, stylesPath)
       parsedStyles = parseStyles(stylesXml)
     }
   }
@@ -192,14 +189,7 @@ export function parseWorkbookXml(
   const sheets: SheetInfo[] = []
   const namedRanges: NamedRange[] = []
   const pivotCacheRefs: Array<{ cacheId: number; rId: string }> = []
-  let dateSystem: "1900" | "1904" = "1900"
-
-  // Check date system override from options
-  if (options?.dateSystem === "1904") {
-    dateSystem = "1904"
-  } else if (options?.dateSystem === "1900") {
-    dateSystem = "1900"
-  }
+  let dateSystem = options?.dateSystem === "1904" ? ("1904" as const) : ("1900" as const)
 
   let wbProtection: Workbook["workbookProtection"]
   let activeSheet: number | undefined
@@ -211,7 +201,7 @@ export function parseWorkbookXml(
 
     if (local === "workbookPr") {
       // Check for 1904 date system
-      if (child.attrs["date1904"] === "1" || child.attrs["date1904"] === "true") {
+      if (isOn(child.attrs["date1904"])) {
         // Only override if auto or not set
         if (!options?.dateSystem || options.dateSystem === "auto") {
           dateSystem = "1904"
@@ -220,18 +210,15 @@ export function parseWorkbookXml(
     }
 
     if (local === "workbookProtection") {
-      const lockStructure =
-        child.attrs["lockStructure"] === "1" || child.attrs["lockStructure"] === "true"
-      const lockWindows =
-        child.attrs["lockWindows"] === "1" || child.attrs["lockWindows"] === "true"
+      const lockStructure = isOn(child.attrs["lockStructure"])
+      const lockWindows = isOn(child.attrs["lockWindows"])
       // The digests are read too: dropping them unlocked the structure of a
       // password-protected template on open -> save (#622).
       const digest = readPasswordDigest(child.attrs, "workbook")
       const revisionsDigest = readPasswordDigest(child.attrs, "revisions")
       // lockRevision pairs with revisionsPassword: carrying the password
       // without it leaves the digest guarding nothing (#622).
-      const lockRevision =
-        child.attrs["lockRevision"] === "1" || child.attrs["lockRevision"] === "true"
+      const lockRevision = isOn(child.attrs["lockRevision"])
       if (lockStructure || lockWindows || lockRevision || digest || revisionsDigest) {
         wbProtection = {}
         if (lockStructure) wbProtection.lockStructure = true
@@ -302,7 +289,7 @@ export function parseWorkbookXml(
         const dnLocal = dnChild.local || dnChild.tag
         if (dnLocal === "definedName") {
           const name = dnChild.attrs["name"] ?? ""
-          const rangeText = dnChild.children.filter((c: unknown) => typeof c === "string").join("")
+          const rangeText = dnChild.text
 
           if (name && rangeText) {
             const nr: NamedRange = { name, range: rangeText }
@@ -322,7 +309,7 @@ export function parseWorkbookXml(
             }
 
             const hidden = dnChild.attrs["hidden"]
-            if (hidden === "1" || hidden === "true") {
+            if (isOn(hidden)) {
               nr.hidden = true
             }
 
@@ -341,4 +328,9 @@ export function parseWorkbookXml(
     activeSheet,
     pivotCacheRefs,
   }
+}
+
+/** Keep the package path in errors from both extraction and decoding. */
+export async function readPart(zip: ZipReader, path: string): Promise<string> {
+  return decodePart(await zip.extract(path), path)
 }

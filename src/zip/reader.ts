@@ -4,7 +4,7 @@
 
 import { ZipError } from "../errors"
 import { MAX_DECOMPRESSED_BYTES } from "../limits"
-import { inflateStream, assertByteLimit, byteLimitStream, chunkedStream } from "./byte-limit"
+import { inflateStream, assertByteLimit, chunkedStream } from "./byte-limit"
 import { crc32, crc32Update, crc32Final, CRC32_INIT, inflate } from "./deflate"
 import { canInflateRaw } from "./capability"
 
@@ -53,17 +53,14 @@ async function decompressDeflateRaw(
 ): Promise<Uint8Array> {
   if (canInflateRaw()) {
     try {
-      const ds = new DecompressionStream("deflate-raw")
-      const writer = ds.writable.getWriter()
-      const reader = ds.readable.getReader()
-
-      // Write data and close. Both promises are deliberately not awaited
-      // (awaiting the write before reading would deadlock on backpressure),
-      // but they must still be handled: when the size cap below cancels the
-      // reader, they reject with AbortError, and an unhandled rejection
-      // takes the whole process down instead of surfacing the ZipError.
-      void writer.write(data as unknown as BufferSource).catch(() => {})
-      void writer.close().catch(() => {})
+      const reader = chunkedStream(data)
+        .pipeThrough(
+          new DecompressionStream("deflate-raw") as unknown as ReadableWritablePair<
+            Uint8Array,
+            Uint8Array
+          >,
+        )
+        .getReader()
 
       // Read all chunks
       const chunks: Uint8Array[] = []
@@ -74,18 +71,13 @@ async function decompressDeflateRaw(
         if (done) break
         totalLen += value.length
         if (totalLen > maxBytes) {
-          try {
-            await reader.cancel()
-          } catch {
-            // ignore
-          }
-          throw new ZipError(
-            `Decompressed size exceeds limit of ${maxBytes} bytes (possible zip bomb)`,
-          )
+          await reader.cancel().catch(() => {})
+          assertByteLimit(totalLen, maxBytes)
         }
         chunks.push(value)
       }
 
+      if (chunks.length === 1) return chunks[0]
       // Combine chunks
       const result = new Uint8Array(totalLen)
       let offset = 0
@@ -108,10 +100,10 @@ async function decompressDeflateRaw(
 
 // ── ZipReader ───────────────────────────────────────────────────────
 
-export class ZipReader {
+export class BufferedZipReader {
   private view: DataView
   private centralDir: CentralDirEntry[] = []
-  private entryMap: Map<string, CentralDirEntry> = new Map()
+  protected entryMap: Map<string, CentralDirEntry> = new Map()
 
   /**
    * Absolute ceiling on what any one entry may decompress to — the
@@ -119,7 +111,7 @@ export class ZipReader {
    * pass `ReadOptions.maxDecompressedBytes` through when the caller has
    * said the input is trusted. See #471.
    */
-  private maxDecompressedBytes: number
+  protected maxDecompressedBytes: number
 
   constructor(
     private data: Uint8Array,
@@ -153,27 +145,18 @@ export class ZipReader {
    * decompression twice and the peak memory of a buffer that gets thrown
    * away. See #503.
    *
-   * Zero means "not declared": it is what a producer writing a data
-   * descriptor leaves behind, and it is not a small entry, so it may not
-   * be reported as one — the caller is told nothing and falls back to
-   * finding out the slow way. A ZIP64 size needs no handling here;
-   * `readCentralDir` has already resolved the sentinel from the extra
-   * field, or thrown.
-   *
-   * A size the compressed body could not possibly produce is also not
-   * declared. The reader uses it to select a buffering strategy, so
-   * ignore physically impossible claims. DEFLATE cannot exceed 1032:1,
-   * and a stored entry expands not at all, so a claim past that is the
-   * archive contradicting itself and is not trusted.
+   * Missing or implausible sizes select incremental parsing. A STORE
+   * entry must match exactly, and DEFLATE cannot exceed 1032:1.
    */
   declaredSize(path: string): number | undefined {
     const entry = this.entryMap.get(path)
     if (!entry?.uncompressedSize) return undefined
-    const most =
+    if (
       entry.compressionMethod === 0
-        ? entry.compressedSize
-        : entry.compressedSize * MAX_DEFLATE_RATIO
-    if (entry.compressedSize > 0 && entry.uncompressedSize > most) return undefined
+        ? entry.uncompressedSize !== entry.compressedSize
+        : entry.uncompressedSize > entry.compressedSize * MAX_DEFLATE_RATIO
+    )
+      return undefined
     return entry.uncompressedSize
   }
 
@@ -184,33 +167,6 @@ export class ZipReader {
       throw new ZipError(`Entry not found: ${path}`)
     }
     return this.extractEntry(entry)
-  }
-
-  /** Extract a single file as a ReadableStream of decompressed bytes */
-  extractStream(path: string, options?: { verifyCrc?: boolean }): ReadableStream<Uint8Array> {
-    const entry = this.entryMap.get(path)
-    if (!entry) {
-      throw new ZipError(`Entry not found: ${path}`)
-    }
-    const body = this.entryBody(entry)
-    const stream = this.extractEntryStream(entry, body.compressedData, body.uncompressedSize)
-    if (!options?.verifyCrc || !body.expectedCrc) return stream
-    // A complete part is consumed in full before any row is returned. Preserve the
-    // buffered checksum guarantee without retaining decompressed chunks.
-    let state = CRC32_INIT
-    let hasData = false
-    return stream.pipeThrough(
-      new TransformStream<Uint8Array, Uint8Array>({
-        transform(chunk, controller) {
-          if (chunk.length > 0) hasData = true
-          state = crc32Update(state, chunk)
-          controller.enqueue(chunk)
-        },
-        flush() {
-          if (hasData) checkCrc(path, body.expectedCrc, crc32Final(state))
-        },
-      }),
-    )
   }
 
   /** Extract all files */
@@ -433,7 +389,12 @@ export class ZipReader {
     throw new ZipError(`Missing ZIP64 extra field for entry: ${fileName}`)
   }
 
-  private entryBody(entry: CentralDirEntry) {
+  protected entryBody(entry: CentralDirEntry): {
+    compressedData: Uint8Array
+    deflated: boolean
+    cap: number
+    expectedCrc: number
+  } {
     const pos = entry.localHeaderOffset
 
     if (pos + 30 > this.data.length) {
@@ -487,35 +448,24 @@ export class ZipReader {
 
     const compressedData = this.data.subarray(dataStart, dataStart + compressedSize)
 
-    return { compressedData, uncompressedSize, expectedCrc }
-  }
-
-  private async extractEntry(entry: CentralDirEntry): Promise<Uint8Array> {
-    const { compressedData, uncompressedSize, expectedCrc } = this.entryBody(entry)
-    const compressedSize = compressedData.length
-    let result: Uint8Array
-
-    if (entry.compressionMethod === 0) {
-      assertByteLimit(compressedSize, this.maxDecompressedBytes)
-      result = compressedData
-    } else if (entry.compressionMethod === 8) {
-      // DEFLATE
-      if (compressedSize === 0 && uncompressedSize === 0) {
-        result = new Uint8Array(0)
-      } else {
-        // Bound output by the central-directory uncompressedSize (when
-        // declared and trustworthy) as well as the absolute hard cap.
-        const declaredCap =
-          uncompressedSize > 0
-            ? Math.min(uncompressedSize, this.maxDecompressedBytes)
-            : this.maxDecompressedBytes
-        result = await decompressDeflateRaw(compressedData, declaredCap)
-      }
-    } else {
+    if (entry.compressionMethod !== 0 && entry.compressionMethod !== 8) {
       throw new ZipError(
         `Unsupported compression method ${entry.compressionMethod} for entry: ${entry.fileName}`,
       )
     }
+    // Empty DEFLATE entries may contain no compressed stream at all.
+    const deflated = entry.compressionMethod === 8 && (compressedSize > 0 || uncompressedSize > 0)
+    const cap =
+      deflated && uncompressedSize > 0
+        ? Math.min(uncompressedSize, this.maxDecompressedBytes)
+        : this.maxDecompressedBytes
+    return { compressedData, deflated, cap, expectedCrc }
+  }
+
+  private async extractEntry(entry: CentralDirEntry): Promise<Uint8Array> {
+    const { compressedData, deflated, cap, expectedCrc } = this.entryBody(entry)
+    if (!deflated) assertByteLimit(compressedData.length, cap)
+    const result = deflated ? await decompressDeflateRaw(compressedData, cap) : compressedData
 
     // Verify CRC-32 (skip if CRC is 0 — some generators omit it)
     if (expectedCrc !== 0 && result.length > 0) {
@@ -523,55 +473,6 @@ export class ZipReader {
     }
 
     return result
-  }
-
-  private extractEntryStream(
-    entry: CentralDirEntry,
-    compressedData: Uint8Array,
-    uncompressedSize: number,
-  ): ReadableStream<Uint8Array> {
-    const compressedSize = compressedData.length
-    if (entry.compressionMethod === 0) {
-      // STORE — no decompression, but still emitted in pieces
-      return chunkedStream(compressedData).pipeThrough(byteLimitStream(this.maxDecompressedBytes))
-    }
-
-    if (entry.compressionMethod === 8) {
-      // DEFLATE — stream through DecompressionStream if available
-      if (compressedSize === 0 && uncompressedSize === 0) {
-        return new ReadableStream<Uint8Array>({
-          start(controller) {
-            controller.close()
-          },
-        })
-      }
-
-      // Bound the output by the declared uncompressed size (when present)
-      // and the absolute cap — exactly what the buffered path does. Without
-      // it the native DecompressionStream below happily expanded a bomb the
-      // buffered reader rejects.
-      const declaredCap =
-        uncompressedSize > 0
-          ? Math.min(uncompressedSize, this.maxDecompressedBytes)
-          : this.maxDecompressedBytes
-
-      if (canInflateRaw()) {
-        const inputStream = new ReadableStream({
-          start(controller) {
-            controller.enqueue(compressedData)
-            controller.close()
-          },
-        })
-        return inflateStream(inputStream, declaredCap, entry.fileName)
-      }
-
-      // Fallback: inflate synchronously and emit as stream
-      return chunkedStream(inflate(compressedData, declaredCap))
-    }
-
-    throw new ZipError(
-      `Unsupported compression method ${entry.compressionMethod} for entry: ${entry.fileName}`,
-    )
   }
 
   /** Attempt to locate a data descriptor after the compressed data */
@@ -589,6 +490,40 @@ export class ZipReader {
       }
     }
     return null
+  }
+}
+
+/** Entry streaming is only needed by XLSX. Keep it out of buffered-only bundles. */
+export class ZipReader extends BufferedZipReader {
+  /** Extract a single file as a ReadableStream of decompressed bytes */
+  extractStream(path: string, options?: { verifyCrc?: boolean }): ReadableStream<Uint8Array> {
+    const entry = this.entryMap.get(path)
+    if (!entry) {
+      throw new ZipError(`Entry not found: ${path}`)
+    }
+    const { compressedData, deflated, cap, expectedCrc } = this.entryBody(entry)
+    const stream = !deflated
+      ? chunkedStream(compressedData, cap)
+      : canInflateRaw()
+        ? inflateStream(chunkedStream(compressedData), cap, path)
+        : chunkedStream(inflate(compressedData, cap))
+    if (!options?.verifyCrc || !expectedCrc) return stream
+    // A complete part is consumed in full before any row is returned. Preserve the
+    // buffered checksum guarantee without retaining decompressed chunks.
+    let state = CRC32_INIT
+    let hasData = false
+    return stream.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          if (chunk.length > 0) hasData = true
+          state = crc32Update(state, chunk)
+          controller.enqueue(chunk)
+        },
+        flush() {
+          if (hasData) checkCrc(path, expectedCrc, crc32Final(state))
+        },
+      }),
+    )
   }
 }
 

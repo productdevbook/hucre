@@ -16,7 +16,7 @@ import type {
 } from "../_types"
 import { ParseError, ZipError } from "../errors"
 import { assertNotEncrypted, readInputToUint8Array } from "../_input"
-import { ZipReader } from "../zip/reader"
+import { BufferedZipReader } from "../zip/reader"
 import { decodePart } from "../_decode"
 import { parseXml } from "../xml/parser"
 import { parseRange } from "../cell-utils"
@@ -1071,9 +1071,9 @@ export async function readOds(input: ReadInput, options?: ReadOptions): Promise<
   assertNotEncrypted(data, "ods")
 
   // 1. Open ZIP archive
-  let zip: ZipReader
+  let zip: BufferedZipReader
   try {
-    zip = new ZipReader(data, options?.maxDecompressedBytes)
+    zip = new BufferedZipReader(data, options?.maxDecompressedBytes)
   } catch (err) {
     if (err instanceof ZipError) throw err
     throw new ParseError("Failed to open ODS file: not a valid ZIP archive", undefined, {

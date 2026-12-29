@@ -354,12 +354,8 @@ describe("a workbook whose worksheet part is past the string ceiling", () => {
     expect(wb.sheets[0]!.rows).toEqual(expected)
   }, 120_000)
 
-  it("reads when the ZIP declares no size and the ceiling is met head-on", async () => {
-    // With no size in the central directory there is nothing to decide
-    // on up front: the buffered read runs, fails at the ceiling, and that
-    // error is the signal to retry as a stream. The slow path, and the
-    // one that has to work for a file whose ZIP is less forthcoming than
-    // Excel's.
+  it("reads when the ZIP declares no size", async () => {
+    // No reliable size. Stream immediately without attempting a full decode.
     huge.declare(0)
 
     const wb = await readXlsx(huge.bytes)
@@ -384,7 +380,7 @@ describe("a declared size the compressed body could not have produced", () => {
     expect(new ZipReader(zip).declaredSize("xl/worksheets/sheet1.xml")).toBeUndefined()
   })
 
-  it("still reads, by the buffered path it was trying to escape", async () => {
+  it("still reads with an implausible declaration", async () => {
     expect((await readXlsx(zip)).sheets[0]!.rows).toEqual([[1]])
   })
 })

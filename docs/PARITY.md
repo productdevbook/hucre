@@ -139,8 +139,8 @@ workbooks had a worksheet part between 588 MB and 1.13 GB. See #503.
 
 **`readXlsx` parses large worksheets incrementally.** The current
 threshold is 8 MiB of declared uncompressed XML. Smaller parts use the
-same SAX handlers with a single string. An unknown size takes the
-buffered path first and retries as a stream on a string length error.
+same SAX handlers with a single string. Missing or implausible sizes
+also select incremental parsing, avoiding a speculative full allocation.
 
 **Both XLSX readers also parse shared strings incrementally.** They keep
 the indexed values for later cell references, so memory still grows with

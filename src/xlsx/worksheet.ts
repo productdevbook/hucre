@@ -1,6 +1,7 @@
 // ── Worksheet Parser ─────────────────────────────────────────────────
 // Parses xl/worksheets/sheetN.xml into a Sheet object.
 
+import { isOn } from "../xml/tree"
 import { readPasswordDigest } from "./password"
 import type {
   ReadWarning,
@@ -257,7 +258,7 @@ function readDataTableAttrs(attrs: Record<string, string>): DataTableFormula {
   if (attrs["r2"] !== undefined) table.r2 = attrs["r2"]
   for (const key of ["dt2D", "dtr", "del1", "del2"] as const) {
     const raw = attrs[key]
-    if (raw !== undefined) table[key] = raw === "1" || raw === "true"
+    if (raw !== undefined) table[key] = isOn(raw)
   }
   return table
 }
@@ -287,11 +288,6 @@ function clampColumnBound(raw: string | undefined, fallback: number): number {
 /**
  * Parse a range reference like "A1:B2" into start and end positions.
  */
-/** An xsd:boolean attribute that is present and true. */
-function isOn(raw: string | undefined): boolean {
-  return raw === "1" || raw === "true"
-}
-
 function parseRangeRef(ref: string): MergeRange {
   const parts = ref.split(":")
   const start = parseCellRef(parts[0])
@@ -537,10 +533,10 @@ function worksheetParser(
             const minCol = clampColumnBound(attrs["min"], 1)
             const maxCol2 = clampColumnBound(attrs["max"], 0)
             const width = attrs["width"] ? Number(attrs["width"]) : undefined
-            const hidden = attrs["hidden"] === "1" || attrs["hidden"] === "true"
+            const hidden = isOn(attrs["hidden"])
             const outlineLevel = attrs["outlineLevel"] ? Number(attrs["outlineLevel"]) : undefined
-            const collapsed = attrs["collapsed"] === "1" || attrs["collapsed"] === "true"
-            const bestFit = attrs["bestFit"] === "1" || attrs["bestFit"] === "true"
+            const collapsed = isOn(attrs["collapsed"])
+            const bestFit = isOn(attrs["bestFit"])
             // `style` is the column's default cell format — the thing that
             // makes a whole column currency, including the cells nobody has
             // typed in. It was read by neither side; see #439 §W.
@@ -633,10 +629,7 @@ function worksheetParser(
             // used to read `attrs["r"]` again, which is NaN without it, so
             // a height, hidden flag, outline level or format was dropped.
             // Parse row-level attributes: ht, customHeight, hidden
-            if (
-              attrs["ht"] &&
-              (attrs["customHeight"] === "1" || attrs["customHeight"] === "true")
-            ) {
+            if (attrs["ht"] && isOn(attrs["customHeight"])) {
               const rowNum = currentRowNum - 1 // 0-based
               const height = Number(attrs["ht"])
               if (!Number.isNaN(rowNum) && !Number.isNaN(height)) {
@@ -645,7 +638,7 @@ function worksheetParser(
                 rowDefs.set(rowNum, existing)
               }
             }
-            if (attrs["hidden"] === "1" || attrs["hidden"] === "true") {
+            if (isOn(attrs["hidden"])) {
               const rowNum = currentRowNum - 1
               if (!Number.isNaN(rowNum)) {
                 const existing = rowDefs.get(rowNum) ?? {}
@@ -662,7 +655,7 @@ function worksheetParser(
                 rowDefs.set(rowNum, existing)
               }
             }
-            if (attrs["collapsed"] === "1" || attrs["collapsed"] === "true") {
+            if (isOn(attrs["collapsed"])) {
               const rowNum = currentRowNum - 1
               if (!Number.isNaN(rowNum)) {
                 const existing = rowDefs.get(rowNum) ?? {}
@@ -679,7 +672,7 @@ function worksheetParser(
               ctx.readStyles &&
               ctx.styles &&
               attrs["s"] !== undefined &&
-              (attrs["customFormat"] === "1" || attrs["customFormat"] === "true")
+              isOn(attrs["customFormat"])
             ) {
               const rowNum = currentRowNum - 1
               const styleIndex = Number(attrs["s"])
@@ -797,12 +790,10 @@ function worksheetParser(
           if (inSheetPr) {
             const outline: import("../_types").OutlineProperties = {}
             if (attrs["summaryBelow"] !== undefined) {
-              outline.summaryBelow =
-                attrs["summaryBelow"] === "1" || attrs["summaryBelow"] === "true"
+              outline.summaryBelow = isOn(attrs["summaryBelow"])
             }
             if (attrs["summaryRight"] !== undefined) {
-              outline.summaryRight =
-                attrs["summaryRight"] === "1" || attrs["summaryRight"] === "true"
+              outline.summaryRight = isOn(attrs["summaryRight"])
             }
             if (Object.keys(outline).length > 0) outlineProperties = outline
           }
@@ -813,7 +804,7 @@ function worksheetParser(
           // <pageSetup> attributes because the two elements are far apart
           // in the document and either may be absent. See #407.
           if (inSheetPr) {
-            fitToPageFlag = attrs["fitToPage"] === "1" || attrs["fitToPage"] === "true"
+            fitToPageFlag = isOn(attrs["fitToPage"])
           }
           break
         case "tabColor":
@@ -837,7 +828,7 @@ function worksheetParser(
                 sheetView.zoomScale = zoom
               }
             }
-            if (attrs["rightToLeft"] === "1" || attrs["rightToLeft"] === "true") {
+            if (isOn(attrs["rightToLeft"])) {
               sheetView.rightToLeft = true
             }
           }
@@ -1064,10 +1055,10 @@ function worksheetParser(
         case "headerFooter":
           inHeaderFooter = true
           headerFooter = {}
-          if (attrs["differentOddEven"] === "1" || attrs["differentOddEven"] === "true") {
+          if (isOn(attrs["differentOddEven"])) {
             headerFooter.differentOddEven = true
           }
-          if (attrs["differentFirst"] === "1" || attrs["differentFirst"] === "true") {
+          if (isOn(attrs["differentFirst"])) {
             headerFooter.differentFirst = true
           }
           break
@@ -1149,7 +1140,7 @@ function worksheetParser(
             inSparklineGroup = true
             sparklineGroupType = attrs["type"] ?? "line"
             sparklineGroupColor = ""
-            sparklineGroupMarkers = attrs["markers"] === "1" || attrs["markers"] === "true"
+            sparklineGroupMarkers = isOn(attrs["markers"])
           }
           break
         case "colorSeries":
@@ -1788,11 +1779,11 @@ function parseSheetProtectionAttrs(attrs: Record<string, string>): SheetProtecti
   // `sheet` as true, so an element without sheet="1" has to read as false.
   // Left undefined, a digest-only <sheetProtection password objects="1"/>
   // came back out locked under the original password (#622).
-  prot.sheet = attrs["sheet"] === "1" || attrs["sheet"] === "true"
-  if (attrs["objects"] === "1" || attrs["objects"] === "true") {
+  prot.sheet = isOn(attrs["sheet"])
+  if (isOn(attrs["objects"])) {
     prot.objects = true
   }
-  if (attrs["scenarios"] === "1" || attrs["scenarios"] === "true") {
+  if (isOn(attrs["scenarios"])) {
     prot.scenarios = true
   }
 
@@ -1818,7 +1809,7 @@ function parseSheetProtectionAttrs(attrs: Record<string, string>): SheetProtecti
     if (val !== undefined) {
       // "1" or "true" = prohibited → allow = false
       // "0" or "false" = allowed → allow = true
-      ;(prot as Record<string, boolean>)[prop] = !(val === "1" || val === "true")
+      ;(prot as Record<string, boolean>)[prop] = !isOn(val)
     }
   }
 
@@ -1874,13 +1865,13 @@ function buildDataValidation(
   }
 
   // Boolean flags (XLSX uses "1" for true)
-  if (attrs["allowBlank"] === "1" || attrs["allowBlank"] === "true") {
+  if (isOn(attrs["allowBlank"])) {
     dv.allowBlank = true
   }
-  if (attrs["showInputMessage"] === "1" || attrs["showInputMessage"] === "true") {
+  if (isOn(attrs["showInputMessage"])) {
     dv.showInputMessage = true
   }
-  if (attrs["showErrorMessage"] === "1" || attrs["showErrorMessage"] === "true") {
+  if (isOn(attrs["showErrorMessage"])) {
     dv.showErrorMessage = true
   }
 
@@ -1998,7 +1989,7 @@ function buildConditionalRule(
   }
 
   // stopIfTrue
-  if (attrs["stopIfTrue"] === "1" || attrs["stopIfTrue"] === "true") {
+  if (isOn(attrs["stopIfTrue"])) {
     rule.stopIfTrue = true
   }
 
@@ -2045,7 +2036,7 @@ function buildConditionalRule(
         value: c.value,
       })),
     }
-    if (isAttrsObj["reverse"] === "1" || isAttrsObj["reverse"] === "true") {
+    if (isOn(isAttrsObj["reverse"])) {
       rule.iconSet.reverse = true
     }
     if (isAttrsObj["showValue"] === "0" || isAttrsObj["showValue"] === "false") {
@@ -2368,12 +2359,11 @@ function applyPrintOptionsAttrs(
   attrs: Record<string, string>,
 ): PageSetup {
   const ps: PageSetup = existing ?? {}
-  const isTrue = (value: string | undefined): boolean => value === "1" || value === "true"
 
-  if (isTrue(attrs["gridLines"])) ps.showGridLines = true
-  if (isTrue(attrs["headings"])) ps.showRowColHeaders = true
-  if (isTrue(attrs["horizontalCentered"])) ps.horizontalCentered = true
-  if (isTrue(attrs["verticalCentered"])) ps.verticalCentered = true
+  if (isOn(attrs["gridLines"])) ps.showGridLines = true
+  if (isOn(attrs["headings"])) ps.showRowColHeaders = true
+  if (isOn(attrs["horizontalCentered"])) ps.horizontalCentered = true
+  if (isOn(attrs["verticalCentered"])) ps.verticalCentered = true
 
   return ps
 }
@@ -2416,11 +2406,11 @@ function parsePageSetupAttrs(attrs: Record<string, string>, ctx?: WorksheetConte
   // Excel writes the centering flags on <printOptions>; hucre used to
   // write them here. Keep accepting them from <pageSetup> so files from
   // older versions still round-trip. See #360.
-  if (attrs["horizontalCentered"] === "1" || attrs["horizontalCentered"] === "true") {
+  if (isOn(attrs["horizontalCentered"])) {
     ps.horizontalCentered = true
   }
 
-  if (attrs["verticalCentered"] === "1" || attrs["verticalCentered"] === "true") {
+  if (isOn(attrs["verticalCentered"])) {
     ps.verticalCentered = true
   }
 
@@ -2435,14 +2425,14 @@ function parsePageSetupAttrs(attrs: Record<string, string>, ctx?: WorksheetConte
   const firstPageNumber = intAttr(attrs["firstPageNumber"])
   if (firstPageNumber !== undefined) ps.firstPageNumber = firstPageNumber
   if (attrs["useFirstPageNumber"] !== undefined) {
-    ps.useFirstPageNumber = isTruthyAttr(attrs["useFirstPageNumber"])
+    ps.useFirstPageNumber = isOn(attrs["useFirstPageNumber"])
   }
 
   if (attrs["pageOrder"] === "overThenDown" || attrs["pageOrder"] === "downThenOver") {
     ps.pageOrder = attrs["pageOrder"]
   }
-  if (isTruthyAttr(attrs["blackAndWhite"])) ps.blackAndWhite = true
-  if (isTruthyAttr(attrs["draft"])) ps.draft = true
+  if (isOn(attrs["blackAndWhite"])) ps.blackAndWhite = true
+  if (isOn(attrs["draft"])) ps.draft = true
 
   const comments = attrs["cellComments"]
   if (comments === "none" || comments === "asDisplayed" || comments === "atEnd") {
@@ -2461,15 +2451,10 @@ function parsePageSetupAttrs(attrs: Record<string, string>, ctx?: WorksheetConte
   const vDpi = intAttr(attrs["verticalDpi"])
   if (vDpi !== undefined) ps.verticalDpi = vDpi
   if (attrs["usePrinterDefaults"] !== undefined) {
-    ps.usePrinterDefaults = isTruthyAttr(attrs["usePrinterDefaults"])
+    ps.usePrinterDefaults = isOn(attrs["usePrinterDefaults"])
   }
 
   return ps
-}
-
-/** `"1"` / `"true"` — the two spellings ECMA-376 allows for xsd:boolean. */
-function isTruthyAttr(value: string | undefined): boolean {
-  return value === "1" || value === "true"
 }
 
 /**
