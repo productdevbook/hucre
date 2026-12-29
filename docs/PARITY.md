@@ -958,6 +958,15 @@ with `sheetIndex`. So the same loop over a three-sheet workbook gives you
 one sheet of it as `.xlsx` or `.xls` and all three as `.ods`, silently.
 Pass `sheet` when you mean one, and read `row.sheetIndex` when you mean all.
 
+`streamOdsRows` buffers the ZIP archive for random access, then decodes
+`content.xml` incrementally. The parser feeds at most 8 KiB at a time,
+holds the unfinished row and drains completed rows before parsing more.
+Repeated rows expand as requested. Without native raw DEFLATE support the
+ZIP fallback still inflates the complete entry. A complete read checks the
+entry checksum when present and rejects incomplete or mismatched XML.
+Rows may have been yielded before an error. Stopping early, including via
+`maxRows`, cancels the entry without validating its unread tail.
+
 `streamXlsRows` reads the `.xls` itself whole, since a CFB container needs
 random access, and streams the sheet out of it, so its memory follows the
 file and its shared strings rather than the sheet. To stream, the cells

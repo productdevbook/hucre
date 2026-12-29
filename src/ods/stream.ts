@@ -2,30 +2,14 @@
 // Yields rows one at a time from an ODS file via SAX parsing.
 
 import type { CellValue, ReadInput, StreamRow } from "../_types"
-import { ParseError, ZipError } from "../errors"
+import { ParseError, XmlError, ZipError } from "../errors"
 import { assertNotEncrypted, readInputToUint8Array } from "../_input"
-import { BufferedZipReader } from "../zip/reader"
-import { parseSax } from "../xml/parser"
+import { ZipReader } from "../zip/reader"
+import { createSaxDecoder, type SaxHandlers } from "../xml/parser"
 import { parseOdsDateTime } from "./reader"
 import { MAX_COL_INDEX, MAX_REPEAT_COUNT, MAX_ROW_INDEX } from "../limits"
 
 // ── Helpers ──────────────────────────────────────────────────────────
-
-/**
- * Decode a part with no string-length ceiling — see the fuller note on
- * the same function in `xlsx/stream-reader.ts`. `ods/reader.ts` has a
- * `decodeUtf8` that does check and raises the #514 `ParseError`; this
- * one does not, and the name says so rather than leaving two functions
- * with one name and two contracts.
- *
- * `streamOdsRows` streams the *rows* out of `content.xml` but still
- * builds the whole part as a string to do it, so an ODS over the ceiling
- * fails here with V8's raw error — unlike `streamXlsxRows`, which SAX-parses
- * the worksheet off the decompression stream and never builds one.
- */
-function decodeUtf8Unchecked(data: Uint8Array): string {
-  return new TextDecoder("utf-8").decode(data)
-}
 
 /**
  * Options for {@link streamOdsRows}.
@@ -71,8 +55,23 @@ function normalizeSheetFilter(sheets: Array<number | string> | undefined): Set<n
  */
 export type OdsStreamRow = StreamRow
 
-function* parseContentRows(xml: string): Generator<StreamRow, void, undefined> {
-  const completedRows: StreamRow[] = []
+async function* parseContentRows(
+  stream: ReadableStream<Uint8Array>,
+  options?: OdsStreamReadOptions,
+): AsyncGenerator<StreamRow, void, undefined> {
+  // Native inflation and STORE can hand us very different chunk sizes.
+  // Limit synchronous work and pending row runs independently of either.
+  const fragmentBytes = 8192
+  const completedRows: Array<{
+    index: number
+    sheetIndex: number
+    values: CellValue[]
+    repeat: number
+  }> = []
+  const wanted = normalizeSheetFilter(options?.sheets)
+  const maxRows = options?.maxRows ?? 0
+  let emitted = 0
+  const tags: string[] = []
 
   let inBody = false
   let inSpreadsheet = false
@@ -87,6 +86,7 @@ function* parseContentRows(xml: string): Generator<StreamRow, void, undefined> {
   let cellRepeat = 1
   let rowRepeat = 1
   let currentCells: CellValue[] = []
+  let pendingNulls = 0
   let cellText = ""
   /**
    * How many `<text:p>` this cell has opened.
@@ -105,8 +105,9 @@ function* parseContentRows(xml: string): Generator<StreamRow, void, undefined> {
   let cellBoolValue = ""
   let cellDateValue = ""
 
-  parseSax(xml, {
+  const handlers: SaxHandlers = {
     onOpenTag(tag, attrs) {
+      tags.push(tag)
       const local = tag.includes(":") ? tag.slice(tag.indexOf(":") + 1) : tag
 
       switch (local) {
@@ -124,7 +125,7 @@ function* parseContentRows(xml: string): Generator<StreamRow, void, undefined> {
           }
           break
         case "table-row":
-          if (inTable) {
+          if (inTable && (!wanted || wanted.has(sheetIndex))) {
             inRow = true
             // Clamp against a hostile huge number-rows-repeated on a row.
             rowRepeat = Math.min(
@@ -132,6 +133,7 @@ function* parseContentRows(xml: string): Generator<StreamRow, void, undefined> {
               MAX_ROW_INDEX + 1,
             )
             currentCells = []
+            pendingNulls = 0
           }
           break
         case "table-cell":
@@ -155,9 +157,7 @@ function* parseContentRows(xml: string): Generator<StreamRow, void, undefined> {
               Number(attrs["table:number-columns-repeated"] ?? "1"),
               MAX_COL_INDEX + 1,
             )
-            for (let i = 0; i < repeat; i++) {
-              currentCells.push(null)
-            }
+            pendingNulls += repeat > 0 ? Math.ceil(repeat) : 0
           }
           break
         case "annotation":
@@ -209,6 +209,9 @@ function* parseContentRows(xml: string): Generator<StreamRow, void, undefined> {
     },
 
     onCloseTag(tag) {
+      const expected = tags.pop()
+      if (tag !== expected) throw new XmlError(`Unexpected closing tag </${tag}>`)
+
       const local = tag.includes(":") ? tag.slice(tag.indexOf(":") + 1) : tag
 
       switch (local) {
@@ -227,33 +230,30 @@ function* parseContentRows(xml: string): Generator<StreamRow, void, undefined> {
               cellDateValue,
               cellText,
             )
-            for (let i = 0; i < cellRepeat; i++) {
-              currentCells.push(value)
+            // Calc can pad every row to the last column. Materialize
+            // only the holes that precede an actual value.
+            if (value === null) pendingNulls += cellRepeat > 0 ? Math.ceil(cellRepeat) : 0
+            else {
+              for (let i = 0; i < pendingNulls; i++) currentCells.push(null)
+              pendingNulls = 0
+              for (let i = 0; i < cellRepeat; i++) currentCells.push(value)
             }
             inCell = false
           }
           break
         case "table-row":
           if (inRow) {
-            // Trim trailing nulls
-            while (currentCells.length > 0 && currentCells[currentCells.length - 1] === null) {
-              currentCells.pop()
-            }
-
+            // Keep each repeat as a run. Expand only on consumer demand,
+            // including when maxRows stops in the middle of a run.
             if (currentCells.length > 0) {
-              // Cap row repeat to avoid memory explosion for empty trailing rows
-              const effectiveRepeat = Math.min(rowRepeat, 1)
-              for (let r = 0; r < (currentCells.length > 0 ? rowRepeat : effectiveRepeat); r++) {
-                currentRowIndex++
-                completedRows.push({
-                  index: currentRowIndex,
-                  sheetIndex,
-                  values: r === 0 ? currentCells : [...currentCells],
-                })
-              }
-            } else {
-              currentRowIndex += rowRepeat
+              completedRows.push({
+                index: currentRowIndex + 1,
+                sheetIndex,
+                values: currentCells,
+                repeat: rowRepeat,
+              })
             }
+            currentRowIndex += rowRepeat
             inRow = false
           }
           break
@@ -268,10 +268,33 @@ function* parseContentRows(xml: string): Generator<StreamRow, void, undefined> {
           break
       }
     },
-  })
+  }
 
-  for (const row of completedRows) {
-    yield row
+  const feed = createSaxDecoder(handlers, true)
+  const reader = stream.getReader()
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      for (let at = 0; at < value.length; at += fragmentBytes) {
+        feed(value.subarray(at, at + fragmentBytes))
+        for (const run of completedRows) {
+          for (let r = 0; r < run.repeat; r++) {
+            // Callers can mutate the array before asking for the next row.
+            const values = r + 1 === run.repeat ? run.values : run.values.slice()
+            yield { index: run.index + r, sheetIndex: run.sheetIndex, values }
+            if (maxRows > 0 && ++emitted >= maxRows) return
+          }
+        }
+        completedRows.length = 0
+      }
+    }
+    feed()
+    if (tags.length)
+      throw new XmlError(`Unexpected end of document: unclosed element <${tags[tags.length - 1]}>`)
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
   }
 }
 
@@ -309,6 +332,7 @@ function resolveCellValue(
 /**
  * Create an async iterable that yields rows one at a time from an ODS file.
  * Unzips and parses content.xml with SAX, yielding rows as they are parsed.
+ * Consume to completion to verify the checksum and detect errors in the tail.
  */
 export async function* streamOdsRows(
   input: ReadInput,
@@ -324,9 +348,9 @@ export async function* streamOdsRows(
   assertNotEncrypted(data, "ods")
 
   // 1. Open ZIP archive
-  let zip: BufferedZipReader
+  let zip: ZipReader
   try {
-    zip = new BufferedZipReader(data, options?.maxDecompressedBytes)
+    zip = new ZipReader(data, options?.maxDecompressedBytes)
   } catch (err) {
     if (err instanceof ZipError) throw err
     throw new ParseError("Failed to open ODS file: not a valid ZIP archive", undefined, {
@@ -343,18 +367,5 @@ export async function* streamOdsRows(
   if (!zip.has("content.xml")) {
     throw new ParseError("Invalid ODS: missing content.xml")
   }
-  const contentXml = decodeUtf8Unchecked(await zip.extract("content.xml"))
-
-  // 4. Yield rows via SAX
-  // 4. Yield rows via SAX, applying the filters
-  const wanted = normalizeSheetFilter(options?.sheets)
-  const maxRows = options?.maxRows ?? 0
-  let emitted = 0
-
-  for (const row of parseContentRows(contentXml)) {
-    if (wanted !== undefined && !wanted.has(row.sheetIndex ?? 0)) continue
-    if (maxRows > 0 && emitted >= maxRows) return
-    emitted++
-    yield row
-  }
+  yield* parseContentRows(zip.extractStream("content.xml", { verifyCrc: true }), options)
 }

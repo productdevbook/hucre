@@ -178,6 +178,27 @@ export function parseSax(xml: string, handlers: SaxHandlers): void {
 
 // ── Streaming SAX Parser ─────────────────────────────────────────
 
+/** Feed UTF-8 fragments one at a time, then call with no argument at EOF.
+ * Pull-based row consumers drain their output before feeding the next fragment.
+ */
+export function createSaxDecoder(
+  handlers: SaxHandlers,
+  strict: boolean,
+): (chunk?: Uint8Array) => void {
+  const decoder = new TextDecoder("utf-8")
+  let buf = ""
+  let bomStripped = false
+  return (chunk) => {
+    const final = chunk === undefined
+    buf += decoder.decode(chunk, { stream: !final })
+    if (!bomStripped && buf.length) {
+      if (buf.charCodeAt(0) === 0xfeff) buf = buf.slice(1)
+      bomStripped = true
+    }
+    buf = processSaxBuffer(buf, handlers, final, strict)
+  }
+}
+
 /**
  * SAX parser that consumes a ReadableStream<Uint8Array> in chunks.
  * Calls handlers incrementally as XML constructs are completed.
@@ -188,12 +209,8 @@ export async function parseSaxStream(
   handlers: SaxHandlers,
   options?: { strict?: boolean },
 ): Promise<void> {
-  const strict = options?.strict ?? false
+  const feed = createSaxDecoder(handlers, options?.strict ?? false)
   const reader = stream.getReader()
-  const decoder = new TextDecoder("utf-8")
-  let buf = ""
-  let bomStripped = false
-
   // Handlers are expected to throw (the XLSX row parser aborts that way),
   // and so is the source stream. Either way the reader has to be released,
   // or the ZIP / decompression stream underneath it stays locked for the
@@ -202,21 +219,9 @@ export async function parseSaxStream(
     for (;;) {
       const { done, value } = await reader.read()
       if (done) break
-      buf += decoder.decode(value, { stream: true })
-
-      if (!bomStripped) {
-        if (buf.charCodeAt(0) === 0xfeff) buf = buf.slice(1)
-        bomStripped = true
-      }
-
-      buf = processSaxBuffer(buf, handlers, false, strict)
+      feed(value)
     }
-
-    // Flush remaining decoder state
-    buf += decoder.decode()
-    if (buf.length > 0) {
-      processSaxBuffer(buf, handlers, true, strict)
-    }
+    feed()
   } finally {
     try {
       await reader.cancel()
