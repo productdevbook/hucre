@@ -3,6 +3,7 @@
 // Supports STORE (method 0) and DEFLATE (method 8).
 
 import { crc32, deflate } from "./deflate"
+import { chunkedStream } from "./byte-limit"
 import { canDeflateRaw } from "./capability"
 import { ZipError } from "../errors"
 
@@ -17,12 +18,16 @@ const SIG_END_OF_CENTRAL_DIR = 0x06054b50
 async function compressDeflateRaw(data: Uint8Array): Promise<Uint8Array> {
   if (canDeflateRaw()) {
     try {
-      const cs = new CompressionStream("deflate-raw")
-      const writer = cs.writable.getWriter()
-      const reader = cs.readable.getReader()
-
-      writer.write(data as unknown as BufferSource)
-      writer.close()
+      // Pipe input while draining output. Leaving write() and close() promises
+      // unobserved leaked rejections even after a successful TS fallback.
+      const reader = chunkedStream(data)
+        .pipeThrough(
+          new CompressionStream("deflate-raw") as unknown as ReadableWritablePair<
+            Uint8Array,
+            Uint8Array
+          >,
+        )
+        .getReader()
 
       const chunks: Uint8Array[] = []
       let totalLen = 0
@@ -34,6 +39,7 @@ async function compressDeflateRaw(data: Uint8Array): Promise<Uint8Array> {
         totalLen += value.length
       }
 
+      if (chunks.length === 1) return chunks[0]
       const result = new Uint8Array(totalLen)
       let offset = 0
       for (const chunk of chunks) {
