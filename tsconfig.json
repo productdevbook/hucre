@@ -49,6 +49,7 @@
     "test/third-party-fixtures.test.ts",
     "test/ods-third-party.test.ts",
     "test/worksheet-stream-chunks.test.ts",
+    "test/archive-stream-fixtures.test.ts",
     "test/xlsb-short-records.test.ts",
     "test/xlsx-stream-parity.test.ts",
     "test/indexed-color-palette.test.ts",
