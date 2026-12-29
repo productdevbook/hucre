@@ -11,10 +11,12 @@
 //
 // To check fixture generation and both readers without Excel on any OS:
 //   node scripts/excel.mjs --self-test
+// With .NET 8, validate and edit the fixtures using Microsoft Open XML SDK.
+//   node scripts/excel.mjs --openxml
 
 import { deepStrictEqual, strictEqual } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -27,7 +29,8 @@ import {
 } from "../dist/index.mjs"
 
 const selfTest = process.argv[2] === "--self-test"
-if (!selfTest && process.platform !== "win32") {
+const sdk = process.argv[2] === "--openxml"
+if (!selfTest && !sdk && process.platform !== "win32") {
   throw new Error("Native Excel checks require Windows. Use --self-test to check fixtures only.")
 }
 
@@ -79,6 +82,17 @@ try {
   }
   if (selfTest) {
     console.log("Fixture checks passed. Microsoft Excel was not run.")
+  } else if (sdk) {
+    const project = join(work, "openxml")
+    cpSync(new URL("./fixtures/openxml/", import.meta.url), project, { recursive: true })
+    const inputs = Object.keys(files).map((id) => join(work, id + ".xlsx"))
+    const result = spawnSync("dotnet", ["run", "--project", project, "--", ...inputs], {
+      stdio: "inherit",
+    })
+    if (result.error) throw result.error
+    if (result.status !== 0) throw new Error("Open XML SDK validation failed")
+    for (const id of Object.keys(files)) await verify(join(work, id + ".sdk.xlsx"), 5)
+    console.log("Open XML SDK checks passed. Microsoft Excel was not run.")
   } else {
     const script = fileURLToPath(new URL("./fixtures/check-excel.vbs", import.meta.url))
     const result = spawnSync("cscript.exe", ["//Nologo", script, work, ...Object.keys(files)], {

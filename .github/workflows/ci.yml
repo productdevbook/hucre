@@ -94,6 +94,24 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run test
 
+  openxml:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: node scripts/excel.mjs --openxml
+
   libreoffice:
     # Every other test reads hucre's output back with hucre. #687 shipped
     # writeOdsStream packages that unzip, 7z and hucre's own reader all
