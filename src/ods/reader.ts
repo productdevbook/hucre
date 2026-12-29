@@ -152,21 +152,8 @@ function parseDataStyles(autoStyles: XmlElement): Map<string, string> {
     const name = child.attrs["style:name"]
     if (!name) continue
 
-    let code: string | undefined
-    if (local === "number-style") {
-      code = serializeDataStyleChildren(child, "number")
-    } else if (local === "percentage-style") {
-      code = serializeDataStyleChildren(child, "percentage")
-    } else if (local === "currency-style") {
-      code = serializeDataStyleChildren(child, "currency")
-    } else if (local === "date-style") {
-      code = serializeDataStyleChildren(child, "date")
-    } else if (local === "text-style") {
-      code = serializeDataStyleChildren(child, "text")
-    } else if (local === "time-style") {
-      const truncate = child.attrs["number:truncate-on-overflow"]
-      code = serializeDataStyleChildren(child, "time", truncate === "false")
-    }
+    if (!/^(number|percentage|currency|date|text|time)-style$/.test(local)) continue
+    const code = serializeDataStyleChildren(child)
     if (!code) continue
     out.set(name, code)
 
@@ -216,10 +203,8 @@ function parseDataStyles(autoStyles: XmlElement): Map<string, string> {
  * `#,#00`.
  */
 function integerPattern(minInteger: number, grouping: boolean): string {
-  if (!grouping) return minInteger <= 0 ? "#" : "0".repeat(minInteger)
-  if (minInteger <= 0) return "#,###"
   const mandatory = "0".repeat(minInteger)
-  return minInteger >= 3 ? `#,${mandatory}` : `#,${"#".repeat(3 - minInteger)}${mandatory}`
+  return grouping ? "#," + mandatory.padStart(3, "#") : mandatory || "#"
 }
 
 function formatCount(raw: string | undefined, fallback: number): number {
@@ -228,11 +213,13 @@ function formatCount(raw: string | undefined, fallback: number): number {
   return Number.isFinite(n) ? Math.min(Math.max(n, 0), MAX_REPEAT_COUNT) : fallback
 }
 
-function serializeDataStyleChildren(
-  el: XmlElement,
-  kind: "number" | "percentage" | "currency" | "date" | "time" | "text",
-  bracketDuration = false,
-): string {
+function directText(el: XmlElement): string {
+  return el.children.filter((c) => typeof c === "string").join("")
+}
+
+function serializeDataStyleChildren(el: XmlElement): string {
+  const bracketDuration =
+    el.local === "time-style" && el.attrs["number:truncate-on-overflow"] === "false"
   let out = ""
   for (const child of el.children) {
     if (typeof child === "string") continue
@@ -283,17 +270,10 @@ function serializeDataStyleChildren(
     } else if (local === "text-content") {
       // The placeholder for the cell's own text — Excel's `@`.
       out += "@"
-    } else if (local === "currency-symbol") {
-      const text = child.children.filter((c: unknown) => typeof c === "string").join("")
-      out += `"${text}"`
-    } else if (local === "text") {
-      const text = child.children.filter((c: unknown) => typeof c === "string").join("")
-      // Single-character separators stay bare; longer literals get quoted.
-      if (text.length === 1 && /[\s\-/:.,()%]/.test(text)) {
-        out += text
-      } else {
-        out += `"${text}"`
-      }
+    } else if (local === "currency-symbol" || local === "text") {
+      const text = directText(child)
+      // Currency symbols and multi-character literals need quotes.
+      out += local === "text" && /^[\s\-/:.,()%]$/.test(text) ? text : `"${text}"`
     } else if (local === "year") {
       out += long ? "yyyy" : "yy"
     } else if (local === "month") {
@@ -317,10 +297,12 @@ function serializeDataStyleChildren(
       out += "AM/PM"
     }
   }
-  if (kind === "percentage" && !out.endsWith("%")) out += "%"
-  // ODS time elements may emit elapsed-hour brackets via the writer; if the
-  // reader detects truncate-on-overflow=false, surface the bracket form.
+  if (el.local === "percentage-style" && !out.endsWith("%")) out += "%"
   return out
+}
+
+function odsColor(value: string) {
+  return { rgb: value.replace(/^#/, "").toUpperCase() }
 }
 
 /** Convert a parsed ODS style def into a CellStyle */
@@ -332,21 +314,14 @@ function odsStyleToCellStyle(def: OdsStyleDef): CellStyle {
     if (def.bold) style.font.bold = true
     if (def.italic) style.font.italic = true
     if (def.fontSize) style.font.size = def.fontSize
-    if (def.fontColor) {
-      // Strip '#' prefix for the rgb field
-      const hex = def.fontColor.startsWith("#") ? def.fontColor.slice(1) : def.fontColor
-      style.font.color = { rgb: hex.toUpperCase() }
-    }
+    if (def.fontColor) style.font.color = odsColor(def.fontColor)
   }
 
   if (def.backgroundColor) {
-    const hex = def.backgroundColor.startsWith("#")
-      ? def.backgroundColor.slice(1)
-      : def.backgroundColor
     style.fill = {
       type: "pattern",
       pattern: "solid",
-      fgColor: { rgb: hex.toUpperCase() },
+      fgColor: odsColor(def.backgroundColor),
     }
   }
 
@@ -849,7 +824,7 @@ function parseMetaXml(xml: string): Partial<WorkbookProperties> {
   for (const child of meta.children) {
     if (typeof child === "string") continue
     const local = child.local
-    const text = child.children.filter((c: unknown) => typeof c === "string").join("")
+    const text = directText(child)
 
     switch (local) {
       case "title":
