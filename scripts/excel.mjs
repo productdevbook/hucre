@@ -41,14 +41,18 @@ const label = { value: "Price & <Tax>", style: { font: { bold: true } } }
 const price = { value: 12.5, style: { numFmt: "0.00" } }
 const total = { formula: "B1*C1", value: 37.5 }
 
+// Excel's OOXML escape syntax must survive as literal formula output.
+const literal = { formula: '"_"&"x0041_"', value: "_x0041_" }
+
 async function fixtures() {
-  const row = [label, price, 3, total]
+  const row = [label, price, 3, total, literal]
   const cells = new Map([
     ["0,0", label],
     ["0,1", price],
     ["0,3", { ...total, formulaResult: total.value }],
+    ["0,4", { ...literal, formulaResult: literal.value }],
   ])
-  const rows = [[label.value, price.value, 3, total.value]]
+  const rows = [[label.value, price.value, 3, total.value, literal.value]]
   const writer = new XlsxStreamWriter({ name })
   writer.addRow(row)
   const charts = [
@@ -74,7 +78,13 @@ async function fixtures() {
 async function verify(path, quantity, id) {
   const bytes = readFileSync(path)
   const expected = [
-    [id === "edited" ? "Edited & <Tax>" : label.value, 12.5, quantity, 12.5 * quantity],
+    [
+      id === "edited" ? "Edited & <Tax>" : label.value,
+      12.5,
+      quantity,
+      12.5 * quantity,
+      literal.value,
+    ],
   ]
   const { sheets } = await readXlsx(bytes, { readStyles: true })
   strictEqual(sheets.length, 1)
@@ -89,6 +99,7 @@ async function verify(path, quantity, id) {
   strictEqual(sheet.cells.get("0,1").style.numFmt, "0.00")
   strictEqual(sheet.cells.get("0,3").formula, "B1*C1")
   strictEqual(sheet.cells.get("0,3").formulaResult, 12.5 * quantity)
+  strictEqual(sheet.cells.get("0,4").formulaResult, literal.value)
   deepStrictEqual(await Array.fromAsync(streamXlsxRows(bytes), (row) => row.values), expected)
   console.log("  verified", path)
 }

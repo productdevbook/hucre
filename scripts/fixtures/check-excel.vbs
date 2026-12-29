@@ -64,6 +64,7 @@ Sub CheckBook(book, quantity, kind)
   If sheet.Range("B1").Value2 <> 12.5 Then Err.Raise 516, , "Price changed"
   If sheet.Range("B1").NumberFormat <> "0.00" Then Err.Raise 517, , "Format changed"
   If sheet.Range("C1").Value2 <> quantity Then Err.Raise 518, , "Quantity changed"
+  If sheet.Range("E1").Value2 <> "_x0041_" Then Err.Raise 523, , "Literal text changed"
   If sheet.Range("D1").Formula <> "=B1*C1" Then Err.Raise 519, , "Formula changed"
   If sheet.Range("D1").Value2 <> 12.5 * quantity Then Err.Raise 520, , "Total changed"
 End Sub
