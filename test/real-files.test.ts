@@ -457,6 +457,9 @@ describe("workbooks written by Excel, not by this test suite", () => {
     })
 
     it("keeps the chart sheet as a tab, so the indices are Excel's", async () => {
+      // ECMA-376 Part 1 §18.2.20 includes multiple sheet kinds in <sheets>.
+      // Under §18.2.19, r:id identifies the part. Here the chart precedes
+      // the worksheet in workbook order despite its higher sheetId.
       // Skipping it would renumber every sheet after it, which is a
       // quieter kind of wrong than throwing.
       const wb = await readXlsx(bytes("excel-chartsheet.xlsx"))
@@ -537,6 +540,8 @@ describe("workbooks written by Excel, not by this test suite", () => {
   // See #601.
   describe("excel-styleonly.xlsx", () => {
     it("#601 — reads the row formats Excel wrote", async () => {
+      // ECMA-376 Part 1 §18.3.1.73 applies row style s when customFormat
+      // is set. Rows 3 and 4 carry both attributes without any <c> children.
       const wb = await readXlsx(bytes("excel-styleonly.xlsx"), { readStyles: true })
       const rowDefs = wb.sheets[0]!.rowDefs!
 

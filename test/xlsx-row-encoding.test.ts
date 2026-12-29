@@ -38,6 +38,8 @@ it("serializes resolved rows before reading subsequent data, including auto widt
     createStylesCollector(),
     strings,
   )
+  // ECMA-376 Part 1 §18.3.1.35 bounds dimension by used cells. Row
+  // 10002 has a row index (§18.3.1.73) and height but contains no cell.
   expect(xml).toContain('<dimension ref="A1:A10000"/>')
   expect(xml).toContain(`width="${calculateColumnWidth([longText])}"`)
   expect(xml.match(/<row r="\d+"/g)).toEqual([
@@ -95,6 +97,8 @@ it("writes collapsed columns and range styles consistently before row styles", a
     const xml = new TextDecoder().decode(
       await new ZipReader(bytes).extract("xl/worksheets/sheet1.xml"),
     )
+    // ECMA-376 Part 1 §18.3.1.13 places collapsed on the column
+    // range identified by min and max.
     expect(xml).toMatch(/<col min="1" max="1" [^>]*collapsed="(?:1|true)"/)
   }
 })

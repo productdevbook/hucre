@@ -23,6 +23,8 @@ function source(bytes: Uint8Array, size = 1) {
 it("reads SST entries split at every UTF-8 byte, including rich text and escapes", async () => {
   const xml =
     '\ufeff<?xml version="1.0"?><x:sst><x:si><x:t>𝄞İ&amp;東京_x000A_</x:t></x:si><x:si><x:r><x:rPr><x:b/></x:rPr><x:t>bold</x:t></x:r><x:r><x:t><![CDATA[<>]]></x:t></x:r></x:si><x:si/><ext><si/></ext></x:sst>'
+  // ECMA-376 Part 1 §18.4.9 collects <si> items under <sst>. A single
+  // item (§18.4.8) can contain plain text or multiple rich runs (§18.4.4).
   const entries = await parseSharedStringsStream(source(enc.encode(xml)))
   expect(entries).toEqual(["𝄞İ&東京\n", parseSharedStrings(xml)[1], ""])
   expect(entries.map((entry) => (typeof entry === "string" ? { text: entry } : entry))).toEqual(

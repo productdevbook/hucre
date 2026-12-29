@@ -22,6 +22,8 @@ describe("XlsxStreamWriter formula caches are office-compatible", () => {
     const sheetXml = new TextDecoder().decode(
       await new ZipReader(bytes).extract("xl/worksheets/sheet1.xml"),
     )
+    // ECMA-376 Part 1 §18.3.1.96 stores the last calculated result in
+    // <v>. The cell type (§18.18.11) distinguishes str, b and e.
     expect(sheetXml).toContain('<c r="A1" t="str">')
     expect(sheetXml).toContain('<c r="B1" t="b">')
     expect(sheetXml).toContain('<c r="C1" t="e">')

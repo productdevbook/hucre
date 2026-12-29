@@ -100,6 +100,8 @@ describe("streamXlsxRows with cellTypes", () => {
 
     const [row] = await streamed(bytes, { cellTypes: true })
 
+    // ECMA-376 Part 1 §18.3.1.4 separates the cell type t from its
+    // value and formula. G1 and J1 have identical text but different types.
     expect(row.values[6]).toBe("#N/A")
     expect(row.types![6]).toBe("error")
     expect(row.values[9]).toBe("#N/A")
@@ -165,6 +167,8 @@ describe("streamXlsxRows with cellTypes", () => {
     const [row] = await streamed(bytes, { cellTypes: true })
     const sheet = (await readXlsx(bytes, { sparse: true })).sheets[0]!
 
+    // ECMA-376 Part 1 §18.3.1.40 lets B1 refer to the shared formula
+    // by si. CT_Cell in §A.2 makes <v> optional independently of <f>.
     expect(row.types).toEqual(["formula", "formula", "formula", "formula"])
     for (let col = 0; col < 4; col++) {
       expect(sheet.cells?.get(`0,${col}`)?.type).toBe("formula")
@@ -236,6 +240,8 @@ describe("inline phonetic runs", () => {
     '<c r="C1" t="inlineStr"><is><t>尾</t></is></c></row>'
 
   it("keeps pronunciation hints out of worksheet values", async () => {
+    // ECMA-376 Part 1 §18.3.1.53 places inline text in <is>. Each
+    // <rPh> (§18.4.6) annotates a span of the base text with pronunciation.
     const sheet = (await readXlsx(await workbook(xml))).sheets[0]!
     expect(sheet.rows).toEqual([values])
     expect(sheet.cells?.get("0,1")?.richText).toEqual([{ text: "大" }, { text: "阪" }])
