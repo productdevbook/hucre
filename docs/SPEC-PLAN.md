@@ -39,27 +39,63 @@ with licensed Excel, VBScript and labels `self-hosted`, `Windows`, `X64` and
 `HUCRE_EXCEL_RUNNER=true` only when available. The job runs on pushes
 only. A skipped job leaves `allJobsPassed` false.
 
-## Snapshot at 3c79037
+## Following a finding back to a file
 
-[CI run 52491456364](https://github.com/productdevbook/hucre/actions/runs/52491456364)
-recorded 49 of 49 selected clauses passing from 45 tests and 52 mappings.
-The [report](https://github.com/productdevbook/hucre/actions/runs/52491456364/artifacts/18132606615)
-contains 144 valid XLSX parts, one excluded VML drawing and 15 valid ODS
-parts. The [desktop samples](https://github.com/productdevbook/hucre/actions/runs/52491456364/artifacts/18132430984)
+The inventory command uses Bun to load the repository ZIP and XML readers
+before a build. It records file paths, XML parts and owner tags without
+copying cell values. In each `*-review.json`, one entry groups a kind and
+name with the types declaring it and the observed examples. A matching
+local name cannot establish which type applied to the original XML.
+Comments, character data and foreign SpreadsheetML lookalikes are excluded.
+
+The behavior report (`clauses.json`, schema version 2) groups tests from
+different files under a single standard and clause number. Citations
+include the file path and line numbers. All mapped assertions must pass.
+`xlsx-links.json` records internal targets, external link counts and
+note anchors per package. A VML drawing still falls outside XSD validation.
+Its comment references and grid bounds have separate checks.
+
+## Snapshot at 6e85c9f
+
+[CI run 52506374652](https://github.com/productdevbook/hucre/actions/runs/52506374652)
+recorded 61 of 61 selected clauses passing from 60 tests and 73 mappings.
+The [report](https://github.com/productdevbook/hucre/actions/runs/52506374652/artifacts/18139121078)
+contains 164 valid XLSX parts, one excluded VML drawing and 15 valid ODS
+parts. The [desktop samples](https://github.com/productdevbook/hucre/actions/runs/52506374652/artifacts/18137313436)
 still need an Excel run. CI artifacts expire. Use the same workflow to
 regenerate the evidence.
 
 | Schema                 |       Source mentions | No match | In fixtures without a match | Distinct names to investigate |
 | ---------------------- | --------------------: | -------: | --------------------------: | ----------------------------: |
-| SpreadsheetML          | 1,317 / 2,117 (62.2%) |      800 |                          30 |                            22 |
+| SpreadsheetML          | 1,326 / 2,117 (62.6%) |      791 |                          21 |                            15 |
 | ODF spreadsheet subset |     156 / 377 (41.4%) |      221 |                           8 |                             8 |
+
+## What a missing name means in practice
+
+At `6e85c9f`, we saved each of the 27 XLSX fixtures with `openXlsx` and
+`saveXlsx`, using sparse mode for `excel-sparse.xlsx`. A separate XML
+reader compared the original and saved attribute values by part and
+owner tag. Each count below is the number of source parts with that
+attribute. Several attributes may occur in one part.
+
+| Attributes                                                                                      | Observed on save                                                                                                                                                                                                                                      |
+| ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `activeCell`, `tabSelected`, `zoomToFit`                                                        | Matched in 7/7, 10/10 and 1/1 parts respectively. The chart sheet carries the last example.                                                                                                                                                           |
+| `firstSheet`, `tabRatio`, `minimized`, the scroll and sheet tab flags, `autoFilterDateGrouping` | All seven matched in each of six workbooks. A view can preserve attributes generically even if a literal source search misses them.                                                                                                                   |
+| `filterPrivacy`, `defaultThemeVersion`                                                          | Matched in 21/21 workbooks. This checks stored flags only.                                                                                                                                                                                            |
+| `outlineLevelRow`, `outlineLevelCol`, `quotePrefix`, `pivotButton`                              | These samples contained only zeroes. The writer omitted them. [Outline tests](../test/roundtrip-sheet-format.test.ts) and [quoted text tests](../test/xlsx-quote-prefix.test.mjs) exercise nonzero cases. An enabled pivot button remains unverified. |
+| `fileVersion` and its producer fields                                                           | Omitted from all 21 workbooks that supplied them.                                                                                                                                                                                                     |
+
+The following list keeps the original investigation topics from `3c79037`.
+The [fixture tests](../test/real-files.test.ts) now exercise edits to
+the Excel and openpyxl view examples.
 
 A name such as `tabSelected` occurs under more than one schema type.
 Check its XML parent before assigning a gap to a feature. For each
 candidate compare a freshly generated export and a saved edit of an
 existing file. An opaque part may survive the edit without parser support.
 
-| Review first            | Candidates from the reports                                                                                                                                             | Observable behavior                                                                                            |
+| Original candidates     | Candidates from the reports                                                                                                                                             | Observable behavior                                                                                            |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | Text and dates          | `quotePrefix`, `table:null-year`                                                                                                                                        | Compare the stored type and displayed text of a leading-zero identifier and a two-digit year.                  |
 | Formula evaluation      | `table:calculation-settings`, `table:automatic-find-labels`, `table:case-sensitive`, `table:maximum-difference`, `table:use-regular-expressions`, `table:use-wildcards` | Recalculate in Calc and compare the results with the original after changing one precedent.                    |
@@ -109,8 +145,8 @@ values independently of Hücre's output.
 | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | OOXML markup compatibility, [ECMA-376 Part 3][ecma]               | [Worksheet branch selection](../test/xlsx-alternate-content.test.ts) checks choices and fallbacks in both readers.                         | Check alternate content outside worksheets and account for extension namespaces before broadening the supported set.                                                              |
 | SpreadsheetML styles and DrawingML                                | [Bubble chart edit](../scripts/office-roundtrip.mjs) checks references and color in Calc and ONLYOFFICE using a converted scatter fixture. | Compare rendered bubble sizes and displayed format overrides before and after a value edit in Excel and Calc.                                                                     |
-| [ODF 1.3 Part 3][odf-schema]                                      | [Local names](../test/ods-named-ranges.test.ts) and [column styles](../test/ods-column-default-style.test.ts)                              | Preserve a relative range with a non-A1 base. Verify a column inheriting a named style from styles.xml after an unrelated edit.                                                   |
-| [OpenFormula, ODF 1.3 Part 4][formula]                            | [Calc recalculation](../scripts/libreoffice.mjs) checks quoted sheet names, a global name and two local names after a quantity edit.       | Check formula names and references across sheet renames, including an escaped apostrophe.                                                                                         |
+| [ODF 1.3 Part 3][odf-schema]                                      | [Local names](../test/ods-named-ranges.test.ts) and [column styles](../test/ods-column-default-style.test.ts)                              | Verify a multi-level parent style chain, including a child overriding the parent’s number format.                                                                                 |
+| [OpenFormula, ODF 1.3 Part 4][formula]                            | [Calc recalculation](../scripts/libreoffice.mjs) checks quoted sheets, local and global names and B2-relative references after edits.      | Check formula names and references across sheet renames, including an escaped apostrophe.                                                                                         |
 | [Excel implementation notes][office] and [MS-XLSX formulas][xlsx] | [Dynamic array metadata](../test/formulas-advanced.test.ts) and [future prefixes](../test/formula-future-prefix.test.ts)                   | Recalculate a dynamic array in desktop Excel with a blocked spill, then clear the obstruction. Check the error, recovered range, saved values and any repair log after reopening. |
 
 ## Application evidence

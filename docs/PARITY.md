@@ -90,6 +90,22 @@ outline properties, sparklines, text boxes, background images, images,
 document properties, named ranges, the 1904 date system, workbook
 protection, theme colours, Excel 2024 checkboxes, and encryption.
 
+### Editing a workbook with multiple windows
+
+`openXlsx` and `saveXlsx` retain the workbook window attributes and
+worksheet view attributes, panes and selections for each window. The
+editable fields describe window zero. Changing the split or freeze
+coordinates discards the old pane selections in that window. Changing
+the active tab updates its selection. A fresh export has no saved window
+state. Extension attributes and pivot selections are outside this model.
+Edits preserve `workbookPr.filterPrivacy` and `defaultThemeVersion`.
+Keeping the flag does not scrub personal information. The public date
+system still controls `date1904`. Producer version fields are omitted.
+
+A cell format can carry `quotePrefix: true`. The string itself contains
+no extra apostrophe. A plain cell and a quoted one may point to a single
+shared string. The shared table reports both total uses and unique entries.
+
 ### Formula results are write-only in practice
 
 `writeXlsx` writes the `formulaResult` you give it into `<v>`, so the
@@ -825,9 +841,10 @@ Workbook and sheet-local ranges use `<table:named-expressions>`.
 A local block belongs to the table identified by `NamedRange.scope`.
 Names on different sheets may share a spelling. A sheet filter leaves
 the name inventory intact. The writer omits a local name if its owner
-is absent. It anchors local relative references at the owner's A1.
-Other base cells and formula names (`<table:named-expression>`) are
-outside the model.
+is absent. `NamedRange.baseCell` preserves non-default relative bases,
+for example `Data!$B$2`. When omitted, local relative references use
+the owning sheet's A1 and workbook references use the target sheet's
+A1. Formula names (`<table:named-expression>`) are outside the model.
 
 Number format is carried, but not every Excel code has an ODF spelling.
 These do not survive intact. Every row was measured through the round
@@ -871,18 +888,14 @@ through `<number:scientific-number>`. They did not until it was written:
 the code fell through to the plain-number branch, so `0.00E+00` became
 `0.00` and the file displayed a plain decimal in LibreOffice too.
 
-The reader opens `content.xml` and `meta.xml`. It does not open
-`styles.xml` or `settings.xml`, which is where LibreOffice keeps named and
-default cell styles and all page setup — so a LibreOffice-authored file
-reads back with its direct formatting only.
-
-A column's `table:default-cell-style-name` _is_ read, and fills in for
-cells that name no style of their own. That matters because LibreOffice
-puts a column's number format there rather than on the cells: without it
-a LibreOffice document came back with its values and none of its formats.
-A column pointing at a named style — `"Default"`, which it writes on the
-columns it did not format — still resolves to nothing, for the reason
-above.
+With `readStyles: true`, the ODS reader opens `styles.xml` when present
+and resolves common cell and number styles. Automatic styles in
+`content.xml` take precedence. An explicit cell style wins over the row
+default, which wins over the column default. Repeated cells inherit each
+destination column's format. Trailing empty cells with the Calc
+`Default` style are treated as padding. A saved edit carries supported
+formatting on the cells. It does not preserve style names, parent style
+chains, page setup or settings.xml.
 
 See [What ODS carries](../README.md#what-ods-carries) for the consequences
 worth knowing before relying on it.
