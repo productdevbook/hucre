@@ -1,3 +1,5 @@
+import { parseFont } from "./font-reader"
+export { applyFontProp } from "./font-reader"
 // ── Shared Strings Parser ─────────────────────────────────────────────
 // Parses xl/sharedStrings.xml — the Shared String Table (SST).
 
@@ -77,7 +79,7 @@ function parseSiElement(si: XmlElement): StringTableEntry {
       if (rLocal === "t") {
         runText = extractText(rChild)
       } else if (rLocal === "rPr") {
-        font = parseRunProperties(rChild)
+        font = parseFont(rChild)
       }
     }
 
@@ -95,78 +97,4 @@ function parseSiElement(si: XmlElement): StringTableEntry {
 /** Extract text content from a <t> element, respecting xml:space="preserve" */
 function extractText(tElement: XmlElement): string {
   return tElement.text ?? ""
-}
-
-/** Parse <rPr> (Run Properties) into a FontStyle */
-function parseRunProperties(rPr: XmlElement): FontStyle {
-  const font: FontStyle = {}
-
-  for (const child of rPr.children) {
-    if (typeof child === "string") continue
-    const local = child.local
-
-    applyFontProp(font, local, child.attrs)
-  }
-  return font
-}
-
-/** Both shared and inline strings use the same rich-text run properties. */
-export function applyFontProp(font: FontStyle, local: string, attrs: Record<string, string>): void {
-  switch (local) {
-    case "b":
-      font.bold = attrs["val"] !== "0" && attrs["val"] !== "false"
-      break
-    case "i":
-      font.italic = attrs["val"] !== "0" && attrs["val"] !== "false"
-      break
-    case "u": {
-      const val = attrs["val"]
-      if (val === "double") font.underline = "double"
-      else if (val === "singleAccounting") font.underline = "singleAccounting"
-      else if (val === "doubleAccounting") font.underline = "doubleAccounting"
-      else font.underline = true
-      break
-    }
-    case "strike":
-      font.strikethrough = attrs["val"] !== "0" && attrs["val"] !== "false"
-      break
-    case "sz":
-      if (attrs["val"]) font.size = Number(attrs["val"])
-      break
-    case "rFont":
-      if (attrs["val"]) font.name = attrs["val"]
-      break
-    case "color":
-      font.color = {}
-      if (attrs["rgb"]) {
-        // Strip the alpha channel positionally, matching styles.ts. A `replace(/^FF/, "")`
-        // here mangled anything that merely started with FF: the 6-digit
-        // "FF0000" became "0000", and a non-opaque "80FF0000" kept its
-        // alpha, violating Color.rgb's "hex RGB without '#'". The same
-        // run parsed differently depending on whether it lived in
-        // sharedStrings.xml or an inline <is>.
-        const raw = attrs["rgb"]
-        font.color.rgb = raw.length === 8 ? raw.slice(2) : raw
-      }
-      if (attrs["theme"]) font.color.theme = Number(attrs["theme"])
-      if (attrs["tint"]) font.color.tint = Number(attrs["tint"])
-      if (attrs["indexed"]) font.color.indexed = Number(attrs["indexed"])
-      break
-    case "vertAlign":
-      if (attrs["val"] === "superscript" || attrs["val"] === "subscript") {
-        font.vertAlign = attrs["val"]
-      }
-      break
-    case "family":
-      if (attrs["val"]) font.family = Number(attrs["val"])
-      break
-    case "charset":
-      if (attrs["val"]) font.charset = Number(attrs["val"])
-      break
-    case "scheme":
-      if (attrs["val"] === "major" || attrs["val"] === "minor" || attrs["val"] === "none") {
-        font.scheme = attrs["val"]
-      }
-      break
-  }
 }

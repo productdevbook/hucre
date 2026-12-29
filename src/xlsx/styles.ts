@@ -1,3 +1,4 @@
+import { parseFont, parseColor } from "./font-reader"
 // ── Styles Parser ────────────────────────────────────────────────────
 // Parses xl/styles.xml — number formats, fonts, fills, borders, cell XFs.
 
@@ -200,81 +201,6 @@ function parseFonts(el: XmlElement, fonts: FontStyle[]): void {
   }
 }
 
-function parseFont(el: XmlElement): FontStyle {
-  const font: FontStyle = {}
-
-  for (const child of el.children) {
-    if (typeof child === "string") continue
-    const local = child.local
-
-    switch (local) {
-      case "b":
-        font.bold = child.attrs["val"] !== "0" && child.attrs["val"] !== "false"
-        break
-      case "i":
-        font.italic = child.attrs["val"] !== "0" && child.attrs["val"] !== "false"
-        break
-      case "u": {
-        const val = child.attrs["val"]
-        if (val === "double") font.underline = "double"
-        else if (val === "singleAccounting") font.underline = "singleAccounting"
-        else if (val === "doubleAccounting") font.underline = "doubleAccounting"
-        else font.underline = true
-        break
-      }
-      case "strike":
-        font.strikethrough = child.attrs["val"] !== "0" && child.attrs["val"] !== "false"
-        break
-      case "sz":
-        if (child.attrs["val"]) font.size = Number(child.attrs["val"])
-        break
-      case "name":
-        if (child.attrs["val"]) font.name = child.attrs["val"]
-        break
-      case "color":
-        font.color = parseColor(child)
-        break
-      case "vertAlign":
-        if (child.attrs["val"] === "superscript" || child.attrs["val"] === "subscript") {
-          font.vertAlign = child.attrs["val"]
-        }
-        break
-      case "family":
-        if (child.attrs["val"]) font.family = Number(child.attrs["val"])
-        break
-      case "charset":
-        if (child.attrs["val"]) font.charset = Number(child.attrs["val"])
-        break
-      case "scheme":
-        if (
-          child.attrs["val"] === "major" ||
-          child.attrs["val"] === "minor" ||
-          child.attrs["val"] === "none"
-        ) {
-          font.scheme = child.attrs["val"]
-        }
-        break
-    }
-  }
-
-  return font
-}
-
-// ── Colors ───────────────────────────────────────────────────────────
-
-function parseColor(el: XmlElement): Color {
-  const color: Color = {}
-  if (el.attrs["rgb"]) {
-    // ARGB format — strip the alpha channel prefix (first 2 hex chars)
-    const rgb = el.attrs["rgb"]
-    color.rgb = rgb.length === 8 ? rgb.slice(2) : rgb
-  }
-  if (el.attrs["theme"]) color.theme = Number(el.attrs["theme"])
-  if (el.attrs["tint"]) color.tint = Number(el.attrs["tint"])
-  if (el.attrs["indexed"]) color.indexed = Number(el.attrs["indexed"])
-  return color
-}
-
 // ── Fills ────────────────────────────────────────────────────────────
 
 function parseFills(el: XmlElement, fills: FillStyle[]): void {
@@ -319,9 +245,9 @@ function parsePatternFill(el: XmlElement, absentPattern: FillPattern): FillStyle
     if (typeof child === "string") continue
     const local = child.local
     if (local === "fgColor") {
-      result.fgColor = parseColor(child)
+      result.fgColor = parseColor(child.attrs)
     } else if (local === "bgColor") {
-      result.bgColor = parseColor(child)
+      result.bgColor = parseColor(child.attrs)
     }
   }
 
@@ -343,7 +269,7 @@ function parseGradientFill(el: XmlElement): FillStyle {
         if (typeof stopChild === "string") continue
         const stopLocal = stopChild.local
         if (stopLocal === "color") {
-          stops.push({ position, color: parseColor(stopChild) })
+          stops.push({ position, color: parseColor(stopChild.attrs) })
         }
       }
     }
@@ -409,7 +335,7 @@ function parseBorderSide(el: XmlElement): BorderSide | undefined {
     if (typeof child === "string") continue
     const local = child.local
     if (local === "color") {
-      side.color = parseColor(child)
+      side.color = parseColor(child.attrs)
     }
   }
 

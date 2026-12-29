@@ -138,6 +138,7 @@ describe("parseStyles — fonts", () => {
 
   it("maps every underline token", () => {
     expect(font("<u/>").underline).toBe(true)
+    expect(font('<u val="none"/>').underline).toBe(false)
     expect(font('<u val="single"/>').underline).toBe(true)
     expect(font('<u val="double"/>').underline).toBe("double")
     expect(font('<u val="singleAccounting"/>').underline).toBe("singleAccounting")

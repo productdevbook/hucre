@@ -192,11 +192,8 @@ describe("parseSharedStrings — <rPr> underline", () => {
     expect(runFont('<u val="doubleAccounting"/>')?.underline).toBe("doubleAccounting")
   })
 
-  it('reads val="none" as underlined — a known lossy fallback', () => {
-    // <u val="none"/> is legal and means "not underlined", but the parser
-    // funnels every unrecognised token into `true`. Documented here so the
-    // behaviour is a deliberate choice rather than an accident.
-    expect(runFont('<u val="none"/>')?.underline).toBe(true)
+  it("keeps an explicit underline reset", () => {
+    expect(runFont('<u val="none"/>')?.underline).toBe(false)
   })
 })
 
