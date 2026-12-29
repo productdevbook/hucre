@@ -1,3 +1,7 @@
+import { openXlsx, saveXlsx } from "../src/xlsx/roundtrip"
+import { ZipReader } from "../src/zip/reader"
+import { parseXml } from "../src/xml/parser"
+import { findDescendant, childElements } from "../src/xml/tree"
 import { describe, expect, it } from "vitest"
 import { readFileSync } from "node:fs"
 import { read, readXls, readXlsb, readXlsx, streamXlsxRows } from "../src/index"
@@ -567,4 +571,47 @@ describe("workbooks written by Excel, not by this test suite", () => {
       expect(bytes(file).byteLength).toBeGreaterThan(1000)
     }
   })
+})
+
+async function editedPart(file: string, part: string) {
+  const book = await openXlsx(bytes(file))
+  book.sheets[0]!.rows[0]![0] = "Edited"
+  const zip = new ZipReader(await saveXlsx(book))
+  return parseXml(new TextDecoder().decode(await zip.extract(part)))
+}
+
+// ECMA-376 Part 1 §18.2.30. These attributes are carried as a group,
+// so a vocabulary search alone cannot demonstrate their preservation.
+it("retains openpyxl window controls across an edit", async () => {
+  const xml = await editedPart("openpyxl-styled.xlsx", "xl/workbook.xml")
+  expect(findDescendant(xml, "workbookView")?.attrs).toMatchObject({
+    minimized: "0",
+    showHorizontalScroll: "1",
+    showVerticalScroll: "1",
+    showSheetTabs: "1",
+    tabRatio: "600",
+    firstSheet: "0",
+    autoFilterDateGrouping: "1",
+  })
+})
+
+// ECMA-376 Part 1 §18.3.1.78 and §18.3.1.66. Excel leaves the active
+// cell implicit for the bottom-right pane in this frozen split.
+it("retains Excel pane selections and the implicit active cell after editing A1", async () => {
+  const xml = await editedPart("excel-layout.xlsx", "xl/worksheets/sheet1.xml")
+  const view = findDescendant(xml, "sheetView")!
+  expect(findDescendant(view, "pane")?.attrs).toMatchObject({
+    state: "frozenSplit",
+    topLeftCell: "B3",
+    activePane: "bottomRight",
+  })
+  expect(
+    childElements(view)
+      .filter((el) => el.local === "selection")
+      .map((el) => el.attrs),
+  ).toEqual([
+    { pane: "bottomLeft", activeCell: "A3", sqref: "A3" },
+    { pane: "topRight", activeCell: "B1", sqref: "B1" },
+    { pane: "bottomRight" },
+  ])
 })

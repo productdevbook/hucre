@@ -527,6 +527,19 @@ function testEvidence() {
   const ecma = "ECMA-376 Part 1"
   const odf = "ODF 1.3 Part 3"
   const inventory = [
+    [ecma, "18.2.30", "real-files", "retains openpyxl window controls across an edit"],
+    [
+      ecma,
+      "18.3.1.78",
+      "real-files",
+      "retains Excel pane selections and the implicit active cell after editing A1",
+    ],
+    [
+      ecma,
+      "18.3.1.66",
+      "real-files",
+      "retains Excel pane selections and the implicit active cell after editing A1",
+    ],
     [
       odf,
       "19.619",
