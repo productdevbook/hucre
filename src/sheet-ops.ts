@@ -1494,62 +1494,50 @@ function copyGridCells(
   const rowCount = source.endRow - source.startRow + 1
   const colCount = source.endCol - source.startCol + 1
 
-  // Ensure rows array is large enough for target
+  const { rows, cells } = sheet
   const targetEndRow = target.startRow + rowCount - 1
-  while (sheet.rows.length <= targetEndRow) {
-    sheet.rows.push([])
+  const targetEndCol = target.startCol + colCount - 1
+
+  // Caller-built grids may reuse a row array. Give each destination its
+  // own storage before writing, without indexing rows outside both ranges.
+  const seen = new Set<CellValue[]>()
+  for (let r = source.startRow; r <= source.endRow && r < rows.length; r++) {
+    if (r < target.startRow || r > targetEndRow) seen.add(rows[r])
   }
-
-  // Read all source values and cells first (to handle overlapping ranges)
-  const sourceValues: import("./_types").CellValue[][] = []
-  const sourceCells: (Cell | null)[][] = []
-
-  for (let r = 0; r < rowCount; r++) {
-    sourceValues.push([])
-    sourceCells.push([])
-    for (let c = 0; c < colCount; c++) {
-      const srcRow = source.startRow + r
-      const srcCol = source.startCol + c
-
-      // Read value
-      const row = sheet.rows[srcRow]
-      const value = row && srcCol < row.length ? row[srcCol] : null
-      const copiedValue = cloneValue(value)
-      sourceValues[r].push(copiedValue)
-
-      // Read cell
-      if (sheet.cells) {
-        const key = `${srcRow},${srcCol}`
-        const cell = sheet.cells.get(key)
-        const copy = cell ? cloneCell(cell, value, copiedValue) : null
-        if (cell && copy) carryOpenedValues(cell, value, copy)
-        sourceCells[r].push(copy)
-      } else {
-        sourceCells[r].push(null)
-      }
-    }
+  for (let r = target.startRow; r <= targetEndRow && r < rows.length; r++) {
+    const row = rows[r]
+    if (!row) rows[r] = []
+    else if (seen.has(row)) rows[r] = row.slice()
+    else seen.add(row)
   }
+  while (rows.length <= targetEndRow) rows.push([])
 
-  // Write values and cells to target
-  for (let r = 0; r < rowCount; r++) {
+  // Walk away from the overlap so a write never destroys a later read.
+  // This avoids two full rectangular buffers for values and styled cells.
+  const down = target.startRow > source.startRow
+  const right = target.startCol > source.startCol
+  for (let i = 0; i < rowCount; i++) {
+    const r = down ? rowCount - 1 - i : i
+    const srcRow = source.startRow + r
     const tgtRow = target.startRow + r
-    const row = sheet.rows[tgtRow]
-
-    for (let c = 0; c < colCount; c++) {
+    const from = rows[srcRow]
+    const to = rows[tgtRow]
+    while (to.length <= targetEndCol) to.push(null)
+    for (let j = 0; j < colCount; j++) {
+      const c = right ? colCount - 1 - j : j
+      const srcCol = source.startCol + c
       const tgtCol = target.startCol + c
-
-      // Extend row if needed
-      while (row.length <= tgtCol) row.push(null)
-      row[tgtCol] = sourceValues[r][c]
-
-      // Copy cell data
-      const srcCell = sourceCells[r][c]
-      if (srcCell) {
-        if (!sheet.cells) sheet.cells = new Map()
-        sheet.cells.set(`${tgtRow},${tgtCol}`, srcCell)
-      } else if (sheet.cells) {
-        sheet.cells.delete(`${tgtRow},${tgtCol}`)
-      }
+      const value = from && srcCol < from.length ? from[srcCol] : null
+      const copied = cloneValue(value)
+      to[tgtCol] = copied
+      if (!cells) continue
+      const cell = cells.get(`${srcRow},${srcCol}`)
+      const key = `${tgtRow},${tgtCol}`
+      if (cell) {
+        const copy = cloneCell(cell, value, copied)
+        carryOpenedValues(cell, value, copy)
+        cells.set(key, copy)
+      } else cells.delete(key)
     }
   }
 }
