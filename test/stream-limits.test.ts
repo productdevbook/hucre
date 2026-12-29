@@ -459,3 +459,24 @@ describe("STORE and fallback limits", () => {
     expect(stream.locked).toBe(false)
   })
 })
+
+it.each(["complete", "break", "bad range"])(
+  "releases a committed worksheet input on %s",
+  async (mode) => {
+    const bytes = await xlsxWithSheetData('<row r="1"><c r="A1"><v>5</v></c></row>')
+    const stream = streamOf(bytes, 32)
+    const rows = streamXlsxRows(stream, mode === "bad range" ? { range: "A1:B2:C3" } : {})
+    if (mode === "bad range") {
+      await expect(rows.next()).rejects.toThrow(ParseError)
+    } else {
+      let count = 0
+      for await (const row of rows) {
+        expect(row.values).toEqual([5])
+        count++
+        if (mode === "break") break
+      }
+      expect(count).toBe(1)
+    }
+    expect(stream.locked).toBe(false)
+  },
+)

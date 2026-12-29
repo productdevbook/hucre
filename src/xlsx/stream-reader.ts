@@ -603,7 +603,12 @@ async function resolveFromParts(
 }
 
 type PrepareResult =
-  | { mode: "stream"; wsStream: ReadableStream<Uint8Array>; meta: ResolvedMeta }
+  | {
+      mode: "stream"
+      zr: ZipStreamReader
+      wsStream: ReadableStream<Uint8Array>
+      meta: ResolvedMeta
+    }
   | { mode: "fallback"; data: Uint8Array }
 
 /**
@@ -645,7 +650,7 @@ async function prepareStreaming(
         if (!resolved) return { mode: "fallback", data: await zr.drainToBuffer(maxInputBytes) }
         if (entry.name === resolved.wsPath) {
           const wsStream = zr.entryStream(entry)
-          return { mode: "stream", wsStream, meta: resolved }
+          return { mode: "stream", zr, wsStream, meta: resolved }
         }
         await zr.skipEntry()
         continue
@@ -682,23 +687,27 @@ export async function* streamXlsxRows(
     // when the archive's structure rules out single-pass streaming.
     const prep = await prepareStreaming(input, options)
     if (prep.mode === "stream") {
-      let rangeFilter: RangeFilter | undefined
-      if (options?.range) rangeFilter = parseRangeFilter(options.range)
-      const maxRowsLimit =
-        typeof options?.maxRows === "number" && options.maxRows > 0 ? options.maxRows : 0
-      yield* parseWorksheetRowsStreaming(
-        prep.wsStream,
-        prep.meta.sharedStrings,
-        prep.meta.parsedStyles,
-        prep.meta.dateSystem,
-        options?.dates,
-        {
-          range: rangeFilter,
-          maxRows: maxRowsLimit > 0 ? maxRowsLimit : undefined,
-          cellTypes: options?.cellTypes,
-        },
-      )
-      return
+      try {
+        let rangeFilter: RangeFilter | undefined
+        if (options?.range) rangeFilter = parseRangeFilter(options.range)
+        const maxRowsLimit =
+          typeof options?.maxRows === "number" && options.maxRows > 0 ? options.maxRows : 0
+        yield* parseWorksheetRowsStreaming(
+          prep.wsStream,
+          prep.meta.sharedStrings,
+          prep.meta.parsedStyles,
+          prep.meta.dateSystem,
+          options?.dates,
+          {
+            range: rangeFilter,
+            maxRows: maxRowsLimit > 0 ? maxRowsLimit : undefined,
+            cellTypes: options?.cellTypes,
+          },
+        )
+        return
+      } finally {
+        await prep.zr.close()
+      }
     }
     data = prep.data
   }
