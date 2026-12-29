@@ -20,6 +20,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import {
+  readOds,
+  streamOdsRows,
   readXlsx,
   streamXlsxRows,
   writeOds,
@@ -131,6 +133,32 @@ try {
       console.log(`  ok   ${name}`)
     }
   }
+
+  // CSV formatting hides fractional seconds. Check the stored dates after
+  // Calc has parsed and re-encoded them, including a zero-padded year.
+  const dates = [[new Date("2026-01-03T11:22:33.123Z"), new Date("0099-02-14T01:02:03.456Z")]]
+  const ods = join(work, "dates.ods")
+  writeFileSync(ods, await writeOds({ sheets: [{ name: "Dates", rows: dates }] }))
+  const resave = spawnSync(
+    soffice,
+    [
+      `-env:UserInstallation=${pathToFileURL(join(work, "profile")).href}`,
+      "--headless",
+      "--norestore",
+      "--convert-to",
+      "ods",
+      "--outdir",
+      join(work, "resaved"),
+      ods,
+    ],
+    { stdio: "inherit" },
+  )
+  if (resave.error) throw resave.error
+  if (resave.status !== 0) throw new Error("Calc could not resave the ODS dates")
+  const saved = readFileSync(join(work, "resaved", "dates.ods"))
+  deepStrictEqual((await readOds(saved)).sheets[0].rows, dates)
+  deepStrictEqual(await Array.fromAsync(streamOdsRows(saved), (row) => row.values), dates)
+  console.log("  ok   Calc ODS dates via readOds and streamOdsRows")
 
   // Check the opposite direction with a producer independent of our writer.
   // Repeated text exercises shared string indices and escaped XML content.
