@@ -190,3 +190,13 @@ describe("streamXlsxRows over ReadableStream — true streaming (#77)", () => {
     expect(pulled()).toBeLessThan(bytes.length / 2)
   })
 })
+
+it("bounds the fallback prefix even when the worksheet could stream directly", async () => {
+  const bytes = await writeXlsx({ sheets: [{ name: "S", rows: [[1]] }] })
+  const { stream, pulled } = chunkedStream(bytes, 32)
+  await expect(collect(streamXlsxRows(stream, { maxInputBytes: 64 }))).rejects.toThrow(
+    /maxInputBytes/,
+  )
+  expect(pulled()).toBeLessThanOrEqual(128)
+  expect(stream.locked).toBe(false)
+})

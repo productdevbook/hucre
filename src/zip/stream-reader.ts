@@ -70,6 +70,8 @@ export interface ZipStreamEntry {
 export class ZipStreamReader {
   private reader: ReadableStreamDefaultReader<Uint8Array>
   private leftover: Uint8Array = EMPTY
+  private buffered = 0
+  private readonly inputLimit: number
   /** Raw chunks pulled from the source, retained for {@link drainToBuffer}. */
   private fallbackLog: Uint8Array[] | null = []
   /** Bytes of the current entry's body still to be consumed. */
@@ -79,7 +81,10 @@ export class ZipStreamReader {
   constructor(
     stream: ReadableStream<Uint8Array>,
     private readonly maxDecompressedBytes: number = MAX_DECOMPRESSED_BYTES,
+    maxInputBytes: number = MAX_INPUT_BYTES,
   ) {
+    this.inputLimit =
+      Number.isFinite(maxInputBytes) && maxInputBytes > 0 ? maxInputBytes : MAX_INPUT_BYTES
     this.reader = stream.getReader()
   }
 
@@ -89,7 +94,11 @@ export class ZipStreamReader {
     if (done || !value) {
       return null
     }
-    if (value.length) this.fallbackLog?.push(value)
+    if (this.fallbackLog && value.length) {
+      this.buffered += value.length
+      checkInputLimit(this.buffered, this.inputLimit)
+      this.fallbackLog.push(value)
+    }
     return value
   }
 
@@ -316,25 +325,19 @@ export class ZipStreamReader {
    * holds the whole archive, so it needs the same ceiling as the buffered
    * entry points.
    */
-  async drainToBuffer(maxBytes: number = MAX_INPUT_BYTES): Promise<Uint8Array> {
+  async drainToBuffer(maxBytes: number = this.inputLimit): Promise<Uint8Array> {
     if (!this.fallbackLog) {
       throw new ZipError("ZipStreamReader: cannot fall back after streaming started")
     }
     const cap = Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : MAX_INPUT_BYTES
     const chunks = this.fallbackLog
     this.fallbackLog = null
-    let total = 0
-    for (const c of chunks) total += c.length
+    let total = this.buffered
     try {
       // The first pull can already have supplied the entire archive.
       // Check the logged prefix as well as each subsequent chunk.
       for (;;) {
-        if (total > cap) {
-          throw new ParseError(
-            `Input stream exceeds the maximum of ${cap} bytes. ` +
-              "Raise `maxInputBytes` if the file really is this large.",
-          )
-        }
+        checkInputLimit(total, cap)
         const { value, done } = await this.reader.read()
         if (done) break
         total += value.length
@@ -387,4 +390,13 @@ function concat(chunks: Uint8Array[]): Uint8Array {
     off += c.length
   }
   return out
+}
+
+function checkInputLimit(total: number, cap: number): void {
+  if (total > cap) {
+    throw new ParseError(
+      `Input stream exceeds the maximum of ${cap} bytes. ` +
+        "Raise `maxInputBytes` if the file really is this large.",
+    )
+  }
 }

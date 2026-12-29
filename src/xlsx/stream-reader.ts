@@ -372,34 +372,6 @@ async function* parseWorksheetRowsStreaming(
 
 // ── Main streaming reader ───────────────────────────────────────────
 
-/**
- * Create an async iterable that yields rows one at a time.
- * Parses shared strings and styles upfront,
- * then streams worksheet rows via SAX parsing.
- *
- * Accepts Uint8Array, ArrayBuffer, or ReadableStream<Uint8Array>.
- * For ReadableStream input, the stream is buffered to read the ZIP
- * central directory, then the worksheet entry is stream-decompressed
- * and piped through the SAX parser in chunks.
- *
- * Honored {@link ReadOptions} fields:
- * - `sheet` — target sheet (number index or name). Default: first sheet.
- * - `dateSystem` — `"1900"` / `"1904"` / `"auto"`. Default: auto-detect.
- * - `dates` — `"serial"` yields date-formatted numbers as the serial
- *   rather than a `Date`. Default: `"date"`.
- * - `range` — A1-style range filter (e.g. `"B2:D10"`). Rows outside the
- *   row span are skipped; cells outside the column span are nulled out.
- *   Parsing stops once a row past the end-row is observed.
- * - `maxRows` — caps the number of rows yielded. Once the cap is hit the
- *   underlying ZIP/SAX stream is cancelled so no further work is done.
- * - `cellTypes` — adds `types` and `formulaResultTypes` to each row,
- *   holding what `readXlsx` reports as `Cell.type` and
- *   `Cell.formulaResultType` for the same cell.
- *
- * A row with no cell `readXlsx` would count — a `<row>` of style-only
- * cells, or of none — is not yielded and does not count toward `maxRows`;
- * `index` stays the row's own, so a gap is the signal.
- */
 // ── True streaming path (ReadableStream input) ───────────────────────
 // Parse ZIP local headers as bytes arrive, collect the small metadata
 // parts, and pipe the single target worksheet straight into the SAX
@@ -504,10 +476,9 @@ async function prepareStreaming(
   input: ReadableStream<Uint8Array>,
   options?: ReadOptions & { sheet?: number | string },
 ): Promise<PrepareResult> {
-  const zr = new ZipStreamReader(input, options?.maxDecompressedBytes)
+  const zr = new ZipStreamReader(input, options?.maxDecompressedBytes, options?.maxInputBytes)
   const tables = new Map<string, () => ReadableStream<Uint8Array>>()
   const parts = new Map<string, Uint8Array>()
-  const maxInputBytes = options?.maxInputBytes
   let resolved: ResolvedMeta | null = null
 
   // Anything that escapes this loop abandons the reader mid-archive. Without
@@ -519,10 +490,10 @@ async function prepareStreaming(
       if (!entry) {
         // Reached the central directory without streaming the target — fall
         // back so the buffered path handles resolution / "sheet not found".
-        return { mode: "fallback", data: await zr.drainToBuffer(maxInputBytes) }
+        return { mode: "fallback", data: await zr.drainToBuffer() }
       }
       if (!entry.streamable) {
-        return { mode: "fallback", data: await zr.drainToBuffer(maxInputBytes) }
+        return { mode: "fallback", data: await zr.drainToBuffer() }
       }
 
       if (isWorksheetEntry(entry.name)) {
@@ -530,7 +501,7 @@ async function prepareStreaming(
           resolved = await resolveFromParts(parts, tables, options)
           tables.clear()
         }
-        if (!resolved) return { mode: "fallback", data: await zr.drainToBuffer(maxInputBytes) }
+        if (!resolved) return { mode: "fallback", data: await zr.drainToBuffer() }
         if (entry.name === resolved.wsPath) {
           const wsStream = zr.entryStream(entry)
           return { mode: "stream", zr, wsStream, meta: resolved }
@@ -553,6 +524,34 @@ async function prepareStreaming(
   }
 }
 
+/**
+ * Create an async iterable that yields rows one at a time.
+ * Parses shared strings and styles upfront,
+ * then streams worksheet rows via SAX parsing.
+ *
+ * Accepts Uint8Array, ArrayBuffer, or ReadableStream<Uint8Array>.
+ * For sequential input, retain the ZIP prefix until the target worksheet
+ * can stream directly. If its metadata comes later, buffer the archive
+ * for random access. Both buffers are subject to maxInputBytes.
+ *
+ * Honored {@link ReadOptions} fields:
+ * - `sheet` — target sheet (number index or name). Default: first sheet.
+ * - `dateSystem` — `"1900"` / `"1904"` / `"auto"`. Default: auto-detect.
+ * - `dates` — `"serial"` yields date-formatted numbers as the serial
+ *   rather than a `Date`. Default: `"date"`.
+ * - `range` — A1-style range filter (e.g. `"B2:D10"`). Rows outside the
+ *   row span are skipped; cells outside the column span are nulled out.
+ *   Parsing stops once a row past the end-row is observed.
+ * - `maxRows` — caps the number of rows yielded. Once the cap is hit the
+ *   underlying ZIP/SAX stream is cancelled so no further work is done.
+ * - `cellTypes` — adds `types` and `formulaResultTypes` to each row,
+ *   holding what `readXlsx` reports as `Cell.type` and
+ *   `Cell.formulaResultType` for the same cell.
+ *
+ * A row with no cell `readXlsx` would count — a `<row>` of style-only
+ * cells, or of none — is not yielded and does not count toward `maxRows`;
+ * `index` stays the row's own, so a gap is the signal.
+ */
 export async function* streamXlsxRows(
   input: Uint8Array | ArrayBuffer | ReadableStream<Uint8Array>,
   options?: StreamXlsxOptions,
