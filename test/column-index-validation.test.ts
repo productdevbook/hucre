@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { cellRef, colToLetter, rangeRef } from "../src/xlsx/worksheet-writer"
+import { cellRef, colToLetter, rangeRef } from "../src/_cell-address"
 import { writeXlsx } from "../src/xlsx/writer"
 import { readXlsx } from "../src/xlsx/reader"
 import { InvalidArgumentError } from "../src/errors"

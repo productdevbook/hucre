@@ -5,12 +5,11 @@ import { writeXlsx } from "../src/xlsx/writer"
 import { writeContentTypes } from "../src/xlsx/content-types-writer"
 import { writeWorkbookXml, writeWorkbookRels, writeRootRels } from "../src/xlsx/workbook-writer"
 import { createStylesCollector } from "../src/xlsx/styles-writer"
+import { colToLetter, cellRef } from "../src/_cell-address"
 import {
   createSharedStrings,
   writeSharedStringsXml,
   writeWorksheetXml,
-  colToLetter,
-  cellRef,
 } from "../src/xlsx/worksheet-writer"
 import type { WriteSheet, CellStyle, CellValue } from "../src/_types"
 

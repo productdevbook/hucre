@@ -37,19 +37,16 @@ import { parseSax } from "../xml/parser"
 import { createStylesCollector } from "./styles-writer"
 import { parseStyles } from "./styles"
 import { BUILTIN_NUM_FMTS, BUILTIN_NUM_FMT_IDS } from "./builtin-num-fmts"
-import {
-  EXCEL_ERRORS,
-  createSharedStrings,
-  writeSharedStringsXml,
-  writeWorksheetXml,
-} from "./worksheet-writer"
+import { EXCEL_ERRORS } from "./worksheet-codes"
+import { createSharedStrings, writeSharedStringsXml, writeWorksheetXml } from "./worksheet-writer"
 import {
   FEATURE_PROPERTY_BAG_PART_PATH,
   FPB_PART_PATH,
   writeFeaturePropertyBagXml,
 } from "./feature-property-bag"
 import { METADATA_PART_PATH, writeMetadataXml } from "./metadata"
-import type { ResolvedCell, WorksheetResult } from "./worksheet-writer"
+import type { ResolvedCell } from "./row-resolution"
+import type { WorksheetResult } from "./worksheet-writer"
 import { writeDrawing } from "./drawing-writer"
 import type { DrawingResult } from "./drawing-writer"
 import { writeChart } from "./chart-writer"

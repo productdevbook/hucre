@@ -2,11 +2,11 @@
 // Re-exports existing utilities and adds new ones.
 
 import { parseRange as parseBounds } from "./_cell-ref"
-import { colToLetter } from "./xlsx/worksheet-writer"
+import { colToLetter } from "./_cell-address"
 
 // Re-export existing functions
 export { parseCellRef } from "./_cell-ref"
-export { colToLetter, cellRef, rangeRef } from "./xlsx/worksheet-writer"
+export { colToLetter, cellRef, rangeRef } from "./_cell-address"
 
 // ── New Utilities ──────────────────────────────────────────────────
 

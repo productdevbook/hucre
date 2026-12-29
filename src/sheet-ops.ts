@@ -12,7 +12,7 @@ import type {
 } from "./_types"
 import { parseCellRef } from "./xlsx/worksheet"
 import { parseRange, toRange, type RangeLike } from "./cell-utils"
-import { rangeRef } from "./xlsx/worksheet-writer"
+import { rangeRef } from "./_cell-address"
 import { cloneCellStyle } from "./_style"
 import { carryOpenedValues, rowValueAt } from "./_opened-values"
 import { InvalidArgumentError } from "./errors"

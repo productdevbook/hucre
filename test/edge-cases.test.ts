@@ -22,7 +22,7 @@ import {
   cloneSheet,
   moveSheet,
 } from "../src/sheet-ops"
-import { colToLetter } from "../src/xlsx/worksheet-writer"
+import { colToLetter } from "../src/_cell-address"
 import type {
   CellValue,
   WriteSheet,

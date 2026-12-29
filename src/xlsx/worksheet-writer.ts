@@ -1,15 +1,21 @@
 // ── Worksheet XML Writer ─────────────────────────────────────────────
 // Generates xl/worksheets/sheetN.xml for an XLSX package.
 
+import { cellRef, rangeRef } from "../_cell-address"
+import { EXCEL_ERRORS, paperSizeCode } from "./worksheet-codes"
+import {
+  resolveRows,
+  columnCellStyle,
+  hasRowAttributes,
+  type ReconcileCell,
+  type ResolvedCell,
+} from "./row-resolution"
 import { toRanges } from "../cell-utils"
 import type {
   AutoFilter,
   AutoFilterColumn,
   RowDef,
   WriteSheet,
-  Cell,
-  CellType,
-  CellValue,
   CellStyle,
   ColumnDef,
   ColumnRange,
@@ -19,19 +25,14 @@ import type {
   PageSetup,
   PageMargins,
   HeaderFooter,
-  PaperSize,
-  PaperSizeName,
   RichTextRun,
   FontStyle,
   Color,
   Sparkline,
   Hyperlink,
-  HyperlinkValue,
-  DataTableFormula,
 } from "../_types"
 import type { StylesCollector } from "./styles-writer"
 import { dateToSerial } from "../_date"
-import { isHyperlinkValue } from "./hyperlink"
 import {
   escapeOoxmlText,
   xmlDeclaration,
@@ -45,12 +46,8 @@ import { columnWidthFromMeasurement, measureValueWidth } from "./auto-width"
 import { DYNAMIC_ARRAY_CM } from "./metadata"
 import { addFuturePrefixes } from "./formula-prefix"
 import { writePasswordDigest } from "./password"
-import { validateColumnIndex, validateRowIndex } from "../_validate"
-import { overrideRows } from "./cell-overrides"
-import { toCellValue } from "../_inline-cells"
+import { validateColumnIndex } from "../_validate"
 import { InvalidArgumentError } from "../errors"
-import { computeTableRange } from "./derived-ranges"
-import { totalRowCells, type TotalRowCell } from "./table-writer"
 
 // ── Column Width ──────────────────────────────────────────────────
 
@@ -281,29 +278,6 @@ export function prepareColumns(
   return { measure, finish }
 }
 
-/**
- * The default cell style of a column, for a cell with no style of its own and
- * no row format. An entry of `columns` decides its column; otherwise the
- * first range covering it does. `columns` is read on every call, so an edit to
- * it shows; only the range result is cached, by interval and not expanded per
- * column. See #651.
- */
-export function columnStyleLookup(
-  columns: ColumnDef[] | undefined,
-  ranges: ColumnRange[] | undefined,
-): (col: number) => CellStyle | undefined {
-  if (!ranges || ranges.length === 0) return (col) => columnCellStyle(columns?.[col])
-  const cache = new Map<number, CellStyle | undefined>()
-  return (col) => {
-    const def = columns?.[col]
-    if (def) return columnCellStyle(def)
-    if (!cache.has(col)) {
-      cache.set(col, ranges.find((r) => r.start <= col && col <= r.end)?.style)
-    }
-    return cache.get(col)
-  }
-}
-
 function rangeAttributes(
   range: ColumnRange,
   styles: StylesCollector,
@@ -335,25 +309,6 @@ function rangeAttributes(
   return attrs
 }
 
-export function colToLetter(col: number): string {
-  // Memoising this was tried and measured: it is 10 ms of a 2,814 ms
-  // write, 0.36%, and the change did not show above run-to-run noise. A
-  // cache that cannot be measured is complexity for nothing. See #472.
-  //
-  // Pure arithmetic on an unchecked number produced references no reader
-  // can parse — "@" for -1, a NUL character for NaN, "XFE" one past the
-  // last column. See #364.
-  validateColumnIndex(col)
-  let result = ""
-  let c = col
-  do {
-    result = String.fromCharCode(65 + (c % 26)) + result
-    c = Math.floor(c / 26) - 1
-  } while (c >= 0)
-  return result
-}
-
-/** Build a cell reference like "A1" from 0-based row and col */
 /**
  * The `<row>` attributes a row definition asks for. Shared with the streaming
  * writers so a `RowDef` means the same thing whichever writer serialises it.
@@ -382,32 +337,6 @@ export function rowAttributes(
     }
   }
   return attrs
-}
-
-/** True when a row definition asks for anything at all. */
-export function hasRowAttributes(rowDef?: RowDef): boolean {
-  return (
-    rowDef !== undefined &&
-    (rowDef.height !== undefined ||
-      Boolean(rowDef.hidden) ||
-      Boolean(rowDef.outlineLevel) ||
-      Boolean(rowDef.collapsed) ||
-      rowDef.style !== undefined)
-  )
-}
-
-export function cellRef(row: number, col: number): string {
-  return colToLetter(col) + (row + 1)
-}
-
-/** Build a range reference like "A1:D10" from 0-based coordinates */
-export function rangeRef(
-  startRow: number,
-  startCol: number,
-  endRow: number,
-  endCol: number,
-): string {
-  return `${cellRef(startRow, startCol)}:${cellRef(endRow, endCol)}`
 }
 
 // ── Shared Strings Collector ───────────────────────────────────────
@@ -492,47 +421,6 @@ export function writeSharedStringsXml(sharedStrings: SharedStringsCollector): st
   return xmlDocument("sst", { xmlns: NS_SPREADSHEET, count, uniqueCount: count }, children)
 }
 
-// ── Resolved Cell Data ─────────────────────────────────────────────
-
-/**
- * One cell, with everything the serializer needs already worked out.
- *
- * Exported because the streaming writers build these too — see
- * {@link serializeCell}.
- */
-export interface ResolvedCell {
-  value: CellValue
-  /**
-   * `"string"` writes a string equal to an error token as text. Any other
-   * type, or none, leaves that string an error cell.
-   */
-  type?: CellType
-  style?: CellStyle
-  checkbox?: boolean
-  formula?: string
-  formulaResult?: CellValue
-  formulaResultType?: "error"
-  formulaType?: "shared" | "array" | "dataTable"
-  formulaSharedIndex?: number
-  formulaRef?: string
-  formulaDataTable?: DataTableFormula
-  formulaDynamic?: boolean
-  richText?: RichTextRun[]
-  hyperlink?: Hyperlink
-}
-
-// ── Rich data-row values ───────────────────────────────────────────
-
-/** Convert a {@link HyperlinkValue} to the internal {@link Hyperlink} shape. */
-function toHyperlink(hv: HyperlinkValue): Hyperlink {
-  const internal = hv.hyperlink.startsWith("#")
-  const h: Hyperlink = internal
-    ? { target: "", location: hv.hyperlink.slice(1), display: hv.text }
-    : { target: hv.hyperlink, display: hv.text }
-  if (hv.tooltip !== undefined) h.tooltip = hv.tooltip
-  return h
-}
-
 // ── Default date format ────────────────────────────────────────────
 
 const DEFAULT_DATE_FORMAT = "yyyy-mm-dd"
@@ -560,29 +448,6 @@ const BARE_DATE_STYLE: CellStyle = Object.freeze({ numFmt: DEFAULT_DATE_FORMAT }
 const DATE_STYLE_CACHE = /* @__PURE__ */ new WeakMap<CellStyle, CellStyle>()
 
 /**
- * Known Excel error value strings.
- *
- * The first eight are the ST_CellType `e` values ECMA-376 enumerates.
- * `#SPILL!` and `#CALC!` are the two errors dynamic arrays introduced —
- * they are not in the standard's list, but Excel stores them the same
- * way (`t="e"` with the literal text in `<v>`), and without them a
- * `#SPILL!` read out of a real workbook came back as a *shared string*
- * on the way in again, losing its error type entirely (#423).
- */
-export const EXCEL_ERRORS: ReadonlySet<string> = new Set([
-  "#VALUE!",
-  "#REF!",
-  "#N/A",
-  "#NAME?",
-  "#NULL!",
-  "#DIV/0!",
-  "#NUM!",
-  "#GETTING_DATA",
-  "#SPILL!",
-  "#CALC!",
-])
-
-/**
  * Error tokens Excel stores with `t="e"` in a formula's cached result but
  * that are not in `EXCEL_ERRORS`. That set also decides whether a plain
  * string *value* is an error, so widening it would turn a cell holding the
@@ -599,13 +464,6 @@ const EXTRA_CACHED_ERRORS = new Set([
 ])
 
 // ── Worksheet Writer ───────────────────────────────────────────────
-
-// Only saveXlsx reconciles changes against the original opened cells.
-type ReconcileCell = (
-  source: Partial<Cell>,
-  row: CellValue | undefined,
-  target: ResolvedCell,
-) => void
 
 /** Generate xl/worksheets/sheetN.xml along with any hyperlink relationships */
 export function writeWorksheetXml(
@@ -986,27 +844,6 @@ export function writeWorksheetXml(
   }
 }
 
-// ── Row Resolution ─────────────────────────────────────────────────
-
-/**
- * The default cell style a column contributes to every cell beneath it.
- * `numFmt` is folded into the style object, but an explicit
- * `style.numFmt` wins — it is the more specific of the two spellings.
- *
- * A cell's own style *replaces* this (and a row's) as a whole; it is never
- * layered over it. In a file a cell's `xf` is complete and self-contained,
- * so a bold cell in a currency column is a third xf that holds both, and a
- * caller who wants both says both. `writeXlsx` and `writeXlsxStream` both
- * resolve a cell as own, else row, else this, so one input gives one xf in
- * either. The stream writer used to graft the column's `numFmt` onto an
- * own style that had none. See #616.
- */
-export function columnCellStyle(col: ColumnDef | undefined): CellStyle | undefined {
-  if (!col) return undefined
-  if (col.numFmt && !col.style?.numFmt) return { ...col.style, numFmt: col.numFmt }
-  return col.style
-}
-
 /** Both batch and streaming writers use this after encoding a row's cells. */
 export function finishRow(
   index: number,
@@ -1017,122 +854,6 @@ export function finishRow(
   if (!cells.length && !hasRowAttributes(def)) return null
   const attrs = rowAttributes(index, def, styles)
   return cells.length ? xmlElement("row", attrs, cells) : xmlSelfClose("row", attrs)
-}
-
-interface ResolvedRow {
-  index: number
-  row?: Array<ResolvedCell | null>
-}
-
-/** Index only the exceptions to the row source. In particular a single
- * override in A1048576 must not allocate a million intermediate arrays. */
-function* resolveRows(sheet: WriteSheet, reconcile?: ReconcileCell): Generator<ResolvedRow> {
-  const columnStyle = columnStyleLookup(sheet.columns, sheet.columnRanges)
-  const columns = sheet.columns ?? []
-  const data = sheet.columns && sheet.data
-  const keys = data ? columns.map((col) => col.key) : []
-  const header = data && columns.some((col) => col.header) ? 1 : 0
-  const count = data ? data.length + header : (sheet.rows?.length ?? 0)
-
-  if (count) validateRowIndex(count - 1)
-  const overrides = overrideRows(sheet.cells)
-  let next = overrides.next().value
-  const totals = new Map<number, TotalRowCell[]>()
-  const trailing = new Set<number>()
-  for (const table of sheet.tables ?? []) {
-    const range = table.range ?? computeTableRange(table, sheet)
-    for (const total of totalRowCells(table, range)) {
-      if (!totals.has(total.row)) totals.set(total.row, [])
-      totals.get(total.row)!.push(total)
-      if (total.row >= count) trailing.add(total.row)
-    }
-  }
-  if (sheet.rowDefs) {
-    for (const [r, def] of sheet.rowDefs) {
-      validateRowIndex(r)
-      if (r >= count && hasRowAttributes(def)) trailing.add(r)
-    }
-  }
-
-  function resolve(r: number): ResolvedRow {
-    const edits = next?.index === r ? next.edits : undefined
-    if (edits) next = overrides.next().value
-    const rowFormat = sheet.rowDefs?.get(r)?.style
-    const row: Array<ResolvedCell | null> = []
-    if (r >= count) {
-      if (!edits && !totals.has(r)) return { index: r }
-    } else if (r < header) {
-      for (const col of columns) {
-        row.push({ value: col.header ?? col.key ?? null, style: rowFormat ?? col.style })
-      }
-    } else if (data) {
-      const obj = data[r - header]
-      for (let c = 0; c < keys.length; c++) {
-        const key = keys[c]
-        const raw = key !== undefined ? (obj[key] ?? null) : null
-        const style = rowFormat ?? columnStyle(c)
-        row.push(
-          isHyperlinkValue(raw)
-            ? { value: raw.text, style, hyperlink: toHyperlink(raw) }
-            : { value: raw, style },
-        )
-      }
-    } else {
-      const values = sheet.rows![r]
-      for (let c = 0; c < values.length; c++) {
-        const value = toCellValue(values[c]!)
-        const style = rowFormat ?? columnStyle(c)
-        row.push(style ? { value, style } : { value })
-      }
-    }
-
-    if (edits) {
-      for (const { col: c, cell: cellOverride } of edits) {
-        const existing = row[c]
-        row[c] = {
-          value: cellOverride.value ?? existing?.value ?? null,
-          type: cellOverride.type ?? existing?.type,
-          style: cellOverride.style ?? existing?.style ?? rowFormat,
-          checkbox: cellOverride.checkbox ?? existing?.checkbox,
-          formula: cellOverride.formula ?? existing?.formula,
-          formulaResult: cellOverride.formulaResult ?? existing?.formulaResult,
-          formulaResultType: cellOverride.formulaResultType ?? existing?.formulaResultType,
-          formulaType: cellOverride.formulaType ?? existing?.formulaType,
-          formulaSharedIndex: cellOverride.formulaSharedIndex ?? existing?.formulaSharedIndex,
-          formulaRef: cellOverride.formulaRef ?? existing?.formulaRef,
-          formulaDataTable: cellOverride.formulaDataTable ?? existing?.formulaDataTable,
-          formulaDynamic: cellOverride.formulaDynamic ?? existing?.formulaDynamic,
-          richText: cellOverride.richText ?? existing?.richText,
-          hyperlink: cellOverride.hyperlink ?? existing?.hyperlink,
-        }
-        reconcile?.(cellOverride, existing?.value, row[c])
-      }
-    }
-    // A total formula must not replace a caller's value or a cached result
-    // from an edited workbook. Explicit overrides have already been applied.
-    const totalCells = totals.get(r)
-    if (totalCells) {
-      for (const total of totalCells) {
-        const existing = row[total.col]
-        if (
-          existing &&
-          (existing.value != null || existing.formula !== undefined || existing.richText)
-        ) {
-          continue
-        }
-        row[total.col] = { ...existing, value: total.value ?? null, formula: total.formula }
-      }
-    }
-    return { index: r, row }
-  }
-
-  for (let r = 0; r < count; r++) yield resolve(r)
-  // Merge metadata-only rows and overrides without materializing gaps.
-  for (const r of [...trailing].sort((a, b) => a - b)) {
-    while (next && next.index < r) yield resolve(next.index)
-    yield resolve(r)
-  }
-  while (next) yield resolve(next.index)
 }
 
 // ── Cell Serialization ─────────────────────────────────────────────
@@ -1588,74 +1309,6 @@ function createHyperlinkCollector() {
     }
   }
   return { add, finish }
-}
-
-// ── Paper Size Map ──────────────────────────────────────────────────
-
-/**
- * Named paper sizes → the OOXML `paperSize` code (ECMA-376 §18.3.1.63).
- *
- * A code with no name here is still writable and readable — `PaperSize`
- * admits a raw number — so the nine names this used to hold are no longer
- * the whole of what a sheet can say. See #439 §Q.
- */
-export const PAPER_SIZE_MAP: Record<PaperSizeName, number> = {
-  letter: 1,
-  letterSmall: 2,
-  tabloid: 3,
-  ledger: 4,
-  legal: 5,
-  statement: 6,
-  executive: 7,
-  a3: 8,
-  a4: 9,
-  a4Small: 10,
-  a5: 11,
-  b4: 12,
-  b5: 13,
-  folio: 14,
-  quarto: 15,
-  note: 18,
-  envelope9: 19,
-  envelope10: 20,
-  envelope11: 21,
-  envelope12: 22,
-  envelope14: 23,
-  cSheet: 24,
-  dSheet: 25,
-  eSheet: 26,
-  envelopeDL: 27,
-  envelopeC5: 28,
-  envelopeC3: 29,
-  envelopeC4: 30,
-  envelopeC6: 31,
-  envelopeC65: 32,
-  envelopeB4: 33,
-  envelopeB5: 34,
-  envelopeB6: 35,
-  envelopeItaly: 36,
-  envelopeMonarch: 37,
-  envelopePersonal: 38,
-  fanfoldUS: 39,
-  fanfoldGermanStd: 40,
-  fanfoldGermanLegal: 41,
-  a6: 70,
-  japanesePostcard: 43,
-  japaneseDoublePostcard: 69,
-}
-
-/** Reverse map: OOXML paper size code → the name, when there is one. */
-export const PAPER_SIZE_REVERSE: Record<number, PaperSizeName> = {}
-for (const [name, num] of Object.entries(PAPER_SIZE_MAP)) {
-  PAPER_SIZE_REVERSE[num] = name as PaperSizeName
-}
-
-/** Resolve a `PaperSize` to the code that goes in the file. */
-export function paperSizeCode(size: PaperSize): number | undefined {
-  if (typeof size === "number") {
-    return Number.isInteger(size) && size > 0 ? size : undefined
-  }
-  return PAPER_SIZE_MAP[size as PaperSizeName]
 }
 
 // ── Page Margins Serialization ──────────────────────────────────────

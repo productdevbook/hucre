@@ -3,7 +3,7 @@
 
 import type { Cell } from "../_types"
 import { xmlDocument, xmlElement, xmlEscape } from "../xml/writer"
-import { cellRef } from "./worksheet-writer"
+import { cellRef } from "../_cell-address"
 
 // ── Types ────────────────────────────────────────────────────────────
 

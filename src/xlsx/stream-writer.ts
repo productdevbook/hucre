@@ -36,14 +36,13 @@ import {
   prepareColumns,
   writeSharedStringsXml,
   type SharedStringsCollector,
-  cellRef,
-  columnStyleLookup,
   finishRow,
   serializeAutoFilter,
   serializeCell,
   serializeConditionalFormatting,
-  type ResolvedCell,
 } from "./worksheet-writer"
+import { cellRef } from "../_cell-address"
+import { columnStyleLookup, type ResolvedCell } from "./row-resolution"
 import { writeThemeXml } from "./theme-writer"
 import { MAX_SHEET_NAME_LENGTH, validateSheetName, validateSheetNames } from "../_validate"
 import { InvalidArgumentError } from "../errors"

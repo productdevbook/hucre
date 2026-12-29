@@ -11,7 +11,7 @@
 
 import { quoteSheetName } from "./sheet-name"
 import type { NamedRange, TableDefinition, WriteSheet } from "../_types"
-import { colToLetter } from "./worksheet-writer"
+import { colToLetter } from "../_cell-address"
 
 /**
  * Build the full list of named ranges, merging user-defined ranges with
