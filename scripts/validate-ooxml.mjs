@@ -288,7 +288,7 @@ function partsToCheck(pkg, schemaDir) {
     // so it is worth the extra download.
     else if (opc && part === "[Content_Types].xml") {
       out.push([part, join(opc, "opc-contentTypes.xsd")])
-    } else if (opc && /(^|\/)_rels\/[^/]+\.rels$/.test(part)) {
+    } else if (opc && /(^|\/)_rels\/[^/]*\.rels$/.test(part)) {
       out.push([part, join(opc, "opc-relationships.xsd")])
     } else if (opc && part === "docProps/core.xml") {
       out.push([part, join(opc, "opc-coreProperties.xsd")])
@@ -317,16 +317,18 @@ for (const [label, bytes] of await documents()) {
   for (const [part, partSchema] of partsToCheck(pkg, dirname(schema))) {
     const file = join(extracted, part)
     let output
+    let valid = false
     try {
       output = execFileSync("java", ["-cp", work, "XsdValidate", partSchema, file], {
         encoding: "utf8",
         stdio: "pipe",
       })
+      valid = output.trim() === "VALID"
     } catch (error) {
-      output = `${error.stdout ?? ""}${error.stderr ?? ""}`
+      output = `${error.stdout ?? ""}${error.stderr ?? ""}` || String(error)
     }
 
-    if (output.includes("VALID")) {
+    if (valid) {
       console.log(`  ${part.padEnd(30)} valid`)
     } else {
       failures++
