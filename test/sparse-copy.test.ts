@@ -1,4 +1,4 @@
-import { expect, it } from "vitest"
+import { expect, it, vi } from "vitest"
 import { readOds } from "../src/ods/reader"
 import { writeOds } from "../src/ods/writer"
 import { InvalidArgumentError } from "../src/errors"
@@ -96,4 +96,38 @@ it("rejects out-of-grid pastes before changing cells or merges", async () => {
     expect(() => copyRange(sheet, "A1:B2", target)).toThrow(InvalidArgumentError)
     expect(sheet).toEqual(before)
   }
+})
+
+it("copies small sparse rectangles in either direction without scanning unrelated cells", () => {
+  const cells = new Map<string, { value: number }>()
+  for (let r = 100; r < 1100; r++) cells.set(`${r},0`, { value: r })
+  const sheet = { name: "S", rows: [], cells }
+  const iterate = vi.spyOn(cells, Symbol.iterator)
+  cells.set("0,0", { value: 1 })
+  cells.set("1,1", { value: 2 })
+  cells.set("1,2", { value: 3 })
+  cells.set("2,1", { value: 4 })
+  copyRange(sheet, "A1:B2", "B2")
+  expect(cells.get("1,1")?.value).toBe(1)
+  expect(cells.get("2,2")?.value).toBe(2)
+  expect(cells.has("1,2")).toBe(false)
+  expect(cells.has("2,1")).toBe(false)
+  copyRange(sheet, "B2:C3", "A1")
+  expect(cells.get("0,0")?.value).toBe(1)
+  expect(cells.get("1,1")?.value).toBe(2)
+  expect(iterate).not.toHaveBeenCalled()
+})
+
+it("still visits only populated cells when the sparse rectangle is larger", () => {
+  const cells = new Map([
+    ["0,0", { value: 1 }],
+    ["1,1", { value: 2 }],
+    ["10000,2", { value: 3 }],
+  ])
+  const lookup = vi.spyOn(cells, "get")
+  copyRange({ name: "S", rows: [], cells }, "A1:B10000", "B2")
+  expect(lookup).not.toHaveBeenCalled()
+  expect(cells.get("1,1")?.value).toBe(1)
+  expect(cells.get("2,2")?.value).toBe(2)
+  expect(cells.has("10000,2")).toBe(false)
 })

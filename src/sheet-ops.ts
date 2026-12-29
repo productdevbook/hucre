@@ -1449,14 +1449,38 @@ export function copyRange(
   }
 }
 
-// A sparse sheet has no row grid. Walking the rectangle could allocate
-// millions of empty slots, which saveXlsx would also mistake for edits.
+function cloneSparseCell(cell: Cell): Cell {
+  const copy = cloneCell(cell, undefined, undefined)
+  carryOpenedValues(cell, undefined, copy)
+  return copy
+}
+
+// A sparse sheet has no row grid. Keep it that way so saveXlsx doesn't
+// mistake newly allocated empty slots for edits.
 function copySparseCells(
   cells: Map<string, Cell>,
   source: MergeRange,
   dr: number,
   dc: number,
 ): void {
+  const height = source.endRow - source.startRow + 1
+  const width = source.endCol - source.startCol + 1
+  // Visit the smaller of the rectangle and the populated map. As in the
+  // dense grid, copy away from overlaps to preserve unread source cells.
+  if (height * width <= cells.size) {
+    for (let i = 0; i < height; i++) {
+      const row = dr > 0 ? source.endRow - i : source.startRow + i
+      for (let j = 0; j < width; j++) {
+        const col = dc > 0 ? source.endCol - j : source.startCol + j
+        const cell = cells.get(`${row},${col}`)
+        const key = `${row + dr},${col + dc}`
+        if (cell) cells.set(key, cloneSparseCell(cell))
+        else cells.delete(key)
+      }
+    }
+    return
+  }
+
   const copies = new Map<string, Cell>()
   for (const [key, cell] of cells) {
     const comma = key.indexOf(",")
@@ -1468,9 +1492,7 @@ function copySparseCells(
       col >= source.startCol &&
       col <= source.endCol
     ) {
-      const copy = cloneCell(cell, undefined, undefined)
-      carryOpenedValues(cell, undefined, copy)
-      copies.set(`${row + dr},${col + dc}`, copy)
+      copies.set(`${row + dr},${col + dc}`, cloneSparseCell(cell))
     }
     // A blank source clears its destination. Defer inserting copies until
     // iteration ends so overlapping ranges always read the original cells.
