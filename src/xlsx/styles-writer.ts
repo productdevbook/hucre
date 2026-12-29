@@ -257,6 +257,7 @@ interface XfEntry {
   borderId: number
   alignment?: AlignmentStyle
   protection?: CellProtection
+  quotePrefix?: boolean
   /** Excel 2024 checkbox feature: emit `<extLst>` with xfComplement. */
   hasCheckboxFeature?: boolean
 }
@@ -322,7 +323,7 @@ export function createStylesCollector(
   // `registerXf` builds one, checkbox flag included, or a style that sets
   // nothing — `{}` — never finds it and gets a second, identical xf. A
   // cell read back as explicitly unformatted (#601) relies on landing here.
-  const defaultXfKey = "nf:0|f:0|fl:0|b:0|a:|p:|cb:0"
+  const defaultXfKey = "nf:0|f:0|fl:0|b:0|a:|p:|q:0|cb:0"
   const xfs: XfEntry[] = [
     {
       key: defaultXfKey,
@@ -508,6 +509,7 @@ export function createStylesCollector(
       `b:${borderId}`,
       `a:${alignmentKey(style.alignment)}`,
       `p:${protectionKey(style.protection)}`,
+      style.quotePrefix ? "q:1" : "q:0",
       checkbox ? "cb:1" : "cb:0",
     ].join("|")
 
@@ -526,6 +528,7 @@ export function createStylesCollector(
       borderId,
       alignment: style.alignment ? { ...style.alignment } : undefined,
       protection: style.protection ? { ...style.protection } : undefined,
+      quotePrefix: style.quotePrefix,
       hasCheckboxFeature: checkbox || undefined,
     })
     xfMap.set(key, id)
@@ -608,6 +611,7 @@ export function createStylesCollector(
         xfId: 0,
       }
 
+      if (xf.quotePrefix) attrs["quotePrefix"] = true
       if (xf.numFmtId !== 0) attrs["applyNumberFormat"] = true
       if (xf.fontId !== 0) attrs["applyFont"] = true
       if (xf.fillId !== 0) attrs["applyFill"] = true

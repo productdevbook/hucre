@@ -140,6 +140,8 @@ export interface CellStyle {
   alignment?: AlignmentStyle
   numFmt?: string
   protection?: CellProtection
+  /** XLSX leading apostrophe flag. The apostrophe stays outside the cell value. */
+  quotePrefix?: boolean
 }
 
 export interface CellProtection {

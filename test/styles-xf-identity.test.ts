@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { ZipReader } from "../src/zip/reader"
 import { createStylesCollector } from "../src/xlsx/styles-writer"
 import { writeXlsx } from "../src/xlsx/writer"
 import { writeXlsxStream } from "../src/xlsx/stream-writer"
@@ -113,4 +114,26 @@ describe("style identity reuse is scoped to the writer that can rely on it", () 
     expect(cells.get("0,0")!.style!.numFmt).toBe("0.00")
     expect(cells.get("1,0")!.style!.numFmt).toBe("0.0000")
   })
+})
+
+// ECMA-376 Part 1 §18.8.45 keeps quotePrefix on the xf, outside the string.
+it("keeps a shared string identical across quoted and plain formats", async () => {
+  const bytes = await writeXlsx({
+    sheets: [
+      {
+        name: "S",
+        rows: [["00123", "00123"]],
+        cells: new Map([["0,0", { value: "00123", style: { quotePrefix: true } }]]),
+      },
+    ],
+  })
+  const strings = new TextDecoder().decode(
+    await new ZipReader(bytes).extract("xl/sharedStrings.xml"),
+  )
+  expect(strings).toContain('uniqueCount="1"')
+  expect(strings).toContain("<si><t>00123</t></si>")
+  const sheet = (await readXlsx(bytes, { readStyles: true })).sheets[0]!
+  expect(sheet.rows[0]).toEqual(["00123", "00123"])
+  expect(sheet.cells!.get("0,0")?.style?.quotePrefix).toBe(true)
+  expect(sheet.cells!.get("0,1")?.style?.quotePrefix).toBeUndefined()
 })

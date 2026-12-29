@@ -46,6 +46,7 @@ export interface CellXf {
   borderId: number
   alignment?: AlignmentStyle
   protection?: CellProtection
+  quotePrefix?: boolean
   applyNumberFormat?: boolean
   applyFont?: boolean
   applyFill?: boolean
@@ -381,6 +382,8 @@ function parseCellXf(el: XmlElement): CellXf {
     xf.applyProtection = true
   }
 
+  if (el.attrs.quotePrefix === "1" || el.attrs.quotePrefix === "true") xf.quotePrefix = true
+
   // Parse alignment and protection child elements
   for (const child of el.children) {
     if (typeof child === "string") continue
@@ -526,6 +529,7 @@ export function resolveStyle(styles: ParsedStyles, styleIndex: number): CellStyl
   if (!xf) return {}
 
   const result: CellStyle = {}
+  if (xf.quotePrefix) result.quotePrefix = true
 
   // Number format
   if (xf.numFmtId !== 0) {
