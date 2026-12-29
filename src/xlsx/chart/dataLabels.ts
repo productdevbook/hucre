@@ -24,6 +24,17 @@ import type {
   WriteChartKind,
 } from "../../_types"
 import type { XmlElement } from "../../xml/parser"
+import {
+  FONT_SZ_PER_POINT,
+  parseFontColorFromDefRPr,
+  parseFontFamilyFromDefRPr,
+  parseFontSizeFromDefRPr,
+  parseSingleStrike,
+  parseSingleUnderline,
+  parseStrictBold,
+  parseStrictItalic,
+  resolveTxPrDefRPr,
+} from "./text"
 import { xmlElement, xmlEscape, xmlSelfClose } from "../../xml/writer"
 import {
   EMU_PER_PT,
@@ -32,23 +43,19 @@ import {
   normalizeBorderDash,
   normalizeLineCap,
   normalizeLineCompound,
-  normalizeRgbHex,
   parseBorderCapFromSpPr,
   parseBorderCompoundFromSpPr,
   parseBorderDashFromSpPr,
   parseBorderWidthFromSpPr,
-  parseSchemeClr,
   parseSpPrBorderColor,
   parseSpPrFill,
 } from "./shape"
 import { elementText, findChild, readBoolAttr } from "./util"
-import { FONT_SIZE_MAX_PT, FONT_SIZE_MIN_PT, FONT_SZ_PER_POINT, resolveTxPrDefRPr } from "./text"
+
 import { normalizeTitleColor, normalizeTitleFontSize } from "./title"
 import type { SheetChart } from "../../_types"
 
 const TITLE_FONT_SZ_PER_POINT = FONT_SZ_PER_POINT
-const TITLE_FONT_SIZE_MIN_PT = FONT_SIZE_MIN_PT
-const TITLE_FONT_SIZE_MAX_PT = FONT_SIZE_MAX_PT
 
 /** Recognised OOXML data-label positions (`ChartDataLabelPosition`). */
 const VALID_DLBL_POSITIONS: ReadonlySet<ChartDataLabelPosition> = new Set([
@@ -314,23 +321,7 @@ export function parseDataLabels(el: XmlElement): ChartDataLabelsInfo | undefined
  * writer's emit path.
  */
 export function parseDataLabelsFontSize(dLbls: XmlElement): number | undefined {
-  const defRPr = resolveTxPrDefRPr(dLbls)
-  if (!defRPr) return undefined
-  const raw = defRPr.attrs.sz
-  if (typeof raw !== "string") return undefined
-  const trimmed = raw.trim()
-  if (trimmed.length === 0) return undefined
-  const parsed = Number.parseInt(trimmed, 10)
-  if (!Number.isFinite(parsed)) return undefined
-  // Convert from 100ths of a point to points, rounding to the nearest
-  // 0.5pt to match the granularity Excel's UI exposes. Mirrors the
-  // chart-title / axis-title / tick-label / legend sibling parsers
-  // exactly so a parsed value flows through every typography slot
-  // without bookkeeping the units.
-  const halfSteps = Math.round((parsed / TITLE_FONT_SZ_PER_POINT) * 2)
-  const points = halfSteps / 2
-  if (points < TITLE_FONT_SIZE_MIN_PT || points > TITLE_FONT_SIZE_MAX_PT) return undefined
-  return points
+  return parseFontSizeFromDefRPr(resolveTxPrDefRPr(dLbls))
 }
 
 /**
@@ -353,15 +344,7 @@ export function parseDataLabelsFontSize(dLbls: XmlElement): number | undefined {
  * writer's emit path.
  */
 export function parseDataLabelsFontColor(dLbls: XmlElement): ChartColor | undefined {
-  const defRPr = resolveTxPrDefRPr(dLbls)
-  if (!defRPr) return undefined
-  const solidFill = findChild(defRPr, "solidFill")
-  if (!solidFill) return undefined
-  const srgbClr = findChild(solidFill, "srgbClr")
-  if (srgbClr) return normalizeRgbHex(srgbClr.attrs.val)
-  const schemeClr = findChild(solidFill, "schemeClr")
-  if (schemeClr) return parseSchemeClr(schemeClr)
-  return undefined
+  return parseFontColorFromDefRPr(resolveTxPrDefRPr(dLbls))
 }
 
 /**
@@ -379,11 +362,7 @@ export function parseDataLabelsFontColor(dLbls: XmlElement): ChartColor | undefi
  * emit path.
  */
 export function parseDataLabelsBold(dLbls: XmlElement): boolean | undefined {
-  const defRPr = resolveTxPrDefRPr(dLbls)
-  if (!defRPr) return undefined
-  const raw = defRPr.attrs.b
-  if (raw === "1" || raw === "true") return true
-  return undefined
+  return parseStrictBold(resolveTxPrDefRPr(dLbls))
 }
 
 /**
@@ -401,11 +380,7 @@ export function parseDataLabelsBold(dLbls: XmlElement): boolean | undefined {
  * emit path.
  */
 export function parseDataLabelsItalic(dLbls: XmlElement): boolean | undefined {
-  const defRPr = resolveTxPrDefRPr(dLbls)
-  if (!defRPr) return undefined
-  const raw = defRPr.attrs.i
-  if (raw === "1" || raw === "true") return true
-  return undefined
+  return parseStrictItalic(resolveTxPrDefRPr(dLbls))
 }
 
 /**
@@ -427,11 +402,7 @@ export function parseDataLabelsItalic(dLbls: XmlElement): boolean | undefined {
  * back into the writer's emit path.
  */
 export function parseDataLabelsUnderline(dLbls: XmlElement): boolean | undefined {
-  const defRPr = resolveTxPrDefRPr(dLbls)
-  if (!defRPr) return undefined
-  const raw = defRPr.attrs.u
-  if (raw === "sng") return true
-  return undefined
+  return parseSingleUnderline(resolveTxPrDefRPr(dLbls))
 }
 
 /**
@@ -453,11 +424,7 @@ export function parseDataLabelsUnderline(dLbls: XmlElement): boolean | undefined
  * straight back into the writer's emit path.
  */
 export function parseDataLabelsStrikethrough(dLbls: XmlElement): boolean | undefined {
-  const defRPr = resolveTxPrDefRPr(dLbls)
-  if (!defRPr) return undefined
-  const raw = defRPr.attrs.strike
-  if (raw === "sngStrike") return true
-  return undefined
+  return parseSingleStrike(resolveTxPrDefRPr(dLbls))
 }
 
 /**
@@ -482,15 +449,7 @@ export function parseDataLabelsStrikethrough(dLbls: XmlElement): boolean | undef
  * value slots straight back into the writer's emit path.
  */
 export function parseDataLabelsFontFamily(dLbls: XmlElement): string | undefined {
-  const defRPr = resolveTxPrDefRPr(dLbls)
-  if (!defRPr) return undefined
-  const latin = findChild(defRPr, "latin")
-  if (!latin) return undefined
-  const raw = latin.attrs.typeface
-  if (typeof raw !== "string") return undefined
-  const trimmed = raw.trim()
-  if (trimmed.length === 0) return undefined
-  return trimmed
+  return parseFontFamilyFromDefRPr(resolveTxPrDefRPr(dLbls))
 }
 
 /**

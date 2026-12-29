@@ -30,6 +30,20 @@ import type {
   SheetChart,
 } from "../../_types"
 import type { XmlElement } from "../../xml/parser"
+import {
+  FONT_SIZE_MAX_PT,
+  FONT_SIZE_MIN_PT,
+  FONT_SZ_PER_POINT,
+  ROTATION_MAX_DEG,
+  ROTATION_MIN_DEG,
+  TXPR_ROT_PER_DEGREE,
+  parseFontFamilyFromDefRPr,
+  parseFontSizeFromDefRPr,
+  parseSingleUnderline,
+  parseTextBold,
+  parseTextItalic,
+  resolveTitleDefRPr,
+} from "./text"
 import { xmlElement, xmlEscape, xmlSelfClose } from "../../xml/writer"
 import {
   EMU_PER_PT,
@@ -40,7 +54,6 @@ import {
   normalizeLineCap,
   normalizeLineCompound,
   normalizeRgbHex,
-  normalizeRgbHex as normalizeRgbHexShared,
   parseBorderCapFromSpPr,
   parseBorderCompoundFromSpPr,
   parseBorderDashFromSpPr,
@@ -56,16 +69,7 @@ import {
   normalizeManualLayout,
   parseManualLayout,
 } from "./layout"
-import { childElements, collectTextRuns, elementText, findChild, parseBoolAttr } from "./util"
-import {
-  FONT_SIZE_MAX_PT,
-  FONT_SIZE_MIN_PT,
-  FONT_SZ_PER_POINT,
-  ROTATION_MAX_DEG,
-  ROTATION_MIN_DEG,
-  TXPR_ROT_PER_DEGREE,
-} from "./text"
-import { resolveTitleDefRPr } from "./text"
+import { childElements, collectTextRuns, elementText, findChild } from "./util"
 
 // ── Constants (chart-title scope) ──────────────────────────────────
 
@@ -247,22 +251,7 @@ export function parseTitleRotation(chartEl: XmlElement): number | undefined {
  * data-labels block) cannot leak in.
  */
 export function parseTitleFontSize(chartEl: XmlElement): number | undefined {
-  const defRPr = resolveTitleDefRPr(chartEl)
-  if (!defRPr) return undefined
-  const raw = defRPr.attrs.sz
-  if (typeof raw !== "string") return undefined
-  const trimmed = raw.trim()
-  if (trimmed.length === 0) return undefined
-  const parsed = Number.parseInt(trimmed, 10)
-  if (!Number.isFinite(parsed)) return undefined
-  // Convert from 100ths of a point to points, rounding to the nearest
-  // 0.5pt to match the granularity Excel's UI exposes. `Math.round`
-  // on `2 * (parsed / 100)` and dividing by 2 gives a clean half-step
-  // band that mirrors the writer's emit-time normalization.
-  const halfSteps = Math.round((parsed / TITLE_FONT_SZ_PER_POINT) * 2)
-  const points = halfSteps / 2
-  if (points < TITLE_FONT_SIZE_MIN_PT || points > TITLE_FONT_SIZE_MAX_PT) return undefined
-  return points
+  return parseFontSizeFromDefRPr(resolveTitleDefRPr(chartEl))
 }
 
 /**
@@ -288,14 +277,7 @@ export function parseTitleFontSize(chartEl: XmlElement): number | undefined {
  * data-labels block) cannot leak in.
  */
 export function parseTitleBold(chartEl: XmlElement): boolean | undefined {
-  const defRPr = resolveTitleDefRPr(chartEl)
-  if (!defRPr) return undefined
-  const parsed = parseBoolAttr(defRPr.attrs.b)
-  // The OOXML default `false` collapses to `undefined` so absence and
-  // `b="0"` round-trip identically through the writer — only an
-  // explicit `b="1"` surfaces `true`.
-  if (parsed === true) return true
-  return undefined
+  return parseTextBold(resolveTitleDefRPr(chartEl))
 }
 
 /**
@@ -321,14 +303,7 @@ export function parseTitleBold(chartEl: XmlElement): boolean | undefined {
  * data-labels block) cannot leak in.
  */
 export function parseTitleItalic(chartEl: XmlElement): boolean | undefined {
-  const defRPr = resolveTitleDefRPr(chartEl)
-  if (!defRPr) return undefined
-  const parsed = parseBoolAttr(defRPr.attrs.i)
-  // The OOXML default `false` collapses to `undefined` so absence and
-  // `i="0"` round-trip identically through the writer — only an
-  // explicit `i="1"` surfaces `true`.
-  if (parsed === true) return true
-  return undefined
+  return parseTextItalic(resolveTitleDefRPr(chartEl))
 }
 
 /**
@@ -602,18 +577,7 @@ export function parseTitleStrike(chartEl: XmlElement): boolean | undefined {
  * leak in.
  */
 export function parseTitleUnderline(chartEl: XmlElement): boolean | undefined {
-  const defRPr = resolveTitleDefRPr(chartEl)
-  if (!defRPr) return undefined
-  const raw = defRPr.attrs.u
-  // Only the UI-default `"sng"` surfaces as `true`. The OOXML
-  // application default `"none"`, the non-UI `"dbl"` variant, and
-  // every exotic token (`"words"`, `"heavy"`, `"dotted"`, etc.) all
-  // collapse to `undefined` so absence and the OOXML default
-  // round-trip identically through the writer; the writer emits only
-  // `"sng"`, so reporting a non-single underline here would silently
-  // downgrade the choice on round-trip.
-  if (raw === "sng") return true
-  return undefined
+  return parseSingleUnderline(resolveTitleDefRPr(chartEl))
 }
 
 /**
@@ -642,15 +606,7 @@ export function parseTitleUnderline(chartEl: XmlElement): boolean | undefined {
  * leak in.
  */
 export function parseTitleFontFamily(chartEl: XmlElement): string | undefined {
-  const defRPr = resolveTitleDefRPr(chartEl)
-  if (!defRPr) return undefined
-  const latin = findChild(defRPr, "latin")
-  if (!latin) return undefined
-  const raw = latin.attrs.typeface
-  if (typeof raw !== "string") return undefined
-  const trimmed = raw.trim()
-  if (trimmed.length === 0) return undefined
-  return trimmed
+  return parseFontFamilyFromDefRPr(resolveTitleDefRPr(chartEl))
 }
 
 /**
@@ -1137,7 +1093,7 @@ export function resolveTitleItalic(chart: SheetChart): boolean | undefined {
  * fresh chart title without a custom color).
  */
 export function normalizeTitleColor(value: ChartColor | undefined): ChartColor | undefined {
-  if (typeof value === "string") return normalizeRgbHexShared(value)
+  if (typeof value === "string") return normalizeRgbHex(value)
   return normalizeChartColor(value)
 }
 

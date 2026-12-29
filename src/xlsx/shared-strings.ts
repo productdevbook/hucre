@@ -1,5 +1,4 @@
 import { parseFont } from "./font-reader"
-export { applyFontProp } from "./font-reader"
 // ── Shared Strings Parser ─────────────────────────────────────────────
 // Parses xl/sharedStrings.xml — the Shared String Table (SST).
 

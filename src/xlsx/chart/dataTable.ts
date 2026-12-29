@@ -19,6 +19,12 @@ import type {
   SheetChart,
 } from "../../_types"
 import type { XmlElement } from "../../xml/parser"
+import {
+  parseFontColorFromDefRPr,
+  parseFontFamilyFromDefRPr,
+  parseFontSizeFromDefRPr,
+  parseSingleStrike,
+} from "./text"
 import { xmlElement, xmlSelfClose } from "../../xml/writer"
 import {
   EMU_PER_PT,
@@ -27,22 +33,18 @@ import {
   normalizeBorderDash,
   normalizeLineCap,
   normalizeLineCompound,
-  normalizeRgbHex,
   parseBorderCapFromSpPr,
   parseBorderCompoundFromSpPr,
   parseBorderDashFromSpPr,
   parseBorderWidthFromSpPr,
-  parseSchemeClr,
   parseSpPrBorderColor,
   parseSpPrFill,
 } from "./shape"
 import { findChild } from "./util"
-import { FONT_SIZE_MAX_PT, FONT_SIZE_MIN_PT, FONT_SZ_PER_POINT, resolveTxPrDefRPr } from "./text"
+import { FONT_SZ_PER_POINT, resolveTxPrDefRPr } from "./text"
 import { normalizeTitleColor, normalizeTitleFontSize } from "./title"
 
 const TITLE_FONT_SZ_PER_POINT = FONT_SZ_PER_POINT
-const TITLE_FONT_SIZE_MIN_PT = FONT_SIZE_MIN_PT
-const TITLE_FONT_SIZE_MAX_PT = FONT_SIZE_MAX_PT
 
 // ── Reader ────────────────────────────────────────────────────────
 
@@ -231,11 +233,7 @@ export function parseDataTableUnderline(dTable: XmlElement): boolean | undefined
  * slots straight back into the writer's emit path.
  */
 export function parseDataTableStrikethrough(dTable: XmlElement): boolean | undefined {
-  const defRPr = resolveTxPrDefRPr(dTable)
-  if (!defRPr) return undefined
-  const raw = defRPr.attrs.strike
-  if (raw === "sngStrike") return true
-  return undefined
+  return parseSingleStrike(resolveTxPrDefRPr(dTable))
 }
 
 /**
@@ -260,15 +258,7 @@ export function parseDataTableStrikethrough(dTable: XmlElement): boolean | undef
  * so a parsed value slots straight back into the writer's emit path.
  */
 export function parseDataTableFontFamily(dTable: XmlElement): string | undefined {
-  const defRPr = resolveTxPrDefRPr(dTable)
-  if (!defRPr) return undefined
-  const latin = findChild(defRPr, "latin")
-  if (!latin) return undefined
-  const raw = latin.attrs.typeface
-  if (typeof raw !== "string") return undefined
-  const trimmed = raw.trim()
-  if (trimmed.length === 0) return undefined
-  return trimmed
+  return parseFontFamilyFromDefRPr(resolveTxPrDefRPr(dTable))
 }
 
 /**
@@ -371,15 +361,7 @@ export function parseDataTableBorderColor(dTable: XmlElement): ChartColor | unde
  * writer's emit path.
  */
 export function parseDataTableFontColor(dTable: XmlElement): ChartColor | undefined {
-  const defRPr = resolveTxPrDefRPr(dTable)
-  if (!defRPr) return undefined
-  const solidFill = findChild(defRPr, "solidFill")
-  if (!solidFill) return undefined
-  const srgbClr = findChild(solidFill, "srgbClr")
-  if (srgbClr) return normalizeRgbHex(srgbClr.attrs.val)
-  const schemeClr = findChild(solidFill, "schemeClr")
-  if (schemeClr) return parseSchemeClr(schemeClr)
-  return undefined
+  return parseFontColorFromDefRPr(resolveTxPrDefRPr(dTable))
 }
 
 /**
@@ -398,23 +380,7 @@ export function parseDataTableFontColor(dTable: XmlElement): ChartColor | undefi
  * the writer's emit path.
  */
 export function parseDataTableFontSize(dTable: XmlElement): number | undefined {
-  const defRPr = resolveTxPrDefRPr(dTable)
-  if (!defRPr) return undefined
-  const raw = defRPr.attrs.sz
-  if (typeof raw !== "string") return undefined
-  const trimmed = raw.trim()
-  if (trimmed.length === 0) return undefined
-  const parsed = Number.parseInt(trimmed, 10)
-  if (!Number.isFinite(parsed)) return undefined
-  // Convert from 100ths of a point to points, rounding to the nearest
-  // 0.5pt to match the granularity Excel's UI exposes. Mirrors the
-  // chart-title / axis-title / tick-label / legend / data-label
-  // sibling parsers exactly so a parsed value flows through every
-  // typography slot without bookkeeping the units.
-  const halfSteps = Math.round((parsed / TITLE_FONT_SZ_PER_POINT) * 2)
-  const points = halfSteps / 2
-  if (points < TITLE_FONT_SIZE_MIN_PT || points > TITLE_FONT_SIZE_MAX_PT) return undefined
-  return points
+  return parseFontSizeFromDefRPr(resolveTxPrDefRPr(dTable))
 }
 
 /**

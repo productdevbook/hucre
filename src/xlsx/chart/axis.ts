@@ -52,6 +52,21 @@ import {
   resolveBorderDash,
   resolveBorderWidthPt,
 } from "./shape"
+import {
+  FONT_SIZE_MAX_PT,
+  FONT_SIZE_MIN_PT,
+  FONT_SZ_PER_POINT,
+  ROTATION_MAX_DEG,
+  ROTATION_MIN_DEG,
+  TXPR_ROT_PER_DEGREE,
+  parseFontFamilyFromDefRPr,
+  parseFontSizeFromDefRPr,
+  parseSingleUnderline,
+  parseTextBold,
+  parseTextItalic,
+  resolveTitleDefRPr,
+  resolveTxPrDefRPr,
+} from "./text"
 import { type ResolvedManualLayout, buildManualLayout, parseManualLayout } from "./layout"
 import {
   applyOverride,
@@ -62,14 +77,7 @@ import {
   parseBoolAttr,
   parseNumericChildVal,
 } from "./util"
-import {
-  FONT_SIZE_MAX_PT,
-  FONT_SIZE_MIN_PT,
-  FONT_SZ_PER_POINT,
-  ROTATION_MAX_DEG,
-  ROTATION_MIN_DEG,
-  TXPR_ROT_PER_DEGREE,
-} from "./text"
+
 import { xmlElement, xmlEscape, xmlSelfClose } from "../../xml/writer"
 import {
   buildTitleSpPr,
@@ -83,7 +91,6 @@ import {
 } from "./title"
 import type { SheetChart } from "../../_types"
 import { normalizeLegendLayout } from "./legend"
-import { resolveTitleDefRPr, resolveTxPrDefRPr } from "./text"
 
 const TITLE_FONT_SZ_PER_POINT = FONT_SZ_PER_POINT
 const TITLE_FONT_SIZE_MIN_PT = FONT_SIZE_MIN_PT
@@ -877,22 +884,7 @@ export function parseAxisLabelRotation(axis: XmlElement): number | undefined {
  * {@link SheetChart.axes}.x.labelFontSize.
  */
 export function parseAxisLabelFontSize(axis: XmlElement): number | undefined {
-  const defRPr = resolveTxPrDefRPr(axis)
-  if (!defRPr) return undefined
-  const raw = defRPr.attrs.sz
-  if (typeof raw !== "string") return undefined
-  const trimmed = raw.trim()
-  if (trimmed.length === 0) return undefined
-  const parsed = Number.parseInt(trimmed, 10)
-  if (!Number.isFinite(parsed)) return undefined
-  // Convert from 100ths of a point to points, rounding to the nearest
-  // 0.5pt to match the granularity Excel's UI exposes. Mirrors the
-  // chart-level / axis-title `parseTitleFontSize` half-step
-  // normalisation.
-  const halfSteps = Math.round((parsed / TITLE_FONT_SZ_PER_POINT) * 2)
-  const points = halfSteps / 2
-  if (points < TITLE_FONT_SIZE_MIN_PT || points > TITLE_FONT_SIZE_MAX_PT) return undefined
-  return points
+  return parseFontSizeFromDefRPr(resolveTxPrDefRPr(axis))
 }
 
 /**
@@ -922,14 +914,7 @@ export function parseAxisLabelFontSize(axis: XmlElement): number | undefined {
  * {@link SheetChart.axes}.x.labelBold.
  */
 export function parseAxisLabelBold(axis: XmlElement): boolean | undefined {
-  const defRPr = resolveTxPrDefRPr(axis)
-  if (!defRPr) return undefined
-  const parsed = parseBoolAttr(defRPr.attrs.b)
-  // The OOXML default `false` collapses to `undefined` so absence and
-  // `b="0"` round-trip identically through the writer — only an
-  // explicit `b="1"` surfaces `true`.
-  if (parsed === true) return true
-  return undefined
+  return parseTextBold(resolveTxPrDefRPr(axis))
 }
 
 /**
@@ -952,14 +937,7 @@ export function parseAxisLabelBold(axis: XmlElement): boolean | undefined {
  * {@link SheetChart.axes}.x.labelItalic.
  */
 export function parseAxisLabelItalic(axis: XmlElement): boolean | undefined {
-  const defRPr = resolveTxPrDefRPr(axis)
-  if (!defRPr) return undefined
-  const parsed = parseBoolAttr(defRPr.attrs.i)
-  // The OOXML default `false` collapses to `undefined` so absence and
-  // `i="0"` round-trip identically through the writer — only an
-  // explicit `i="1"` surfaces `true`.
-  if (parsed === true) return true
-  return undefined
+  return parseTextItalic(resolveTxPrDefRPr(axis))
 }
 
 /**
@@ -1038,18 +1016,7 @@ export function parseAxisLabelColor(axis: XmlElement): ChartColor | undefined {
  * {@link SheetChart.axes}.x.labelUnderline.
  */
 export function parseAxisLabelUnderline(axis: XmlElement): boolean | undefined {
-  const defRPr = resolveTxPrDefRPr(axis)
-  if (!defRPr) return undefined
-  const raw = defRPr.attrs.u
-  // Only the UI-default `"sng"` surfaces as `true`. The OOXML
-  // application default `"none"`, the non-UI `"dbl"` variant, and
-  // every exotic token (`"words"`, `"heavy"`, `"dotted"`, etc.) all
-  // collapse to `undefined` so absence and the OOXML default
-  // round-trip identically through the writer; the writer emits only
-  // `"sng"`, so reporting a non-single underline here would silently
-  // downgrade the choice on round-trip.
-  if (raw === "sng") return true
-  return undefined
+  return parseSingleUnderline(resolveTxPrDefRPr(axis))
 }
 
 /**
@@ -1129,15 +1096,7 @@ export function parseAxisLabelStrike(axis: XmlElement): boolean | undefined {
  * `<c:title><c:tx><c:rich>` body cannot leak in.
  */
 export function parseAxisLabelFontFamily(axis: XmlElement): string | undefined {
-  const defRPr = resolveTxPrDefRPr(axis)
-  if (!defRPr) return undefined
-  const latin = findChild(defRPr, "latin")
-  if (!latin) return undefined
-  const raw = latin.attrs.typeface
-  if (typeof raw !== "string") return undefined
-  const trimmed = raw.trim()
-  if (trimmed.length === 0) return undefined
-  return trimmed
+  return parseFontFamilyFromDefRPr(resolveTxPrDefRPr(axis))
 }
 
 /**
@@ -1495,21 +1454,7 @@ export function parseAxisTitleRotation(axis: XmlElement): number | undefined {
  * the writer-side {@link SheetChart.axes}.x.axisTitleFontSize.
  */
 export function parseAxisTitleFontSize(axis: XmlElement): number | undefined {
-  const defRPr = resolveTitleDefRPr(axis)
-  if (!defRPr) return undefined
-  const raw = defRPr.attrs.sz
-  if (typeof raw !== "string") return undefined
-  const trimmed = raw.trim()
-  if (trimmed.length === 0) return undefined
-  const parsed = Number.parseInt(trimmed, 10)
-  if (!Number.isFinite(parsed)) return undefined
-  // Convert from 100ths of a point to points, rounding to the nearest
-  // 0.5pt to match the granularity Excel's UI exposes. Mirrors the
-  // chart-level `parseTitleFontSize` half-step normalisation.
-  const halfSteps = Math.round((parsed / TITLE_FONT_SZ_PER_POINT) * 2)
-  const points = halfSteps / 2
-  if (points < TITLE_FONT_SIZE_MIN_PT || points > TITLE_FONT_SIZE_MAX_PT) return undefined
-  return points
+  return parseFontSizeFromDefRPr(resolveTitleDefRPr(axis))
 }
 
 /**
@@ -1541,14 +1486,7 @@ export function parseAxisTitleFontSize(axis: XmlElement): number | undefined {
  * writer-side {@link SheetChart.axes}.x.axisTitleBold.
  */
 export function parseAxisTitleBold(axis: XmlElement): boolean | undefined {
-  const defRPr = resolveTitleDefRPr(axis)
-  if (!defRPr) return undefined
-  const parsed = parseBoolAttr(defRPr.attrs.b)
-  // The OOXML default `false` collapses to `undefined` so absence and
-  // `b="0"` round-trip identically through the writer — only an
-  // explicit `b="1"` surfaces `true`.
-  if (parsed === true) return true
-  return undefined
+  return parseTextBold(resolveTitleDefRPr(axis))
 }
 
 /**
@@ -1579,14 +1517,7 @@ export function parseAxisTitleBold(axis: XmlElement): boolean | undefined {
  * writer-side {@link SheetChart.axes}.x.axisTitleItalic.
  */
 export function parseAxisTitleItalic(axis: XmlElement): boolean | undefined {
-  const defRPr = resolveTitleDefRPr(axis)
-  if (!defRPr) return undefined
-  const parsed = parseBoolAttr(defRPr.attrs.i)
-  // The OOXML default `false` collapses to `undefined` so absence and
-  // `i="0"` round-trip identically through the writer — only an
-  // explicit `i="1"` surfaces `true`.
-  if (parsed === true) return true
-  return undefined
+  return parseTextItalic(resolveTitleDefRPr(axis))
 }
 
 /**
@@ -1727,18 +1658,7 @@ export function parseAxisTitleStrike(axis: XmlElement): boolean | undefined {
  * the writer-side {@link SheetChart.axes}.x.axisTitleUnderline.
  */
 export function parseAxisTitleUnderline(axis: XmlElement): boolean | undefined {
-  const defRPr = resolveTitleDefRPr(axis)
-  if (!defRPr) return undefined
-  const raw = defRPr.attrs.u
-  // Only the UI-default `"sng"` surfaces as `true`. The OOXML
-  // application default `"none"`, the non-UI `"dbl"` variant, and
-  // every exotic token (`"words"`, `"heavy"`, `"dotted"`, etc.) all
-  // collapse to `undefined` so absence and the OOXML default
-  // round-trip identically through the writer; the writer emits only
-  // `"sng"`, so reporting a non-single underline here would silently
-  // downgrade the choice on round-trip.
-  if (raw === "sng") return true
-  return undefined
+  return parseSingleUnderline(resolveTitleDefRPr(axis))
 }
 
 /**
@@ -1775,15 +1695,7 @@ export function parseAxisTitleUnderline(axis: XmlElement): boolean | undefined {
  * writer-side {@link SheetChart.axes}.x.axisTitleFontFamily.
  */
 export function parseAxisTitleFontFamily(axis: XmlElement): string | undefined {
-  const defRPr = resolveTitleDefRPr(axis)
-  if (!defRPr) return undefined
-  const latin = findChild(defRPr, "latin")
-  if (!latin) return undefined
-  const raw = latin.attrs.typeface
-  if (typeof raw !== "string") return undefined
-  const trimmed = raw.trim()
-  if (trimmed.length === 0) return undefined
-  return trimmed
+  return parseFontFamilyFromDefRPr(resolveTitleDefRPr(axis))
 }
 
 /**

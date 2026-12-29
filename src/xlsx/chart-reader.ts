@@ -142,17 +142,18 @@ export function parseChart(xml: string): Chart | undefined {
   if (!chartEl) return { kinds: [], seriesCount: 0 }
 
   const out: Chart = { kinds: [], seriesCount: 0 }
+  function set<K extends keyof Chart>(key: K, value: Chart[K] | undefined) {
+    if (value !== undefined) out[key] = value
+  }
 
-  const title = parseTitle(chartEl)
-  if (title !== undefined) out.title = title
+  set("title", parseTitle(chartEl))
 
   // `<c:overlay>` is a child of `<c:title>`, so a chart that omits the
   // title element has no overlay flag to surface — pulling the value
   // off a `<c:title>` that is not part of the chart's render would leak
   // a toggle that has no effect. Only attempt the parse when the chart
   // declares a title element.
-  const titleOverlay = parseTitleOverlay(chartEl)
-  if (titleOverlay !== undefined) out.titleOverlay = titleOverlay
+  set("titleOverlay", parseTitleOverlay(chartEl))
 
   // `<c:title><c:tx><c:rich><a:bodyPr rot="N"/></c:rich></c:tx></c:title>`
   // mirrors Excel's "Format Chart Title -> Size & Properties ->
@@ -162,8 +163,7 @@ export function parseChart(xml: string): Chart | undefined {
   // is absent. The value comes back in whole degrees (range `-90..90`)
   // for symmetry with the writer-side
   // {@link SheetChart.titleRotation} field.
-  const titleRotation = parseTitleRotation(chartEl)
-  if (titleRotation !== undefined) out.titleRotation = titleRotation
+  set("titleRotation", parseTitleRotation(chartEl))
 
   // `<c:title><c:tx><c:rich><a:p><a:pPr><a:defRPr sz="N"/></a:pPr></a:p>
   // </c:rich></c:tx></c:title>` mirrors Excel's "Format Chart Title ->
@@ -174,8 +174,7 @@ export function parseChart(xml: string): Chart | undefined {
   // short-circuits to `undefined`. The value comes back in points
   // (range `1..400`) for symmetry with the writer-side
   // {@link SheetChart.titleFontSize} field.
-  const titleFontSize = parseTitleFontSize(chartEl)
-  if (titleFontSize !== undefined) out.titleFontSize = titleFontSize
+  set("titleFontSize", parseTitleFontSize(chartEl))
 
   // `<c:title><c:tx><c:rich><a:p><a:pPr><a:defRPr b=".."/></a:pPr></a:p>
   // </c:rich></c:tx></c:title>` mirrors Excel's "Format Chart Title ->
@@ -187,8 +186,7 @@ export function parseChart(xml: string): Chart | undefined {
   // `b="0"` round-trip identically through {@link cloneChart} — only
   // an explicit `b="1"` surfaces `true`. The value threads straight
   // back into the writer-side {@link SheetChart.titleBold} field.
-  const titleBold = parseTitleBold(chartEl)
-  if (titleBold !== undefined) out.titleBold = titleBold
+  set("titleBold", parseTitleBold(chartEl))
 
   // `<c:title><c:tx><c:rich><a:p><a:pPr><a:defRPr i=".."/></a:pPr></a:p>
   // </c:rich></c:tx></c:title>` mirrors Excel's "Format Chart Title ->
@@ -200,8 +198,7 @@ export function parseChart(xml: string): Chart | undefined {
   // `i="0"` round-trip identically through {@link cloneChart} — only
   // an explicit `i="1"` surfaces `true`. The value threads straight
   // back into the writer-side {@link SheetChart.titleItalic} field.
-  const titleItalic = parseTitleItalic(chartEl)
-  if (titleItalic !== undefined) out.titleItalic = titleItalic
+  set("titleItalic", parseTitleItalic(chartEl))
 
   // `<c:title><c:tx><c:rich><a:p><a:pPr><a:defRPr><a:solidFill>
   // <a:srgbClr val="RRGGBB"/></a:solidFill></a:defRPr></a:pPr></a:p>
@@ -214,8 +211,7 @@ export function parseChart(xml: string): Chart | undefined {
   // `<a:hslClr>`, etc.) collapse to `undefined` since only the literal
   // RGB triple round-trips losslessly through the writer. The value
   // threads straight back into the writer-side {@link SheetChart.titleColor}.
-  const titleColor = parseTitleColor(chartEl)
-  if (titleColor !== undefined) out.titleColor = titleColor
+  set("titleColor", parseTitleColor(chartEl))
 
   // `<c:title><c:tx><c:rich><a:p><a:pPr><a:defRPr strike=".."/></a:pPr>
   // </a:p></c:rich></c:tx></c:title>` mirrors Excel's "Format Chart
@@ -229,8 +225,7 @@ export function parseChart(xml: string): Chart | undefined {
   // to `undefined` so absence and the OOXML default round-trip
   // identically through {@link cloneChart}. The value threads
   // straight back into the writer-side {@link SheetChart.titleStrike}.
-  const titleStrike = parseTitleStrike(chartEl)
-  if (titleStrike !== undefined) out.titleStrike = titleStrike
+  set("titleStrike", parseTitleStrike(chartEl))
 
   // `<c:title><c:tx><c:rich><a:p><a:pPr><a:defRPr u=".."/></a:pPr>
   // </a:p></c:rich></c:tx></c:title>` mirrors Excel's "Format Chart
@@ -245,8 +240,7 @@ export function parseChart(xml: string): Chart | undefined {
   // `undefined` so absence and the OOXML default round-trip
   // identically through {@link cloneChart}. The value threads
   // straight back into the writer-side {@link SheetChart.titleUnderline}.
-  const titleUnderline = parseTitleUnderline(chartEl)
-  if (titleUnderline !== undefined) out.titleUnderline = titleUnderline
+  set("titleUnderline", parseTitleUnderline(chartEl))
 
   // `<c:title><c:tx><c:rich><a:p><a:pPr><a:defRPr><a:latin
   // typeface=".."/></a:defRPr></a:pPr></a:p></c:rich></c:tx></c:title>`
@@ -259,8 +253,7 @@ export function parseChart(xml: string): Chart | undefined {
   // round-trip identically through {@link cloneChart}. The value
   // threads straight back into the writer-side
   // {@link SheetChart.titleFontFamily} field.
-  const titleFontFamily = parseTitleFontFamily(chartEl)
-  if (titleFontFamily !== undefined) out.titleFontFamily = titleFontFamily
+  set("titleFontFamily", parseTitleFontFamily(chartEl))
 
   // `<c:title><c:layout><c:manualLayout>` carries Excel's "Format Chart
   // Title -> Title Options -> Position -> Custom" placement. CT_Title
@@ -271,8 +264,7 @@ export function parseChart(xml: string): Chart | undefined {
   // fresh chart and a chart that pinned an out-of-range layout both
   // round-trip lossless. Same accept-or-drop grammar as
   // {@link parseLegendLayout}.
-  const titleLayout = parseTitleLayout(chartEl)
-  if (titleLayout !== undefined) out.titleLayout = titleLayout
+  set("titleLayout", parseTitleLayout(chartEl))
 
   // `<c:title><c:spPr><a:solidFill>` carries Excel's "Format Chart
   // Title -> Fill -> Solid fill -> Color" picker. CT_Title places the
@@ -287,8 +279,7 @@ export function parseChart(xml: string): Chart | undefined {
   // `<c:strRef>` formula reference can still surface its background
   // fill — Excel's "Format Title -> Fill" dialog is independent of
   // whether the text body is rich or a formula.
-  const titleFillColor = parseTitleFillColor(chartEl)
-  if (titleFillColor !== undefined) out.titleFillColor = titleFillColor
+  set("titleFillColor", parseTitleFillColor(chartEl))
 
   // `<c:title><c:spPr><a:ln><a:solidFill>` carries Excel's "Format
   // Chart Title -> Border -> Solid line -> Color" picker. The
@@ -300,8 +291,7 @@ export function parseChart(xml: string): Chart | undefined {
   // non-solid line fills (`<a:noFill>` / `<a:gradFill>` /
   // `<a:pattFill>`) all collapse to `undefined` so a round-trip
   // never fabricates a stroke the writer cannot reproduce on emit.
-  const titleBorderColor = parseTitleBorderColor(chartEl)
-  if (titleBorderColor !== undefined) out.titleBorderColor = titleBorderColor
+  set("titleBorderColor", parseTitleBorderColor(chartEl))
 
   // `<c:title><c:spPr><a:ln w="EMU">` carries Excel's "Format Chart
   // Title -> Border -> Width" pin. The OOXML `w` attribute stores the
@@ -312,8 +302,7 @@ export function parseChart(xml: string): Chart | undefined {
   // round-trips through the writer's clamp. Scoped to the title's
   // `<c:spPr>` so a stray `<a:ln w=..>` elsewhere (series stroke, axis
   // line, plot-area / legend border) cannot leak into this field.
-  const titleBorderWidth = parseTitleBorderWidth(chartEl)
-  if (titleBorderWidth !== undefined) out.titleBorderWidth = titleBorderWidth
+  set("titleBorderWidth", parseTitleBorderWidth(chartEl))
 
   // `<c:title><c:spPr><a:ln><a:prstDash val=".."/></a:ln></c:spPr>
   // </c:title>` carries Excel's "Format Chart Title -> Border -> Dash
@@ -322,16 +311,13 @@ export function parseChart(xml: string): Chart | undefined {
   // and the OOXML default round-trip identically. Scoped to the
   // title's `<c:spPr>` so a stray `<a:prstDash>` elsewhere cannot leak
   // in.
-  const titleBorderDash = parseTitleBorderDash(chartEl)
-  if (titleBorderDash !== undefined) out.titleBorderDash = titleBorderDash
+  set("titleBorderDash", parseTitleBorderDash(chartEl))
 
   // `<c:title><c:spPr><a:ln cap=".."/>` and `<a:ln cmpd=".."/>` —
   // Excel's per-line cap and compound styling. Same accept-or-drop
   // grammar as every other chart-frame `<a:ln>` slot.
-  const titleBorderCap = parseTitleBorderCap(chartEl)
-  if (titleBorderCap !== undefined) out.titleBorderCap = titleBorderCap
-  const titleBorderCompound = parseTitleBorderCompound(chartEl)
-  if (titleBorderCompound !== undefined) out.titleBorderCompound = titleBorderCompound
+  set("titleBorderCap", parseTitleBorderCap(chartEl))
+  set("titleBorderCompound", parseTitleBorderCompound(chartEl))
 
   // `<c:autoTitleDeleted>` records whether the user explicitly deleted
   // the auto-generated title — independent of whether a literal
@@ -341,8 +327,7 @@ export function parseChart(xml: string): Chart | undefined {
   // no `<c:title>` may still pin the flag. The OOXML default `false`
   // collapses to `undefined` so absence and the default round-trip
   // identically through cloneChart.
-  const autoTitleDeleted = parseAutoTitleDeleted(chartEl)
-  if (autoTitleDeleted !== undefined) out.autoTitleDeleted = autoTitleDeleted
+  set("autoTitleDeleted", parseAutoTitleDeleted(chartEl))
 
   const plotArea = findChild(chartEl, "plotArea")
   if (plotArea) {
@@ -511,33 +496,31 @@ export function parseChart(xml: string): Chart | undefined {
     }
     out.seriesCount = seriesCount
     if (series.length > 0) out.series = series
-    if (barGrouping !== undefined) out.barGrouping = barGrouping
-    if (lineGrouping !== undefined) out.lineGrouping = lineGrouping
-    if (areaGrouping !== undefined) out.areaGrouping = areaGrouping
+    set("barGrouping", barGrouping)
+    set("lineGrouping", lineGrouping)
+    set("areaGrouping", areaGrouping)
     if (chartLevelLabels) out.dataLabels = chartLevelLabels
-    if (holeSize !== undefined) out.holeSize = holeSize
-    if (gapWidth !== undefined) out.gapWidth = gapWidth
-    if (overlap !== undefined) out.overlap = overlap
-    if (firstSliceAng !== undefined) out.firstSliceAng = firstSliceAng
-    if (varyColors !== undefined) out.varyColors = varyColors
-    if (scatterStyle !== undefined) out.scatterStyle = scatterStyle
-    if (dropLines !== undefined) out.dropLines = dropLines
-    if (hiLowLines !== undefined) out.hiLowLines = hiLowLines
-    if (serLines !== undefined) out.serLines = serLines
-    if (upDownBars !== undefined) out.upDownBars = upDownBars
-    if (upDownBarsGapWidth !== undefined) out.upDownBarsGapWidth = upDownBarsGapWidth
-    if (showLineMarkers !== undefined) out.showLineMarkers = showLineMarkers
+    set("holeSize", holeSize)
+    set("gapWidth", gapWidth)
+    set("overlap", overlap)
+    set("firstSliceAng", firstSliceAng)
+    set("varyColors", varyColors)
+    set("scatterStyle", scatterStyle)
+    set("dropLines", dropLines)
+    set("hiLowLines", hiLowLines)
+    set("serLines", serLines)
+    set("upDownBars", upDownBars)
+    set("upDownBarsGapWidth", upDownBarsGapWidth)
+    set("showLineMarkers", showLineMarkers)
 
-    const axes = parseAxes(plotArea)
-    if (axes !== undefined) out.axes = axes
+    set("axes", parseAxes(plotArea))
 
     // `<c:dTable>` lives inside `<c:plotArea>` after the axes per
     // CT_PlotArea — the data table renders the underlying series values
     // as a small grid beneath the plot. Only chart families with axes
     // (bar / column / line / area / scatter / surface / stock) carry
     // a slot for it; pie / doughnut have no axes at all.
-    const dataTable = parseDataTable(plotArea)
-    if (dataTable !== undefined) out.dataTable = dataTable
+    set("dataTable", parseDataTable(plotArea))
 
     // `<c:plotArea><c:layout><c:manualLayout>` carries Excel's "Format
     // Plot Area -> Position -> Custom" placement. CT_PlotArea places the
@@ -548,8 +531,7 @@ export function parseChart(xml: string): Chart | undefined {
     // placeholder Excel itself emits on auto-layout charts) collapses
     // the field to `undefined` so a fresh chart and a chart that pinned
     // an out-of-range layout both round-trip lossless.
-    const plotAreaLayout = parsePlotAreaLayout(plotArea)
-    if (plotAreaLayout !== undefined) out.plotAreaLayout = plotAreaLayout
+    set("plotAreaLayout", parsePlotAreaLayout(plotArea))
 
     // `<c:plotArea><c:spPr><a:solidFill><a:srgbClr val=".."/></a:solidFill>
     // </c:spPr></c:plotArea>` carries Excel's "Format Plot Area -> Fill ->
@@ -560,8 +542,7 @@ export function parseChart(xml: string): Chart | undefined {
     // / `<a:gradFill>` / `<a:pattFill>` / `<a:blipFill>`), and theme-color
     // references (`<a:schemeClr>`) all collapse to `undefined` so a
     // round-trip never fabricates a color Excel cannot render.
-    const plotAreaFillColor = parsePlotAreaFillColor(plotArea)
-    if (plotAreaFillColor !== undefined) out.plotAreaFillColor = plotAreaFillColor
+    set("plotAreaFillColor", parsePlotAreaFillColor(plotArea))
 
     // `<c:plotArea><c:spPr><a:ln><a:solidFill><a:srgbClr val=".."/>
     // </a:solidFill></a:ln></c:spPr></c:plotArea>` carries Excel's
@@ -570,8 +551,7 @@ export function parseChart(xml: string): Chart | undefined {
     // (`<a:solidFill>`), per CT_ShapeProperties — the reader scopes the
     // lookup so a stray `<a:ln>` elsewhere (on a series, on an axis)
     // cannot leak into this field.
-    const plotAreaBorderColor = parsePlotAreaBorderColor(plotArea)
-    if (plotAreaBorderColor !== undefined) out.plotAreaBorderColor = plotAreaBorderColor
+    set("plotAreaBorderColor", parsePlotAreaBorderColor(plotArea))
 
     // `<c:plotArea><c:spPr><a:ln w="EMU">` carries Excel's "Format Plot
     // Area -> Border -> Width" pin. The OOXML `w` attribute stores the
@@ -582,26 +562,22 @@ export function parseChart(xml: string): Chart | undefined {
     // round-trips through the writer's clamp. Scoped to the plot-area's
     // `<c:spPr>` so a stray `<a:ln w=..>` elsewhere (series stroke,
     // axis line) cannot leak into this field.
-    const plotAreaBorderWidth = parsePlotAreaBorderWidth(plotArea)
-    if (plotAreaBorderWidth !== undefined) out.plotAreaBorderWidth = plotAreaBorderWidth
+    set("plotAreaBorderWidth", parsePlotAreaBorderWidth(plotArea))
 
     // `<c:plotArea><c:spPr><a:ln><a:prstDash val=".."/></a:ln></c:spPr>
     // </c:plotArea>` carries Excel's "Format Plot Area -> Border ->
     // Dash type" pin. Same accept-or-drop grammar as every other
     // chart-frame border-dash slot.
-    const plotAreaBorderDash = parseBorderDashFromSpPr(plotArea)
-    if (plotAreaBorderDash !== undefined) out.plotAreaBorderDash = plotAreaBorderDash
+    set("plotAreaBorderDash", parseBorderDashFromSpPr(plotArea))
 
     // `<c:plotArea><c:spPr><a:ln cap=".."/>` and `<a:ln cmpd=".."/>` —
     // Excel's per-line cap and compound styling.
-    const plotAreaBorderCap = parseBorderCapFromSpPr(plotArea)
-    if (plotAreaBorderCap !== undefined) out.plotAreaBorderCap = plotAreaBorderCap
-    const plotAreaBorderCompound = parseBorderCompoundFromSpPr(plotArea)
-    if (plotAreaBorderCompound !== undefined) out.plotAreaBorderCompound = plotAreaBorderCompound
+    set("plotAreaBorderCap", parseBorderCapFromSpPr(plotArea))
+    set("plotAreaBorderCompound", parseBorderCompoundFromSpPr(plotArea))
   }
 
   const legend = parseLegend(chartEl)
-  if (legend !== undefined) out.legend = legend
+  set("legend", legend)
 
   // `<c:overlay>` is a child of `<c:legend>`, so a chart that hides the
   // legend (legend === false) or omits the element entirely (legend ===
@@ -610,8 +586,7 @@ export function parseChart(xml: string): Chart | undefined {
   // toggle that has no effect. Only attempt the parse when the chart
   // declares a visible legend.
   if (legend !== undefined && legend !== false) {
-    const legendOverlay = parseLegendOverlay(chartEl)
-    if (legendOverlay !== undefined) out.legendOverlay = legendOverlay
+    set("legendOverlay", parseLegendOverlay(chartEl))
 
     // `<c:legendEntry>` lives inside `<c:legend>` per CT_Legend
     // (ECMA-376 Part 1, §21.2.2.114) — the element block sits between
@@ -619,8 +594,7 @@ export function parseChart(xml: string): Chart | undefined {
     // missing legend has no slot for entry overrides, so the parser
     // only inspects the children when the chart actually declares a
     // visible legend. Same scoping rule as `legendOverlay`.
-    const legendEntries = parseLegendEntries(chartEl)
-    if (legendEntries !== undefined) out.legendEntries = legendEntries
+    set("legendEntries", parseLegendEntries(chartEl))
 
     // `<c:legend><c:txPr>` carries the legend's typography pins —
     // tick-label / axis-title / chart-title style. The CT_Legend schema
@@ -629,27 +603,23 @@ export function parseChart(xml: string): Chart | undefined {
     // parser only inspects it when the chart actually declares a
     // visible legend. Same scoping rule as `legendOverlay` /
     // `legendEntries`.
-    const legendFontSize = parseLegendFontSize(chartEl)
-    if (legendFontSize !== undefined) out.legendFontSize = legendFontSize
+    set("legendFontSize", parseLegendFontSize(chartEl))
 
     // Same scoping for the bold flag — `<c:txPr>` is the shared host
     // element, and the OOXML default `false` collapses to `undefined`
     // so absence and `b="0"` round-trip identically.
-    const legendBold = parseLegendBold(chartEl)
-    if (legendBold !== undefined) out.legendBold = legendBold
+    set("legendBold", parseLegendBold(chartEl))
 
     // Same scoping for the italic flag — only an explicit `i="1"`
     // surfaces `true`; the OOXML default and absence both collapse to
     // `undefined`.
-    const legendItalic = parseLegendItalic(chartEl)
-    if (legendItalic !== undefined) out.legendItalic = legendItalic
+    set("legendItalic", parseLegendItalic(chartEl))
 
     // Same scoping for the underline flag — only an explicit
     // `u="sng"` (Excel's UI variant) surfaces `true`; the OOXML default
     // `"none"` (and every non-`"sng"` variant the schema allows)
     // collapse to `undefined`.
-    const legendUnderline = parseLegendUnderline(chartEl)
-    if (legendUnderline !== undefined) out.legendUnderline = legendUnderline
+    set("legendUnderline", parseLegendUnderline(chartEl))
 
     // Same scoping for the strikethrough flag — only an explicit
     // `strike="sngStrike"` (Excel's UI variant — single line) surfaces
@@ -657,22 +627,19 @@ export function parseChart(xml: string): Chart | undefined {
     // `"dblStrike"` (double line) both collapse to `undefined` so a
     // templated chart with the double-line variant round-trips
     // lossless rather than silently downgrading on re-emit.
-    const legendStrikethrough = parseLegendStrikethrough(chartEl)
-    if (legendStrikethrough !== undefined) out.legendStrikethrough = legendStrikethrough
+    set("legendStrikethrough", parseLegendStrikethrough(chartEl))
 
     // Same scoping for the font color — `<c:txPr>` is the shared host
     // element. Only the literal `<a:srgbClr val="RRGGBB"/>` round-trips
     // losslessly; theme references / preset colors / malformed val
     // tokens all collapse to `undefined`.
-    const legendFontColor = parseLegendFontColor(chartEl)
-    if (legendFontColor !== undefined) out.legendFontColor = legendFontColor
+    set("legendFontColor", parseLegendFontColor(chartEl))
 
     // Same scoping for the font family — `<c:txPr>` is the shared host
     // element. Empty / whitespace-only `typeface` attributes collapse
     // to `undefined` so absence and the empty form round-trip
     // identically through the writer.
-    const legendFontFamily = parseLegendFontFamily(chartEl)
-    if (legendFontFamily !== undefined) out.legendFontFamily = legendFontFamily
+    set("legendFontFamily", parseLegendFontFamily(chartEl))
 
     // `<c:legend><c:layout><c:manualLayout>` carries Excel's "Format
     // Legend -> Position -> Custom" placement. CT_Legend places the
@@ -681,8 +648,7 @@ export function parseChart(xml: string): Chart | undefined {
     // off the canonical slot; absence of any meaningful coordinate
     // collapses the field to `undefined` so a fresh chart and a chart
     // that pinned an out-of-range layout both round-trip lossless.
-    const legendLayout = parseLegendLayout(chartEl)
-    if (legendLayout !== undefined) out.legendLayout = legendLayout
+    set("legendLayout", parseLegendLayout(chartEl))
 
     // `<c:legend><c:spPr><a:solidFill>` carries Excel's "Format Legend
     // -> Fill -> Solid fill -> Color" picker. CT_Legend places the
@@ -693,8 +659,7 @@ export function parseChart(xml: string): Chart | undefined {
     // `<a:schemeClr>`) drop to `undefined` so a round-trip never
     // fabricates a fill the writer cannot reproduce on emit. Same
     // hidden-legend scoping as the typography knobs.
-    const legendFillColor = parseLegendFillColor(chartEl)
-    if (legendFillColor !== undefined) out.legendFillColor = legendFillColor
+    set("legendFillColor", parseLegendFillColor(chartEl))
 
     // `<c:legend><c:spPr><a:ln><a:solidFill>` carries Excel's "Format
     // Legend -> Border -> Solid line -> Color" picker. The `<a:ln>`
@@ -704,8 +669,7 @@ export function parseChart(xml: string): Chart | undefined {
     // axis, on the legend's `<c:txPr>` block) cannot leak into this
     // field. Same hidden-legend scoping as the fill / typography
     // knobs.
-    const legendBorderColor = parseLegendBorderColor(chartEl)
-    if (legendBorderColor !== undefined) out.legendBorderColor = legendBorderColor
+    set("legendBorderColor", parseLegendBorderColor(chartEl))
 
     // `<c:legend><c:spPr><a:ln w="EMU">` carries Excel's "Format Legend
     // -> Border -> Width" pin. The OOXML `w` attribute stores the
@@ -718,66 +682,55 @@ export function parseChart(xml: string): Chart | undefined {
     // axis line, plot-area border) cannot leak into this field. Same
     // hidden-legend scoping as the fill / border-color / typography
     // knobs.
-    const legendBorderWidth = parseLegendBorderWidth(chartEl)
-    if (legendBorderWidth !== undefined) out.legendBorderWidth = legendBorderWidth
+    set("legendBorderWidth", parseLegendBorderWidth(chartEl))
 
     // `<c:legend><c:spPr><a:ln><a:prstDash val=".."/></a:ln></c:spPr>
     // </c:legend>` carries Excel's "Format Legend -> Border -> Dash
     // type" pin. Same accept-or-drop grammar as every other chart-
     // frame border-dash slot.
-    const legendBorderDash = parseLegendBorderDash(chartEl)
-    if (legendBorderDash !== undefined) out.legendBorderDash = legendBorderDash
+    set("legendBorderDash", parseLegendBorderDash(chartEl))
 
     // `<c:legend><c:spPr><a:ln cap=".."/>` and `<a:ln cmpd=".."/>` —
     // Excel's per-line cap and compound styling.
-    const legendBorderCap = parseLegendBorderCap(chartEl)
-    if (legendBorderCap !== undefined) out.legendBorderCap = legendBorderCap
-    const legendBorderCompound = parseLegendBorderCompound(chartEl)
-    if (legendBorderCompound !== undefined) out.legendBorderCompound = legendBorderCompound
+    set("legendBorderCap", parseLegendBorderCap(chartEl))
+    set("legendBorderCompound", parseLegendBorderCompound(chartEl))
   }
 
-  const dispBlanksAs = parseDispBlanksAs(chartEl)
-  if (dispBlanksAs !== undefined) out.dispBlanksAs = dispBlanksAs
+  set("dispBlanksAs", parseDispBlanksAs(chartEl))
 
-  const plotVisOnly = parsePlotVisOnly(chartEl)
-  if (plotVisOnly !== undefined) out.plotVisOnly = plotVisOnly
+  set("plotVisOnly", parsePlotVisOnly(chartEl))
 
   // `<c:showDLblsOverMax>` sits at the tail of CT_Chart (after
   // `<c:dispBlanksAs>` and before `<c:extLst>`). Mirrors the writer
   // side, which always emits the element — only the non-default
   // `val="0"` surfaces here (`true` collapses to `undefined` for the
   // standard minimal-shape contract).
-  const showDLblsOverMax = parseShowDLblsOverMax(chartEl)
-  if (showDLblsOverMax !== undefined) out.showDLblsOverMax = showDLblsOverMax
+  set("showDLblsOverMax", parseShowDLblsOverMax(chartEl))
 
   // `<c:roundedCorners>` lives on `<c:chartSpace>` (the chart's outer
   // wrapper), not inside `<c:chart>` — the toggle styles the chart
   // frame's outer border rather than the plot area.
-  const roundedCorners = parseRoundedCorners(chartSpace)
-  if (roundedCorners !== undefined) out.roundedCorners = roundedCorners
+  set("roundedCorners", parseRoundedCorners(chartSpace))
 
   // `<c:style>` also sits on `<c:chartSpace>` — it picks one of the 48
   // built-in chart-style presets that style the entire chart space
   // (frame fill, plot area look, default text font), not just the
   // plot area.
-  const style = parseStyle(chartSpace)
-  if (style !== undefined) out.style = style
+  set("style", parseStyle(chartSpace))
 
   // `<c:lang>` records the editing locale Excel used to author the
   // chart. It also sits on `<c:chartSpace>` (per CT_ChartSpace, between
   // `<c:date1904>` and `<c:roundedCorners>`), not inside `<c:chart>` —
   // the value drives locale-sensitive defaults across the entire chart
   // document.
-  const lang = parseLang(chartSpace)
-  if (lang !== undefined) out.lang = lang
+  set("lang", parseLang(chartSpace))
 
   // `<c:date1904>` mirrors the host workbook's date-system toggle for
   // chart date-axis interpretation. It sits at the head of
   // `<c:chartSpace>` (per CT_ChartSpace, before `<c:lang>` and
   // `<c:roundedCorners>`), not inside `<c:chart>` — the toggle governs
   // date interpretation across the whole chart document.
-  const date1904 = parseDate1904(chartSpace)
-  if (date1904 !== undefined) out.date1904 = date1904
+  set("date1904", parseDate1904(chartSpace))
 
   // `<c:protection>` (CT_Protection, ECMA-376 Part 1, §21.2.2.142)
   // sits on `<c:chartSpace>` between `<c:style>` / `<c:pivotSource>`
@@ -787,8 +740,7 @@ export function parseChart(xml: string): Chart | undefined {
   // children are required) every protection flag is independently
   // optional, so the reader only surfaces the ones the file actually
   // pinned.
-  const protection = parseProtection(chartSpace)
-  if (protection !== undefined) out.protection = protection
+  set("protection", parseProtection(chartSpace))
 
   // `<c:view3D>` (CT_View3D, ECMA-376 Part 1, §21.2.2.228) sits on
   // `<c:chart>` between `<c:autoTitleDeleted>` / `<c:pivotFmts>` and
@@ -800,8 +752,7 @@ export function parseChart(xml: string): Chart | undefined {
   // it on every CT_Chart, so the reader looks for it on every chart —
   // a stray element on a 2D chart still surfaces here so the round-
   // trip through cloneChart stays lossless.
-  const view3D = parseView3D(chartEl)
-  if (view3D !== undefined) out.view3D = view3D
+  set("view3D", parseView3D(chartEl))
 
   // `<c:floor>` (CT_Surface, ECMA-376 Part 1, §21.2.2.69) sits on
   // `<c:chart>` between `<c:view3D>` and `<c:sideWall>` /
@@ -812,8 +763,7 @@ export function parseChart(xml: string): Chart | undefined {
   // CT_Chart even though it is only meaningful on 3D families, so a
   // stray element on a 2D chart still surfaces the value for round-
   // trip parity.
-  const floorThickness = parseFloorThickness(chartEl)
-  if (floorThickness !== undefined) out.floorThickness = floorThickness
+  set("floorThickness", parseFloorThickness(chartEl))
 
   // `<c:sideWall>` (CT_Surface, ECMA-376 Part 1, §21.2.2.187) sits on
   // `<c:chart>` between `<c:floor>` and `<c:backWall>` /
@@ -824,8 +774,7 @@ export function parseChart(xml: string): Chart | undefined {
   // `<c:sideWall>` on every CT_Chart even though it is only
   // meaningful on 3D families, so a stray element on a 2D chart still
   // surfaces the value for round-trip parity.
-  const sideWallThickness = parseSideWallThickness(chartEl)
-  if (sideWallThickness !== undefined) out.sideWallThickness = sideWallThickness
+  set("sideWallThickness", parseSideWallThickness(chartEl))
 
   // `<c:backWall>` (CT_Surface, ECMA-376 Part 1, §21.2.2.31) sits on
   // `<c:chart>` between `<c:sideWall>` and `<c:plotArea>` per CT_Chart.
@@ -835,8 +784,7 @@ export function parseChart(xml: string): Chart | undefined {
   // schema accepts `<c:backWall>` on every CT_Chart even though it is
   // only meaningful on 3D families, so a stray element on a 2D chart
   // still surfaces the value for round-trip parity.
-  const backWallThickness = parseBackWallThickness(chartEl)
-  if (backWallThickness !== undefined) out.backWallThickness = backWallThickness
+  set("backWallThickness", parseBackWallThickness(chartEl))
 
   // `<c:chartSpace><c:spPr><a:solidFill><a:srgbClr val=".."/></a:solidFill>
   // </c:spPr></c:chartSpace>` carries Excel's "Format Chart Area -> Fill
@@ -849,8 +797,7 @@ export function parseChart(xml: string): Chart | undefined {
   // `<a:gradFill>` / `<a:pattFill>` / `<a:blipFill>`), and theme-color
   // references (`<a:schemeClr>`) all collapse to `undefined` so a
   // round-trip never fabricates a color Excel cannot render.
-  const chartSpaceFillColor = parseChartSpaceFillColor(chartSpace)
-  if (chartSpaceFillColor !== undefined) out.chartSpaceFillColor = chartSpaceFillColor
+  set("chartSpaceFillColor", parseChartSpaceFillColor(chartSpace))
 
   // `<c:chartSpace><c:spPr><a:ln><a:solidFill><a:srgbClr val=".."/>
   // </a:solidFill></a:ln></c:spPr></c:chartSpace>` carries Excel's
@@ -860,32 +807,28 @@ export function parseChart(xml: string): Chart | undefined {
   // `<a:srgbClr>` form so absence, malformed hex tokens, non-solid line
   // fills, and theme-color references all collapse to `undefined` so a
   // round-trip never fabricates a stroke Excel cannot render.
-  const chartSpaceBorderColor = parseChartSpaceBorderColor(chartSpace)
-  if (chartSpaceBorderColor !== undefined) out.chartSpaceBorderColor = chartSpaceBorderColor
+  set("chartSpaceBorderColor", parseChartSpaceBorderColor(chartSpace))
 
   // `<c:chartSpace><c:spPr><a:ln w="EMU">` carries Excel's "Format
   // Chart Area -> Border -> Width" pin. Same EMU encoding and clamp /
   // snap grammar as every other chart-frame border-width slot. Scoped
   // to direct children of `<c:chartSpace>` so a stray `<a:ln w=..>`
   // elsewhere cannot leak in.
-  const chartSpaceBorderWidth = parseBorderWidthFromSpPr(chartSpace)
-  if (chartSpaceBorderWidth !== undefined) out.chartSpaceBorderWidth = chartSpaceBorderWidth
+  set("chartSpaceBorderWidth", parseBorderWidthFromSpPr(chartSpace))
 
   // `<c:chartSpace><c:spPr><a:ln><a:prstDash val=".."/>` carries
   // Excel's "Format Chart Area -> Border -> Dash type" pin. Same
   // accept-or-drop grammar as every other chart-frame border-dash
   // slot — `"solid"` collapses to `undefined` so absence and the OOXML
   // default round-trip identically.
-  const chartSpaceBorderDash = parseBorderDashFromSpPr(chartSpace)
-  if (chartSpaceBorderDash !== undefined) out.chartSpaceBorderDash = chartSpaceBorderDash
+  set("chartSpaceBorderDash", parseBorderDashFromSpPr(chartSpace))
 
   // `<c:chartSpace><c:spPr><a:ln cap=".."/>` and `<a:ln cmpd=".."/>` —
   // Excel's per-line cap and compound styling. Same accept-or-drop
   // grammar as every other chart-frame `<a:ln>` slot the reader
   // surfaces — the OOXML defaults `"flat"` / `"sng"` collapse to
   // `undefined` so absence and the defaults round-trip identically.
-  const chartSpaceBorderCap = parseBorderCapFromSpPr(chartSpace)
-  if (chartSpaceBorderCap !== undefined) out.chartSpaceBorderCap = chartSpaceBorderCap
+  set("chartSpaceBorderCap", parseBorderCapFromSpPr(chartSpace))
   const chartSpaceBorderCompound = parseBorderCompoundFromSpPr(chartSpace)
   if (chartSpaceBorderCompound !== undefined) {
     out.chartSpaceBorderCompound = chartSpaceBorderCompound

@@ -30,7 +30,9 @@
 // remain meaningful at the call site.
 
 import type { XmlElement } from "../../xml/parser"
-import { findChild } from "./util"
+import type { ChartColor } from "../../_types"
+import { normalizeRgbHex, parseSchemeClr } from "./shape"
+import { findChild, parseBoolAttr } from "./util"
 
 // ── The walk ──────────────────────────────────────────────────────
 //
@@ -133,7 +135,8 @@ export const FONT_SIZE_MAX_PT = 400
  * does not drift across round-trips because the writer snaps to the
  * same half-point grid Excel's UI exposes.
  */
-export function parseFontSizeFromDefRPr(defRPr: XmlElement): number | undefined {
+export function parseFontSizeFromDefRPr(defRPr: XmlElement | undefined): number | undefined {
+  if (!defRPr) return undefined
   const raw = defRPr.attrs.sz
   if (typeof raw !== "string") return undefined
   const trimmed = raw.trim()
@@ -187,7 +190,8 @@ export const normalizeFontSizePt: (value: number | undefined) => number | undefi
  * empty typeface drops the field rather than carry a value the writer
  * would silently elide back to absence.
  */
-export function parseFontFamilyFromDefRPr(defRPr: XmlElement): string | undefined {
+export function parseFontFamilyFromDefRPr(defRPr: XmlElement | undefined): string | undefined {
+  if (!defRPr) return undefined
   const latin = findChild(defRPr, "latin")
   if (!latin) return undefined
   const typeface = latin.attrs.typeface
@@ -258,5 +262,58 @@ export function readStrikeToken(raw: string | undefined): boolean | undefined {
   if (raw === undefined) return undefined
   if (raw === "sngStrike") return true
   if (raw === "noStrike") return false
+  return undefined
+}
+
+export function parseSingleStrike(defRPr: XmlElement | undefined): true | undefined {
+  if (!defRPr) return undefined
+  const raw = defRPr.attrs.strike
+  if (raw === "sngStrike") return true
+  return undefined
+}
+
+export function parseFontColorFromDefRPr(defRPr: XmlElement | undefined): ChartColor | undefined {
+  if (!defRPr) return undefined
+  const solidFill = findChild(defRPr, "solidFill")
+  if (!solidFill) return undefined
+  const srgbClr = findChild(solidFill, "srgbClr")
+  if (srgbClr) return normalizeRgbHex(srgbClr.attrs.val)
+  const schemeClr = findChild(solidFill, "schemeClr")
+  if (schemeClr) return parseSchemeClr(schemeClr)
+  return undefined
+}
+
+export function parseTextBold(defRPr: XmlElement | undefined): true | undefined {
+  if (!defRPr) return undefined
+  const parsed = parseBoolAttr(defRPr.attrs.b)
+  if (parsed === true) return true
+  return undefined
+}
+
+export function parseTextItalic(defRPr: XmlElement | undefined): true | undefined {
+  if (!defRPr) return undefined
+  const parsed = parseBoolAttr(defRPr.attrs.i)
+  if (parsed === true) return true
+  return undefined
+}
+
+export function parseSingleUnderline(defRPr: XmlElement | undefined): true | undefined {
+  if (!defRPr) return undefined
+  const raw = defRPr.attrs.u
+  if (raw === "sng") return true
+  return undefined
+}
+
+export function parseStrictBold(defRPr: XmlElement | undefined): true | undefined {
+  if (!defRPr) return undefined
+  const raw = defRPr.attrs.b
+  if (raw === "1" || raw === "true") return true
+  return undefined
+}
+
+export function parseStrictItalic(defRPr: XmlElement | undefined): true | undefined {
+  if (!defRPr) return undefined
+  const raw = defRPr.attrs.i
+  if (raw === "1" || raw === "true") return true
   return undefined
 }

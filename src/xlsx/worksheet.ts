@@ -33,7 +33,8 @@ import type {
   Sparkline,
   DataTableFormula,
 } from "../_types"
-import { applyFontProp, type StringTableEntry } from "./shared-strings"
+import type { StringTableEntry } from "./shared-strings"
+import { applyFontProp } from "./font-reader"
 import type { ParsedStyles } from "./styles"
 import type { Relationship } from "./relationships"
 import { resolveStyle } from "./styles"

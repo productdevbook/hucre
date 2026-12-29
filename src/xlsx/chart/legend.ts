@@ -23,6 +23,19 @@ import type {
   SheetChart,
 } from "../../_types"
 import type { XmlElement } from "../../xml/parser"
+import {
+  FONT_SIZE_MAX_PT,
+  FONT_SIZE_MIN_PT,
+  FONT_SZ_PER_POINT,
+  parseFontColorFromDefRPr,
+  parseFontFamilyFromDefRPr,
+  parseFontSizeFromDefRPr,
+  parseSingleStrike,
+  parseSingleUnderline,
+  parseStrictBold,
+  parseStrictItalic,
+  resolveTxPrDefRPr,
+} from "./text"
 import { xmlElement, xmlSelfClose } from "../../xml/writer"
 import {
   EMU_PER_PT,
@@ -30,12 +43,10 @@ import {
   clampStrokeWidthPt,
   normalizeBorderDash,
   normalizeChartColor,
-  normalizeRgbHex,
   parseBorderCapFromSpPr,
   parseBorderCompoundFromSpPr,
   parseBorderDashFromSpPr,
   parseBorderWidthFromSpPr,
-  parseSchemeClr,
   parseSpPrBorderColor,
   parseSpPrFill,
 } from "./shape"
@@ -47,7 +58,7 @@ import {
   parseManualLayout,
 } from "./layout"
 import { childElements, findChild, readBoolVal } from "./util"
-import { FONT_SIZE_MAX_PT, FONT_SIZE_MIN_PT, FONT_SZ_PER_POINT, resolveTxPrDefRPr } from "./text"
+
 import { normalizeTitleColor, normalizeTitleFontSize } from "./title"
 
 // ── Legend types (writer-side) ────────────────────────────────────
@@ -296,25 +307,7 @@ export function parseLegendEntries(chartEl: XmlElement): ChartLegendEntry[] | un
 export function parseLegendFontSize(chartEl: XmlElement): number | undefined {
   const legend = findChild(chartEl, "legend")
   if (!legend) return undefined
-  const defRPr = resolveTxPrDefRPr(legend)
-  if (!defRPr) return undefined
-  const raw = defRPr.attrs.sz
-  if (typeof raw !== "string") return undefined
-  const trimmed = raw.trim()
-  if (trimmed.length === 0) return undefined
-  const parsed = Number.parseInt(trimmed, 10)
-  if (!Number.isFinite(parsed)) return undefined
-  // Convert from 100ths of a point to points, rounding to the nearest
-  // 0.5pt to match the granularity Excel's UI exposes. `Math.round`
-  // on `2 * (parsed / 100)` and dividing by 2 gives a clean half-step
-  // band that mirrors the writer's emit-time normalization. The
-  // chart-title / axis-title / tick-label sibling parsers use the
-  // identical conversion so a parsed value flows through every
-  // typography slot without bookkeeping the units.
-  const halfSteps = Math.round((parsed / TITLE_FONT_SZ_PER_POINT) * 2)
-  const points = halfSteps / 2
-  if (points < TITLE_FONT_SIZE_MIN_PT || points > TITLE_FONT_SIZE_MAX_PT) return undefined
-  return points
+  return parseFontSizeFromDefRPr(resolveTxPrDefRPr(legend))
 }
 
 /**
@@ -341,17 +334,7 @@ export function parseLegendFontSize(chartEl: XmlElement): number | undefined {
 export function parseLegendBold(chartEl: XmlElement): boolean | undefined {
   const legend = findChild(chartEl, "legend")
   if (!legend) return undefined
-  const defRPr = resolveTxPrDefRPr(legend)
-  if (!defRPr) return undefined
-  const raw = defRPr.attrs.b
-  // OOXML `xsd:boolean` accepts `"1"` / `"true"` (truthy) and `"0"` /
-  // `"false"` (falsy). Truthy spellings surface `true`; falsy
-  // spellings collapse to `undefined` so the OOXML default and an
-  // explicit `b="0"` round-trip identically through `cloneChart`.
-  // Unknown / missing `b` tokens drop to `undefined` for the same
-  // reason — never fabricate a flag Excel would not emit.
-  if (raw === "1" || raw === "true") return true
-  return undefined
+  return parseStrictBold(resolveTxPrDefRPr(legend))
 }
 
 /**
@@ -374,11 +357,7 @@ export function parseLegendBold(chartEl: XmlElement): boolean | undefined {
 export function parseLegendItalic(chartEl: XmlElement): boolean | undefined {
   const legend = findChild(chartEl, "legend")
   if (!legend) return undefined
-  const defRPr = resolveTxPrDefRPr(legend)
-  if (!defRPr) return undefined
-  const raw = defRPr.attrs.i
-  if (raw === "1" || raw === "true") return true
-  return undefined
+  return parseStrictItalic(resolveTxPrDefRPr(legend))
 }
 
 /**
@@ -404,11 +383,7 @@ export function parseLegendItalic(chartEl: XmlElement): boolean | undefined {
 export function parseLegendUnderline(chartEl: XmlElement): boolean | undefined {
   const legend = findChild(chartEl, "legend")
   if (!legend) return undefined
-  const defRPr = resolveTxPrDefRPr(legend)
-  if (!defRPr) return undefined
-  const raw = defRPr.attrs.u
-  if (raw === "sng") return true
-  return undefined
+  return parseSingleUnderline(resolveTxPrDefRPr(legend))
 }
 
 /**
@@ -435,11 +410,7 @@ export function parseLegendUnderline(chartEl: XmlElement): boolean | undefined {
 export function parseLegendStrikethrough(chartEl: XmlElement): boolean | undefined {
   const legend = findChild(chartEl, "legend")
   if (!legend) return undefined
-  const defRPr = resolveTxPrDefRPr(legend)
-  if (!defRPr) return undefined
-  const raw = defRPr.attrs.strike
-  if (raw === "sngStrike") return true
-  return undefined
+  return parseSingleStrike(resolveTxPrDefRPr(legend))
 }
 
 /**
@@ -468,15 +439,7 @@ export function parseLegendStrikethrough(chartEl: XmlElement): boolean | undefin
 export function parseLegendFontColor(chartEl: XmlElement): ChartColor | undefined {
   const legend = findChild(chartEl, "legend")
   if (!legend) return undefined
-  const defRPr = resolveTxPrDefRPr(legend)
-  if (!defRPr) return undefined
-  const solidFill = findChild(defRPr, "solidFill")
-  if (!solidFill) return undefined
-  const srgbClr = findChild(solidFill, "srgbClr")
-  if (srgbClr) return normalizeRgbHex(srgbClr.attrs.val)
-  const schemeClr = findChild(solidFill, "schemeClr")
-  if (schemeClr) return parseSchemeClr(schemeClr)
-  return undefined
+  return parseFontColorFromDefRPr(resolveTxPrDefRPr(legend))
 }
 
 /**
@@ -503,15 +466,7 @@ export function parseLegendFontColor(chartEl: XmlElement): ChartColor | undefine
 export function parseLegendFontFamily(chartEl: XmlElement): string | undefined {
   const legend = findChild(chartEl, "legend")
   if (!legend) return undefined
-  const defRPr = resolveTxPrDefRPr(legend)
-  if (!defRPr) return undefined
-  const latin = findChild(defRPr, "latin")
-  if (!latin) return undefined
-  const raw = latin.attrs.typeface
-  if (typeof raw !== "string") return undefined
-  const trimmed = raw.trim()
-  if (trimmed.length === 0) return undefined
-  return trimmed
+  return parseFontFamilyFromDefRPr(resolveTxPrDefRPr(legend))
 }
 
 /**
