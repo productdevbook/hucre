@@ -39,6 +39,7 @@ import type { Relationship } from "./relationships"
 import { resolveStyle } from "./styles"
 import { cloneCellStyle } from "../_style"
 import { EXCEL_ERRORS, PAPER_SIZE_REVERSE } from "./worksheet-codes"
+import { worksheetBranches } from "./alternate-content"
 import { CellDecoder } from "./cell-decoder"
 import { parseSax, parseSaxStream, decodeOoxmlEscapes, type SaxHandlers } from "../xml/parser"
 import { MAX_CELL_MAP_ENTRIES, MAX_COL_INDEX, MAX_ROW_INDEX, MAX_TOTAL_CELLS } from "../limits"
@@ -1664,7 +1665,7 @@ function worksheetParser(
     return sheet
   }
 
-  return { handlers, finish }
+  return { handlers: worksheetBranches(handlers), finish }
 }
 
 /**

@@ -20,6 +20,7 @@ import { parseSharedStringsStream } from "./shared-strings"
 import { parseStyles } from "./styles"
 import { cellCarriesData } from "./worksheet"
 import { parseCellColumn } from "../_cell-ref"
+import { worksheetBranches } from "./alternate-content"
 import { CellDecoder } from "./cell-decoder"
 import { parseRangeFilter, resolveTargetSheet, type RangeFilter } from "../_stream-rows"
 
@@ -313,7 +314,7 @@ async function* parseWorksheetRowsStreaming(
   let emitted = 0
   const maxRows = filters.maxRows ?? 0
   const feed = createSaxDecoder(
-    {
+    worksheetBranches({
       onOpenTag(tag, attrs) {
         if (!stopped) handleOpenTag(tag, attrs, s, range)
       },
@@ -335,7 +336,7 @@ async function* parseWorksheetRowsStreaming(
         pendingRows.push(row)
         if (maxRows > 0 && ++emitted >= maxRows) stopped = true
       },
-    },
+    }),
     false,
   )
   const reader = stream.getReader()
