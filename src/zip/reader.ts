@@ -4,7 +4,7 @@
 
 import { ZipError } from "../errors"
 import { MAX_DECOMPRESSED_BYTES } from "../limits"
-import { byteLimitStream, chunkedStream } from "./byte-limit"
+import { assertByteLimit, byteLimitStream, chunkedStream } from "./byte-limit"
 import { crc32, crc32Update, crc32Final, CRC32_INIT, inflate } from "./deflate"
 import { canInflateRaw } from "./capability"
 
@@ -500,7 +500,7 @@ export class ZipReader {
     let result: Uint8Array
 
     if (entry.compressionMethod === 0) {
-      // STORE — no compression
+      assertByteLimit(compressedSize, this.maxDecompressedBytes)
       result = compressedData
     } else if (entry.compressionMethod === 8) {
       // DEFLATE

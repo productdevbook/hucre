@@ -13,6 +13,13 @@
 
 import { ZipError } from "../errors"
 
+/** STORE entries already know their exact output size before reading the body. */
+export function assertByteLimit(total: number, maxBytes: number): void {
+  if (total > maxBytes) {
+    throw new ZipError(`Decompressed size exceeds limit of ${maxBytes} bytes (possible zip bomb)`)
+  }
+}
+
 /**
  * A pass-through {@link TransformStream} that errors the stream once more
  * than `maxBytes` decompressed bytes have flowed through it. Erroring
@@ -24,11 +31,7 @@ export function byteLimitStream(maxBytes: number): TransformStream<Uint8Array, U
   return new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
       total += chunk.length
-      if (total > maxBytes) {
-        throw new ZipError(
-          `Decompressed size exceeds limit of ${maxBytes} bytes (possible zip bomb)`,
-        )
-      }
+      assertByteLimit(total, maxBytes)
       controller.enqueue(chunk)
     },
   })

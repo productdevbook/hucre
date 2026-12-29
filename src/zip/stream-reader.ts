@@ -16,7 +16,7 @@
 // recover the bytes consumed so far via {@link ZipStreamReader.drainToBuffer}
 // and fall back to the random-access {@link ZipReader}.
 
-import { byteLimitStream, STREAM_CHUNK_BYTES } from "./byte-limit"
+import { assertByteLimit, byteLimitStream, STREAM_CHUNK_BYTES } from "./byte-limit"
 import { inflate } from "./deflate"
 import { ParseError, ZipError } from "../errors"
 import { MAX_DECOMPRESSED_BYTES, MAX_INPUT_BYTES } from "../limits"
@@ -175,6 +175,8 @@ export class ZipStreamReader {
   /** Read and (if DEFLATE) inflate the current entry's full body into memory. */
   async readEntryBytes(entry: ZipStreamEntry): Promise<Uint8Array> {
     if (this.bodyConsumed) throw new ZipError("ZipStreamReader: entry body already consumed")
+    // Reject oversized STORE metadata before readExact joins its chunks.
+    if (entry.compressionMethod === 0) assertByteLimit(this.pendingBody, this.maxDecompressedBytes)
     const compressed = (await this.readExact(this.pendingBody)) ?? EMPTY
     if (compressed.length !== this.pendingBody) {
       throw new ZipError("ZipStreamReader: truncated entry body")
@@ -329,22 +331,25 @@ export class ZipStreamReader {
     this.fallbackLog = null
     let total = 0
     for (const c of chunks) total += c.length
-    // Pull whatever remains from the source (stop logging — we own `chunks`).
-    for (;;) {
-      const { value, done } = await this.reader.read()
-      if (done) break
-      if (value) {
-        total += value.length
+    try {
+      // The first pull can already have supplied the entire archive.
+      // Check the logged prefix as well as each subsequent chunk.
+      for (;;) {
         if (total > cap) {
           throw new ParseError(
             `Input stream exceeds the maximum of ${cap} bytes. ` +
               "Raise `maxInputBytes` if the file really is this large.",
           )
         }
+        const { value, done } = await this.reader.read()
+        if (done) break
+        total += value.length
         chunks.push(value)
       }
+      return concat(chunks)
+    } finally {
+      await this.close()
     }
-    return concat(chunks)
   }
 
   /**
