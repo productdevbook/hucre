@@ -145,6 +145,7 @@ describe("roundtrip — openXlsx", () => {
     expect(wb[ROUNDTRIP_STATE].modifiedParts.size).toBe(0)
   })
 
+  // ECMA-376 Part 1 §18.2.28 puts the date system and both preferences on workbookPr.
   it("keeps literal workbook preferences while honoring date system edits", async () => {
     const path = "xl/workbook.xml"
     const fresh = await createBasicXlsx([{ name: "Data", rows: [[1]] }])

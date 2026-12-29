@@ -527,6 +527,18 @@ function testEvidence() {
   const ecma = "ECMA-376 Part 1"
   const odf = "ODF 1.3 Part 3"
   const inventory = [
+    [
+      ecma,
+      "18.2.28",
+      "real-files",
+      "keeps the Excel privacy flag and default theme version after a cell edit",
+    ],
+    [
+      ecma,
+      "18.2.28",
+      "roundtrip",
+      "keeps literal workbook preferences while honoring date system edits",
+    ],
     [ecma, "18.2.30", "real-files", "retains openpyxl window controls across an edit"],
     [
       ecma,

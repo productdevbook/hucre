@@ -3,7 +3,15 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { crc32 as nativeCrc32 } from "node:zlib"
 import { expect, it } from "vitest"
-import { streamOdsRows, streamXlsxRows } from "../src/index"
+import {
+  openXlsx,
+  saveXlsx,
+  readOds,
+  writeOds,
+  type Workbook,
+  streamOdsRows,
+  streamXlsxRows,
+} from "../src/index"
 import { crc32 } from "../src/zip/deflate"
 
 // Split the archive itself, including ZIP headers and compressed payloads.
@@ -34,3 +42,37 @@ it.each(fixtures)(
     }
   },
 )
+
+// Compare modeled values with their original coordinates, including
+// the sparse Excel sample whose full rectangle exceeds 30 million cells.
+function values(book: Workbook) {
+  return book.sheets.map((sheet) => ({
+    name: sheet.name,
+    rows: sheet.rows,
+    cells: new Map(
+      Array.from(sheet.cells ?? [])
+        .filter(([, c]) => c.formula || !sheet.rows.length)
+        .map(([key, c]) => [key, { value: c.value, formula: c.formula }]),
+    ),
+  }))
+}
+
+it.each(fixtures)("preserves values and formulas through a save of %s", async (name) => {
+  const data = new Uint8Array(readFileSync(join(root, name)))
+  if (name.endsWith(".ods")) {
+    const book = await readOds(data, { readStyles: true })
+    const before = structuredClone(values(book))
+    const saved = await writeOds({
+      sheets: book.sheets.map(({ name, rows, cells, merges }) => ({ name, rows, cells, merges })),
+      namedRanges: book.namedRanges,
+    })
+    expect(values(await readOds(saved, { readStyles: true }))).toEqual(before)
+  } else {
+    const options = { sparse: name === "excel-sparse.xlsx" }
+    const book = await openXlsx(data, options)
+    const before = structuredClone(values(book))
+    if (options.sparse) expect(before[0]!.cells.size).toBe(28)
+    const saved = await saveXlsx(book)
+    expect(values(await openXlsx(saved, options))).toEqual(before)
+  }
+})
