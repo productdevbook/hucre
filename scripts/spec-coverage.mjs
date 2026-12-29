@@ -34,7 +34,8 @@
 //
 //   node scripts/spec-coverage.mjs --sml xsd/sml.xsd --odf OpenDocument-v1.3-schema.rng
 //
-// Either may be omitted; the report covers what it was given.
+// Either may be omitted. Add --inventory inventory.json for a full
+// vocabulary listing alongside the Markdown report.
 
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join, extname, resolve } from "node:path"
@@ -48,6 +49,13 @@ for (let i = 2; i < process.argv.length; i += 2) {
 const smlPath = args.get("sml")
 const odfPath = args.get("odf")
 const outPath = args.get("out") ?? "docs/SPEC-COVERAGE.md"
+const inventoryPath = args.get("inventory")
+if (
+  args.has("inventory") &&
+  (!inventoryPath || inventoryPath.startsWith("--") || resolve(inventoryPath) === resolve(outPath))
+) {
+  throw new Error("--inventory requires a JSON path distinct from --out")
+}
 const srcDir = args.get("src") ?? "src"
 const fixturesDir = args.get("fixtures") ?? "test/fixtures"
 
@@ -342,15 +350,37 @@ const REVIEWED_ODF = new Map(
 
 // ── Report ───────────────────────────────────────────────────────────
 
-function classify(name, literals, corpus) {
-  const inCorpus = corpus.has(name)
-  const handled = literals.exact.has(name)
-  const mentioned = handled || literals.mentions(name)
+// Keep word matches separate from exact literals and keys. Both are
+// lexical signals, including matches in comments and unrelated modules.
+const smlItems = []
+const odfItems = []
+function inventory(items) {
+  if (!items.length) throw new Error("No recognized vocabulary in supplied schema")
+  const count = (predicate) => items.filter(predicate).length
+  const summary = {
+    schemaItems: items.length,
+    sourceMentions: count((i) => i.source !== "absent"),
+    sourceExact: count((i) => i.source === "exact"),
+    fixtureHits: count((i) => i.fixture),
+    sourceAndFixture: count((i) => i.source !== "absent" && i.fixture),
+    absentFromSource: count((i) => i.source === "absent"),
+    absentFromFixtures: count((i) => !i.fixture),
+    absentFromBoth: count((i) => i.source === "absent" && !i.fixture),
+    fixtureOnly: count((i) => i.source === "absent" && i.fixture),
+  }
+  return { summary, items }
+}
 
-  if (handled && inCorpus) return "both"
-  if (handled) return "code"
-  if (inCorpus) return mentioned ? "weak" : "gap"
-  return "neither"
+function sourceMatch(name, local = name) {
+  if (literals.exact.has(name) || literals.exact.has(local)) return "exact"
+  if (literals.mentions(name) || (local !== name && literals.mentions(local))) return "word"
+  return "absent"
+}
+
+function classify(source, fixture) {
+  if (source === "exact") return fixture ? "both" : "code"
+  if (!fixture) return "neither"
+  return source === "word" ? "weak" : "gap"
 }
 
 const literals = sourceLiterals(srcDir)
@@ -388,7 +418,10 @@ if (smlPath) {
     ]) {
       for (const name of names) {
         const bucket = kind === "element" ? corpus.elements : corpus.attributes
-        const verdict = classify(name, literals, bucket)
+        const source = sourceMatch(name)
+        const fixture = bucket.has(name)
+        if (inventoryPath) smlItems.push({ type: type.name, kind, name, source, fixture })
+        const verdict = classify(source, fixture)
         totals[verdict]++
         if (verdict === "gap" || verdict === "weak")
           rows.push({ type: type.name, kind, name, verdict })
@@ -459,7 +492,10 @@ if (odfPath) {
       const local = name.includes(":") ? name.split(":")[1] : name
       // Prefixed or bare: the ODS reader switches on the local name, the
       // writer emits the prefixed one.
-      if (literals.exact.has(name) || literals.exact.has(local)) {
+      const exact = literals.exact.has(name) || literals.exact.has(local)
+      if (inventoryPath)
+        odfItems.push({ kind, name, source: sourceMatch(name, local), fixture: bucket.has(name) })
+      if (exact) {
         known++
         continue
       }
@@ -528,6 +564,15 @@ if (odfPath) {
     lines.push(...names)
     lines.push("```", "</details>", "")
   }
+}
+
+if (inventoryPath) {
+  const schemas = {}
+  if (smlPath) schemas.sml = inventory(smlItems)
+  if (odfPath) schemas.odf = inventory(odfItems)
+  const scope =
+    "Vocabulary only. No test results or conformance checks. SpreadsheetML counts named element and attribute declarations in CT_ types, matching fixture XML by local name across types. ODF counts distinct table:, office: and number: names per kind, matching fixture prefixes literally. Source mentions include exact quoted tokens or keys and weaker word matches, including ODF local names. Absence means no lexical match in the scanned inputs."
+  writeFileSync(inventoryPath, JSON.stringify({ schemaVersion: 1, scope, schemas }, null, 2) + "\n")
 }
 
 writeFileSync(outPath, lines.join("\n"))
