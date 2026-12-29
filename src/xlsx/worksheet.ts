@@ -437,7 +437,7 @@ function worksheetParser(
   // Rich text in inline strings
   let inInlineR = false
   let inInlineRPr = false
-  let inInlineRT = false
+  let inPhonetic = false
 
   // Current cell state
   let effRow = 0
@@ -712,12 +712,12 @@ function worksheetParser(
         case "is":
           if (inCell) inInlineStr = true
           break
+        case "rPh":
+          // Excel embeds pronunciation hints in their own <t> elements.
+          inPhonetic = true
+          break
         case "t":
-          if (inInlineStr && !inInlineR) {
-            inInlineT = true
-          } else if (inInlineR) {
-            inInlineRT = true
-          }
+          inInlineT = inInlineStr && !inPhonetic
           break
         case "r":
           if (inInlineStr) {
@@ -1133,9 +1133,8 @@ function worksheetParser(
       } else if (inCfFormula) {
         cfFormulaText += text
       } else if (inInlineT) {
-        inlineText += text
-      } else if (inInlineRT) {
-        currentRunText += text
+        if (inInlineR) currentRunText += text
+        else inlineText += text
       } else if (inDvFormula1) {
         dvFormula1Text += text
       } else if (inDvFormula2) {
@@ -1265,12 +1264,11 @@ function worksheetParser(
         case "is":
           inInlineStr = false
           break
+        case "rPh":
+          inPhonetic = false
+          break
         case "t":
-          if (inInlineRT) {
-            inInlineRT = false
-          } else if (inInlineT) {
-            inInlineT = false
-          }
+          inInlineT = false
           break
         case "r":
           if (inInlineR) {

@@ -53,7 +53,7 @@ interface RowSaxState {
   inInlineStr: boolean
   inInlineT: boolean
   inInlineR: boolean
-  inInlineRT: boolean
+  inPhonetic: boolean
   currentRowIndex: number
   row: StreamRow
   maxCol: number
@@ -84,7 +84,7 @@ function createRowSaxState(withTypes: boolean): RowSaxState {
     inInlineStr: false,
     inInlineT: false,
     inInlineR: false,
-    inInlineRT: false,
+    inPhonetic: false,
     currentRowIndex: -1,
     row: { index: -1, values: [] },
     maxCol: -1,
@@ -185,12 +185,12 @@ function handleOpenTag(
     case "is":
       if (s.inCell) s.inInlineStr = true
       break
+    case "rPh":
+      // Excel embeds pronunciation hints in their own <t> elements.
+      s.inPhonetic = true
+      break
     case "t":
-      if (s.inInlineStr && !s.inInlineR) {
-        s.inInlineT = true
-      } else if (s.inInlineR) {
-        s.inInlineRT = true
-      }
+      s.inInlineT = s.inInlineStr && !s.inPhonetic
       break
     case "r":
       if (s.inInlineStr) {
@@ -207,9 +207,8 @@ function handleText(text: string, s: RowSaxState): void {
   } else if (s.inFormula) {
     if (text !== "") s.cellHasFormula = true
   } else if (s.inInlineT) {
-    s.inlineText += text
-  } else if (s.inInlineRT) {
-    s.currentRunText += text
+    if (s.inInlineR) s.currentRunText += text
+    else s.inlineText += text
   }
 }
 
@@ -274,12 +273,11 @@ function handleCloseTag(tag: string, s: RowSaxState, decoder: CellDecoder): Stre
     case "is":
       s.inInlineStr = false
       break
+    case "rPh":
+      s.inPhonetic = false
+      break
     case "t":
-      if (s.inInlineRT) {
-        s.inInlineRT = false
-      } else if (s.inInlineT) {
-        s.inInlineT = false
-      }
+      s.inInlineT = false
       break
     case "r":
       if (s.inInlineR) {

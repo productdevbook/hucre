@@ -181,3 +181,26 @@ describe("streamXlsxRows with cellTypes", () => {
     expect(rows[0].types![6]).toBe("error")
   })
 })
+
+describe("inline phonetic runs", () => {
+  const values = ["東京", "大阪", "尾"]
+  const xml =
+    '<row r="1">' +
+    '<c r="A1" t="inlineStr"><is><t>東京</t><rPh sb="0" eb="1"><t>とう</t></rPh>' +
+    '<rPh sb="1" eb="2"><t>きょう</t></rPh><phoneticPr fontId="1"/></is></c>' +
+    '<c r="B1" t="inlineStr"><is><r><t>大</t></r><r><t>阪</t></r>' +
+    '<rPh sb="0" eb="2"><t>おおさか</t></rPh></is></c>' +
+    '<c r="C1" t="inlineStr"><is><t>尾</t></is></c></row>'
+
+  it("keeps pronunciation hints out of worksheet values", async () => {
+    const sheet = (await readXlsx(await workbook(xml))).sheets[0]!
+    expect(sheet.rows).toEqual([values])
+    expect(sheet.cells?.get("0,1")?.richText).toEqual([{ text: "大" }, { text: "阪" }])
+  })
+
+  it("streams only the base text and preserves the next cell's type", async () => {
+    const [row] = await streamed(await workbook(xml), { cellTypes: true })
+    expect(row.values).toEqual(values)
+    expect(row.types).toEqual(["string", "richText", "string"])
+  })
+})
