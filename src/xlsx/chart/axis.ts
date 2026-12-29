@@ -162,7 +162,16 @@ export function parseAxisInfo(
   axis: XmlElement,
   familyDefaultCrossBetween: ChartAxisCrossBetween,
 ): ChartAxisInfo | undefined {
-  const title = parseAxisTitle(axis)
+  // An axis with only default values has no public record. Allocate
+  // on the first explicit setting so the presence test cannot drift
+  // from the list of fields the reader returns.
+  let out: ChartAxisInfo | undefined
+  function set<K extends keyof ChartAxisInfo>(key: K, value: ChartAxisInfo[K]) {
+    if (value === undefined) return
+    out ??= {}
+    out[key] = value
+  }
+  set("title", parseAxisTitle(axis))
   // `<c:title><c:tx><c:rich><a:bodyPr rot="N"/></c:rich></c:tx></c:title>` —
   // axis-title rotation in 60000ths of a degree. Sits on every axis
   // flavour per the OOXML schema (CT_CatAx, CT_ValAx, CT_DateAx,
@@ -174,7 +183,7 @@ export function parseAxisInfo(
   // `undefined`. Returns `undefined` when the axis omits `<c:title>`
   // entirely or when the title is a `<c:strRef>` (formula reference)
   // with no `<c:rich>` body.
-  const axisTitleRotation = parseAxisTitleRotation(axis)
+  set("axisTitleRotation", parseAxisTitleRotation(axis))
   // `<c:title><c:tx><c:rich><a:p><a:pPr><a:defRPr sz="N"/></a:pPr></a:p>
   // </c:rich></c:tx></c:title>` — axis-title font size in 100ths of a
   // point. Same `<c:title>` body scope as `axisTitleRotation` so a
@@ -185,7 +194,7 @@ export function parseAxisInfo(
   // `<a:defRPr>` / the `sz` attribute likewise collapses to
   // `undefined` for symmetry with the writer-side
   // {@link SheetChart.axes.x.axisTitleFontSize}.
-  const axisTitleFontSize = parseAxisTitleFontSize(axis)
+  set("axisTitleFontSize", parseAxisTitleFontSize(axis))
   // `<c:title><c:tx><c:rich><a:p><a:pPr><a:defRPr b=".."/></a:pPr></a:p>
   // </c:rich></c:tx></c:title>` — axis-title bold flag. Same `<c:title>`
   // body scope as `axisTitleRotation` so a stray `<a:defRPr>` elsewhere
@@ -195,7 +204,7 @@ export function parseAxisInfo(
   // an explicit `b="1"` surfaces `true`. Returns `undefined` when the
   // axis omits `<c:title>` entirely or when the title is a `<c:strRef>`
   // (formula reference) with no `<c:rich>` body.
-  const axisTitleBold = parseAxisTitleBold(axis)
+  set("axisTitleBold", parseAxisTitleBold(axis))
   // `<c:title><c:tx><c:rich><a:p><a:pPr><a:defRPr i=".."/></a:pPr></a:p>
   // </c:rich></c:tx></c:title>` — axis-title italic flag. Same
   // `<c:title>` body scope as `axisTitleFontSize`, so a stray
@@ -206,7 +215,7 @@ export function parseAxisInfo(
   // `undefined` when the axis omits `<c:title>` entirely or when the
   // title is a `<c:strRef>` (formula reference) with no `<c:rich>`
   // body.
-  const axisTitleItalic = parseAxisTitleItalic(axis)
+  set("axisTitleItalic", parseAxisTitleItalic(axis))
   // `<c:title><c:tx><c:rich><a:p><a:pPr><a:defRPr><a:solidFill>
   // <a:srgbClr val="RRGGBB"/></a:solidFill></a:defRPr></a:pPr></a:p>
   // </c:rich></c:tx></c:title>` — axis-title font color. Same
@@ -219,7 +228,7 @@ export function parseAxisInfo(
   // losslessly through the writer. Returns `undefined` when the axis
   // omits `<c:title>` entirely or when the title is a `<c:strRef>`
   // (formula reference) with no `<c:rich>` body.
-  const axisTitleColor = parseAxisTitleColor(axis)
+  set("axisTitleColor", parseAxisTitleColor(axis))
   // `<c:title><c:tx><c:rich><a:p><a:pPr><a:defRPr strike=".."/></a:pPr>
   // </a:p></c:rich></c:tx></c:title>` — axis-title strikethrough flag.
   // Same `<c:title>` body scope as `axisTitleItalic`, so a stray
@@ -231,7 +240,7 @@ export function parseAxisInfo(
   // (which emits only `"sngStrike"`). Returns `undefined` when the axis
   // omits `<c:title>` entirely or when the title is a `<c:strRef>`
   // (formula reference) with no `<c:rich>` body.
-  const axisTitleStrike = parseAxisTitleStrike(axis)
+  set("axisTitleStrike", parseAxisTitleStrike(axis))
   // `<c:title><c:tx><c:rich><a:p><a:pPr><a:defRPr u=".."/></a:pPr>
   // </a:p></c:rich></c:tx></c:title>` — axis-title underline flag.
   // Same `<c:title>` body scope as `axisTitleStrike`, so a stray
@@ -244,7 +253,7 @@ export function parseAxisInfo(
   // `undefined` when the axis omits `<c:title>` entirely or when the
   // title is a `<c:strRef>` (formula reference) with no `<c:rich>`
   // body.
-  const axisTitleUnderline = parseAxisTitleUnderline(axis)
+  set("axisTitleUnderline", parseAxisTitleUnderline(axis))
   // `<c:title><c:tx><c:rich><a:p><a:pPr><a:defRPr><a:latin
   // typeface=".."/></a:defRPr></a:pPr></a:p></c:rich></c:tx></c:title>` —
   // axis-title font family. Same `<c:title>` body scope as
@@ -256,7 +265,7 @@ export function parseAxisInfo(
   // through the writer. Returns `undefined` when the axis omits
   // `<c:title>` entirely or when the title is a `<c:strRef>` (formula
   // reference) with no `<c:rich>` body.
-  const axisTitleFontFamily = parseAxisTitleFontFamily(axis)
+  set("axisTitleFontFamily", parseAxisTitleFontFamily(axis))
   // `<c:title><c:overlay val=".."/></c:title>` — axis-title overlay
   // flag. Sits as a direct child of `<c:title>` per CT_Title schema,
   // so the lookup is scoped to direct title children. The OOXML
@@ -264,7 +273,7 @@ export function parseAxisInfo(
   // `<c:overlay val="0"/>` round-trip identically through
   // {@link cloneChart}. Returns `undefined` when the axis omits
   // `<c:title>` entirely.
-  const axisTitleOverlay = parseAxisTitleOverlay(axis)
+  set("axisTitleOverlay", parseAxisTitleOverlay(axis))
   // `<c:title><c:layout><c:manualLayout>...</c:manualLayout></c:layout>
   // </c:title>` — axis-title manual placement. Sits inside `<c:title>`
   // between `<c:tx>` and `<c:overlay>` per CT_Title schema (ECMA-376
@@ -281,7 +290,7 @@ export function parseAxisInfo(
   // coordinate dropped on normalization. Mirrors the chart-level
   // `legendLayout` / `plotAreaLayout` parsers — same accept-or-drop
   // grammar, same `xMode="edge"` / `xMode="factor"` admission.
-  const axisTitleLayout = parseAxisTitleLayout(axis)
+  set("axisTitleLayout", parseAxisTitleLayout(axis))
   // `<c:title><c:spPr><a:solidFill><a:srgbClr val="RRGGBB"/>
   // </a:solidFill></c:spPr></c:title>` — axis-title background fill.
   // Sits on the axis's `<c:title>` directly per CT_Title schema (the
@@ -300,7 +309,7 @@ export function parseAxisInfo(
   // formula reference can still surface its background fill — Excel's
   // "Format Axis Title -> Fill" dialog is independent of whether the
   // text body is rich or a formula.
-  const axisTitleFillColor = parseAxisTitleFillColor(axis)
+  set("axisTitleFillColor", parseAxisTitleFillColor(axis))
   // `<c:title><c:spPr><a:ln><a:solidFill><a:srgbClr val="RRGGBB"/>
   // </a:solidFill></a:ln></c:spPr></c:title>` — axis-title border
   // (line stroke) color. Sits on the axis's `<c:title>` directly per
@@ -319,7 +328,7 @@ export function parseAxisInfo(
   // inner `<a:defRPr><a:solidFill>` slot for the font color) — the
   // three readers walk disjoint paths so a caller can pin all three
   // knobs without conflict.
-  const axisTitleBorderColor = parseAxisTitleBorderColor(axis)
+  set("axisTitleBorderColor", parseAxisTitleBorderColor(axis))
   // `<c:catAx><c:title><c:spPr><a:ln w="EMU"/>` (or `<c:valAx>` /
   // `<c:dateAx>` / `<c:serAx>`) carries Excel's "Format Axis Title ->
   // Border -> Width" pin. Same EMU encoding and clamp / snap grammar
@@ -328,28 +337,28 @@ export function parseAxisInfo(
   // (`<a:prstDash>` child) — the three readers walk disjoint slots of
   // the shared `<a:ln>` element so a caller can pin all three knobs
   // without conflict.
-  const axisTitleBorderWidth = parseAxisTitleBorderWidth(axis)
+  set("axisTitleBorderWidth", parseAxisTitleBorderWidth(axis))
   // `<c:catAx><c:title><c:spPr><a:ln><a:prstDash val=".."/>` (or
   // `<c:valAx>` / `<c:dateAx>` / `<c:serAx>`) carries Excel's "Format
   // Axis Title -> Border -> Dash type" pin.
-  const axisTitleBorderDash = parseAxisTitleBorderDash(axis)
+  set("axisTitleBorderDash", parseAxisTitleBorderDash(axis))
   // `<c:title><c:spPr><a:ln cap=".."/>` / `<a:ln cmpd=".."/>` — Excel's
   // axis-title border line cap and compound styles. Same accept-or-drop
   // grammar as every other chart-frame `<a:ln>` slot.
-  const axisTitleBorderCap = parseAxisTitleBorderCap(axis)
-  const axisTitleBorderCompound = parseAxisTitleBorderCompound(axis)
-  const gridlines = parseAxisGridlines(axis)
-  const scale = parseAxisScale(axis)
-  const numberFormat = parseAxisNumberFormat(axis)
+  set("axisTitleBorderCap", parseAxisTitleBorderCap(axis))
+  set("axisTitleBorderCompound", parseAxisTitleBorderCompound(axis))
+  set("gridlines", parseAxisGridlines(axis))
+  set("scale", parseAxisScale(axis))
+  set("numberFormat", parseAxisNumberFormat(axis))
   // Tick-mark and tick-label-position children sit alongside the
   // gridlines / numFmt on every CT_CatAx / CT_ValAx / CT_DateAx /
   // CT_SerAx — see CT_TickMark, ST_TickMark, ST_TickLblPos in
   // ECMA-376 Part 1, §21.2.2. The reader collapses each value to
   // `undefined` when it matches the OOXML default so absence and the
   // default round-trip identically through {@link cloneChart}.
-  const majorTickMark = parseAxisTickMark(axis, "majorTickMark", "out")
-  const minorTickMark = parseAxisTickMark(axis, "minorTickMark", "none")
-  const tickLblPos = parseAxisTickLblPos(axis)
+  set("majorTickMark", parseAxisTickMark(axis, "majorTickMark", "out"))
+  set("minorTickMark", parseAxisTickMark(axis, "minorTickMark", "none"))
+  set("tickLblPos", parseAxisTickLblPos(axis))
   // `<c:txPr><a:bodyPr rot="N"/></c:txPr>` — tick-label rotation in
   // 60000ths of a degree. The element sits on every axis flavour per
   // the OOXML schema (CT_CatAx, CT_ValAx, CT_DateAx, CT_SerAx all
@@ -357,28 +366,28 @@ export function parseAxisInfo(
   // flavour. Out-of-range values clamp to the `-90..90` band Excel's
   // UI exposes; the OOXML default `0` and absence both collapse to
   // `undefined`.
-  const labelRotation = parseAxisLabelRotation(axis)
+  set("labelRotation", parseAxisLabelRotation(axis))
   // `<c:txPr><a:p><a:pPr><a:defRPr sz="N"/></a:pPr></a:p></c:txPr>` —
   // tick-label font size in 100ths of a point. Same `<c:txPr>` slot
   // as `labelRotation` above. Out-of-range / non-numeric values drop
   // to `undefined` so a corrupt template cannot surface a value the
   // writer would never emit. Surfaced on every axis flavour for
   // symmetry with the writer.
-  const labelFontSize = parseAxisLabelFontSize(axis)
+  set("labelFontSize", parseAxisLabelFontSize(axis))
   // `<c:txPr><a:p><a:pPr><a:defRPr b=".."/></a:pPr></a:p></c:txPr>` —
   // tick-label bold flag. Same `<c:txPr>` slot scope as the rotation /
   // size readers above. The OOXML default `false` collapses to
   // `undefined` so absence and `b="0"` round-trip identically; only
   // an explicit `b="1"` surfaces `true`. Surfaced on every axis
   // flavour for symmetry with the writer.
-  const labelBold = parseAxisLabelBold(axis)
+  set("labelBold", parseAxisLabelBold(axis))
   // `<c:txPr><a:p><a:pPr><a:defRPr i=".."/></a:pPr></a:p></c:txPr>` —
   // tick-label italic flag. Same `<c:txPr>` slot scope as the bold
   // reader above. The OOXML default `false` collapses to `undefined`
   // so absence and `i="0"` round-trip identically; only an explicit
   // `i="1"` surfaces `true`. Surfaced on every axis flavour for
   // symmetry with the writer.
-  const labelItalic = parseAxisLabelItalic(axis)
+  set("labelItalic", parseAxisLabelItalic(axis))
   // `<c:txPr><a:p><a:pPr><a:defRPr><a:solidFill><a:srgbClr val=".."/>
   // </a:solidFill></a:defRPr></a:pPr></a:p></c:txPr>` — tick-label
   // font color. Same `<c:txPr>` slot scope as the rotation / size /
@@ -387,7 +396,7 @@ export function parseAxisInfo(
   // tokens all collapse to `undefined` since only the literal RGB
   // triple round-trips losslessly through the writer. Surfaced on
   // every axis flavour for symmetry with the writer.
-  const labelColor = parseAxisLabelColor(axis)
+  set("labelColor", parseAxisLabelColor(axis))
   // `<c:txPr><a:p><a:pPr><a:defRPr u=".."/></a:pPr></a:p></c:txPr>` —
   // tick-label underline flag. Same `<c:txPr>` slot scope as the
   // rotation / size / bold / italic / color readers above. Only the
@@ -397,7 +406,7 @@ export function parseAxisInfo(
   // default round-trip identically through the writer (which emits
   // only `"sng"`). Surfaced on every axis flavour for symmetry with
   // the writer.
-  const labelUnderline = parseAxisLabelUnderline(axis)
+  set("labelUnderline", parseAxisLabelUnderline(axis))
   // `<c:txPr><a:p><a:pPr><a:defRPr strike=".."/></a:pPr></a:p></c:txPr>` —
   // tick-label strikethrough flag. Same `<c:txPr>` slot scope as the
   // rotation / size / bold / italic / color / underline readers above.
@@ -407,7 +416,7 @@ export function parseAxisInfo(
   // trip identically through the writer (which emits only
   // `"sngStrike"`). Surfaced on every axis flavour for symmetry with
   // the writer.
-  const labelStrike = parseAxisLabelStrike(axis)
+  set("labelStrike", parseAxisLabelStrike(axis))
   // `<c:txPr><a:p><a:pPr><a:defRPr><a:latin typeface=".."/></a:defRPr>
   // </a:pPr></a:p></c:txPr>` — axis tick-label font family. Same
   // axis-level `<c:txPr>` body scope as the rotation / size / bold /
@@ -418,12 +427,12 @@ export function parseAxisInfo(
   // scoped to the axis-level `<c:txPr>` so a stray `<a:latin>` inside
   // `<c:title>` (surfaced by `axisTitleFontFamily`) cannot leak in.
   // Surfaced on every axis flavour for symmetry with the writer.
-  const labelFontFamily = parseAxisLabelFontFamily(axis)
+  set("labelFontFamily", parseAxisLabelFontFamily(axis))
   // <c:scaling><c:orientation val=".."/></c:scaling> — ST_Orientation
   // accepts "minMax" (default, low → high) and "maxMin" (reversed).
   // The default collapses to undefined so a fresh chart and a chart
   // that explicitly pins "minMax" round-trip identically.
-  const reverse = parseAxisReverse(axis)
+  set("reverse", parseAxisReverse(axis))
   // `<c:tickLblSkip>` / `<c:tickMarkSkip>` live exclusively on
   // `CT_CatAx` / `CT_DateAx` per ECMA-376 Part 1, §21.2.2 — the
   // `<c:valAx>` schema rejects them entirely. Skip the parse on
@@ -431,35 +440,35 @@ export function parseAxisInfo(
   // on a value axis does not surface a field the writer would never
   // emit anyway.
   const isCategoryAxis = axis.local === "catAx" || axis.local === "dateAx"
-  const tickLblSkip = isCategoryAxis ? parseAxisSkip(axis, "tickLblSkip") : undefined
-  const tickMarkSkip = isCategoryAxis ? parseAxisSkip(axis, "tickMarkSkip") : undefined
+  set("tickLblSkip", isCategoryAxis ? parseAxisSkip(axis, "tickLblSkip") : undefined)
+  set("tickMarkSkip", isCategoryAxis ? parseAxisSkip(axis, "tickMarkSkip") : undefined)
   // `<c:lblOffset>` lives exclusively on `CT_CatAx` / `CT_DateAx` per
   // ECMA-376 Part 1, §21.2.2 — the `<c:valAx>` and `<c:serAx>` schemas
   // reject it. Skip the parse on value axes for the same reason as
   // the skip elements above.
-  const lblOffset = isCategoryAxis ? parseAxisLblOffset(axis) : undefined
+  set("lblOffset", isCategoryAxis ? parseAxisLblOffset(axis) : undefined)
   // `<c:lblAlgn>` is also category-axis-only per ECMA-376 Part 1,
   // §21.2.2 — the OOXML `ST_LblAlgn` schema places the element on
   // `CT_CatAx` / `CT_DateAx` only. Same scope rule as `lblOffset`.
-  const lblAlgn = isCategoryAxis ? parseAxisLblAlgn(axis) : undefined
+  set("lblAlgn", isCategoryAxis ? parseAxisLblAlgn(axis) : undefined)
   // `<c:noMultiLvlLbl>` lives exclusively on `CT_CatAx` per ECMA-376
   // Part 1, §21.2.2 — even `<c:dateAx>`, `<c:valAx>`, and `<c:serAx>`
   // reject the element. Skip the parse on every other axis flavour so
   // a corrupt template carrying a stray flag does not surface a value
   // the writer would never emit anyway.
-  const noMultiLvlLbl = axis.local === "catAx" ? parseAxisNoMultiLvlLbl(axis) : undefined
+  set("noMultiLvlLbl", axis.local === "catAx" ? parseAxisNoMultiLvlLbl(axis) : undefined)
   // `<c:auto>` lives exclusively on `CT_CatAx` per ECMA-376 Part 1,
   // §21.2.2.7 — `<c:dateAx>`, `<c:valAx>`, and `<c:serAx>` reject the
   // element. Skip the parse on every other axis flavour for symmetry
   // with the writer's catAx-only emit path. Only `false` surfaces; the
   // OOXML default `true` (Excel inspects the data and decides whether
   // to treat the axis as a date axis) collapses to `undefined`.
-  const auto = axis.local === "catAx" ? parseAxisAuto(axis) : undefined
+  set("auto", axis.local === "catAx" ? parseAxisAuto(axis) : undefined)
   // `<c:delete>` sits on every axis flavour (CT_CatAx / CT_ValAx /
   // CT_DateAx / CT_SerAx) per ECMA-376 Part 1, §21.2.2. The OOXML
   // default `val="0"` (axis visible) collapses to `undefined` so
   // absence and the default round-trip identically.
-  const hidden = parseAxisHidden(axis)
+  set("hidden", parseAxisHidden(axis))
   // `<c:crosses>` and `<c:crossesAt>` sit on every axis flavour and live
   // in an XSD choice (CT_Crosses ⊕ CT_Double) — only one may legally
   // appear at a time per ECMA-376 Part 1, §21.2.2. The reader honours
@@ -468,13 +477,13 @@ export function parseAxisInfo(
   // round-trip surfaces the numeric pin and drops the redundant
   // semantic toggle.
   const crossesPair = parseAxisCrosses(axis)
-  const crosses = crossesPair.crosses
-  const crossesAt = crossesPair.crossesAt
+  set("crosses", crossesPair.crosses)
+  set("crossesAt", crossesPair.crossesAt)
   // `<c:dispUnits>` lives exclusively on `<c:valAx>` per ECMA-376 Part 1,
   // §21.2.2.32 (CT_ValAx → CT_DispUnits). Skip the parse on every other
   // axis flavour so a corrupt template carrying a stray element does
   // not surface a value the writer would never emit anyway.
-  const dispUnits = axis.local === "valAx" ? parseAxisDispUnits(axis) : undefined
+  set("dispUnits", axis.local === "valAx" ? parseAxisDispUnits(axis) : undefined)
   // `<c:crossBetween>` is also value-axis-only per ECMA-376 Part 1,
   // §21.2.2.10 (CT_ValAx → CT_CrossBetween). The OOXML schema rejects
   // the element on `<c:catAx>` / `<c:dateAx>` / `<c:serAx>`, so the
@@ -484,101 +493,10 @@ export function parseAxisInfo(
   // value when it matches the family default so absence and the
   // default round-trip identically through {@link cloneChart}.
   const parsedCrossBetween = axis.local === "valAx" ? parseAxisCrossBetween(axis) : undefined
-  const crossBetween =
-    parsedCrossBetween === familyDefaultCrossBetween ? undefined : parsedCrossBetween
-  if (
-    title === undefined &&
-    axisTitleRotation === undefined &&
-    axisTitleFontSize === undefined &&
-    axisTitleBold === undefined &&
-    axisTitleItalic === undefined &&
-    axisTitleColor === undefined &&
-    axisTitleStrike === undefined &&
-    axisTitleUnderline === undefined &&
-    axisTitleFontFamily === undefined &&
-    axisTitleOverlay === undefined &&
-    axisTitleLayout === undefined &&
-    axisTitleFillColor === undefined &&
-    axisTitleBorderColor === undefined &&
-    axisTitleBorderWidth === undefined &&
-    axisTitleBorderDash === undefined &&
-    axisTitleBorderCap === undefined &&
-    axisTitleBorderCompound === undefined &&
-    gridlines === undefined &&
-    scale === undefined &&
-    numberFormat === undefined &&
-    majorTickMark === undefined &&
-    minorTickMark === undefined &&
-    tickLblPos === undefined &&
-    labelRotation === undefined &&
-    labelFontSize === undefined &&
-    labelBold === undefined &&
-    labelItalic === undefined &&
-    labelColor === undefined &&
-    labelFontFamily === undefined &&
-    labelUnderline === undefined &&
-    labelStrike === undefined &&
-    reverse === undefined &&
-    tickLblSkip === undefined &&
-    tickMarkSkip === undefined &&
-    lblOffset === undefined &&
-    lblAlgn === undefined &&
-    noMultiLvlLbl === undefined &&
-    auto === undefined &&
-    hidden === undefined &&
-    crosses === undefined &&
-    crossesAt === undefined &&
-    dispUnits === undefined &&
-    crossBetween === undefined
-  ) {
-    return undefined
-  }
-  const out: ChartAxisInfo = {}
-  if (title !== undefined) out.title = title
-  if (axisTitleRotation !== undefined) out.axisTitleRotation = axisTitleRotation
-  if (axisTitleFontSize !== undefined) out.axisTitleFontSize = axisTitleFontSize
-  if (axisTitleBold !== undefined) out.axisTitleBold = axisTitleBold
-  if (axisTitleItalic !== undefined) out.axisTitleItalic = axisTitleItalic
-  if (axisTitleColor !== undefined) out.axisTitleColor = axisTitleColor
-  if (axisTitleStrike !== undefined) out.axisTitleStrike = axisTitleStrike
-  if (axisTitleUnderline !== undefined) out.axisTitleUnderline = axisTitleUnderline
-  if (axisTitleFontFamily !== undefined) out.axisTitleFontFamily = axisTitleFontFamily
-  if (axisTitleOverlay !== undefined) out.axisTitleOverlay = axisTitleOverlay
-  if (axisTitleLayout !== undefined) out.axisTitleLayout = axisTitleLayout
-  if (axisTitleFillColor !== undefined) out.axisTitleFillColor = axisTitleFillColor
-  if (axisTitleBorderColor !== undefined) out.axisTitleBorderColor = axisTitleBorderColor
-  if (axisTitleBorderWidth !== undefined) out.axisTitleBorderWidth = axisTitleBorderWidth
-  if (axisTitleBorderDash !== undefined) out.axisTitleBorderDash = axisTitleBorderDash
-  if (axisTitleBorderCap !== undefined) out.axisTitleBorderCap = axisTitleBorderCap
-  if (axisTitleBorderCompound !== undefined) {
-    out.axisTitleBorderCompound = axisTitleBorderCompound
-  }
-  if (gridlines !== undefined) out.gridlines = gridlines
-  if (scale !== undefined) out.scale = scale
-  if (numberFormat !== undefined) out.numberFormat = numberFormat
-  if (majorTickMark !== undefined) out.majorTickMark = majorTickMark
-  if (minorTickMark !== undefined) out.minorTickMark = minorTickMark
-  if (tickLblPos !== undefined) out.tickLblPos = tickLblPos
-  if (labelRotation !== undefined) out.labelRotation = labelRotation
-  if (labelFontSize !== undefined) out.labelFontSize = labelFontSize
-  if (labelBold !== undefined) out.labelBold = labelBold
-  if (labelItalic !== undefined) out.labelItalic = labelItalic
-  if (labelColor !== undefined) out.labelColor = labelColor
-  if (labelFontFamily !== undefined) out.labelFontFamily = labelFontFamily
-  if (labelUnderline !== undefined) out.labelUnderline = labelUnderline
-  if (labelStrike !== undefined) out.labelStrike = labelStrike
-  if (reverse !== undefined) out.reverse = reverse
-  if (tickLblSkip !== undefined) out.tickLblSkip = tickLblSkip
-  if (tickMarkSkip !== undefined) out.tickMarkSkip = tickMarkSkip
-  if (lblOffset !== undefined) out.lblOffset = lblOffset
-  if (lblAlgn !== undefined) out.lblAlgn = lblAlgn
-  if (noMultiLvlLbl !== undefined) out.noMultiLvlLbl = noMultiLvlLbl
-  if (auto !== undefined) out.auto = auto
-  if (hidden !== undefined) out.hidden = hidden
-  if (crosses !== undefined) out.crosses = crosses
-  if (crossesAt !== undefined) out.crossesAt = crossesAt
-  if (dispUnits !== undefined) out.dispUnits = dispUnits
-  if (crossBetween !== undefined) out.crossBetween = crossBetween
+  set(
+    "crossBetween",
+    parsedCrossBetween === familyDefaultCrossBetween ? undefined : parsedCrossBetween,
+  )
   return out
 }
 
