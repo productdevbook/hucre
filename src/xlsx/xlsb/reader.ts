@@ -31,12 +31,9 @@ const BrtFmlaString = 8
 const BrtFmlaNum = 9
 const BrtFmlaBool = 10
 const BrtFmlaError = 11
-// The `BrtShort*` forms are the records above without the 4-byte style
-// field — a writer picks one when the cell carries the default style.
-// Excel writes the full form every time, so a corpus of Excel output
-// never shows them; SheetJS writes the short form for any unstyled cell,
-// which is most cells in most files. Handling only the full forms read a
-// twelve-column sheet back one column wide, with no error. See #464.
+// SheetJS fixtures use these short records with an implicit column.
+// The IDs fall in a gap in [MS-XLSB] §2.3.2. See #464 and the fixture
+// comparisons in test/xlsb-short-records.test.ts.
 const BrtShortBlank = 12
 const BrtShortRk = 13
 const BrtShortError = 14
@@ -301,11 +298,10 @@ function parseWorksheetBin(
   /**
    * The column and style a cell record starts with.
    *
-   * [MS-XLSB] §2.5.9 `Cell` is a 4-byte column index then a 4-byte field
-   * holding a 24-bit style reference. §2.5.10 `ShortCell` is that same
-   * style field **without the column**, which is instead the previous
-   * cell's plus one — so the payload is four bytes shorter and the reader
-   * has to count.
+   * [MS-XLSB] §2.5.10 Cell has a four-byte column index followed
+   * by four bytes containing a 24-bit style reference and flags.
+   * In SheetJS short records, only the latter field is present.
+   * The column advances by one from the preceding cell.
    *
    * Worth stating because the byte lengths alone do not settle it: a
    * `BrtShortSt` for "col2" is 16 bytes and a `BrtCellSt` for "col1" is

@@ -1580,7 +1580,7 @@ export interface ChartSeries {
   /**
    * Bubble-size reference for `bubble` series. Maps to
    * `<c:ser><c:bubbleSize>` (CT_NumDataSource, ECMA-376 Part 1,
-   * §21.2.2.30). The third numeric reference on a bubble series
+   * §21.2.2.22). The third numeric reference on a bubble series
    * (after `<c:xVal>` and `<c:yVal>`) — Excel reads each row of the
    * range as a bubble radius. Accepts the same A1-style range syntax
    * as {@link values}; bare ranges are auto-qualified with the owning
@@ -1616,7 +1616,7 @@ export interface ChartSeries {
 /**
  * 3-D shape variant for a bar / column 3D series.
  *
- * Mirrors the OOXML `ST_Shape` enum (ECMA-376 Part 1, §21.2.3.34).
+ * Mirrors the OOXML `ST_Shape` enum (ECMA-376 Part 1, §21.2.3.42).
  * Only meaningful inside `<c:bar3DChart><c:ser><c:shape val=".."/>`.
  *
  * - `"box"`           — flat-topped rectangular bar (default).

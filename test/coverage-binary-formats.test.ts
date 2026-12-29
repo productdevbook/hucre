@@ -366,8 +366,8 @@ describe("readXls — FORMULA cached values", () => {
 
 describe("parseSst — rich, phonetic, wide and continued strings", () => {
   it("decodes every SST string flavour, including one split across CONTINUE", async () => {
-    // Layout per MS-XLS §2.4.265: cch, grbit, [cRun], [cbExt], characters,
-    // then the rich-run and phonetic trailers the reader has to skip.
+    // MS-XLS §2.4.265 defines the SST record. Its string entries use
+    // XLUnicodeRichExtendedString, including optional rich and phonetic data.
     const plain = [...u16(4), 0, ...chars("Name")]
     const rich = [...u16(4), 0x08, ...u16(1), ...chars("Rich"), 0, 0, 0, 0]
     const phonetic = [...u16(4), 0x04, ...u32(6), ...chars("Phon"), 0, 0, 0, 0, 0, 0]

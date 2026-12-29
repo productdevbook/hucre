@@ -9,12 +9,11 @@ import type { CellValue, Workbook } from "../src/_types"
 // `BrtCellSt`, `BrtCellReal`, `BrtCellBool`, `BrtCellError`,
 // `BrtCellIsst`, `BrtCellBlank` — and **none of the `BrtShort*` forms**.
 //
-// They are the same records **without the column**. [MS-XLSB] §2.5.9
-// `Cell` is a 4-byte column then a 4-byte style field; §2.5.10
-// `ShortCell` is the style alone, and the column is the previous cell's
-// plus one. Excel writes the full form every time, so a corpus of Excel
-// output cannot see this; SheetJS writes the short form for every cell
-// after the first in a row.
+// [MS-XLSB] §2.5.10 defines the full Cell header with a four-byte
+// column followed by four bytes containing a style reference and flags.
+// The SheetJS fixtures also use IDs 12–18, absent from the published
+// record list in §2.3.2. These short headers retain the style field
+// and imply the next column. This is observed producer behavior.
 //
 // Which field is missing is not something the byte lengths settle — a
 // `BrtShortSt` for "col2" is 16 bytes against 20 for a `BrtCellSt` for

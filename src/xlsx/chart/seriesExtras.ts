@@ -3,8 +3,8 @@
 //   - `<c:dPt>`        — per-data-point overrides (CT_DPt, §21.2.2.52)
 //   - `<c:trendline>`  — trendline definitions  (CT_Trendline, §21.2.2.211)
 //   - `<c:errBars>`    — error bars             (CT_ErrBars, §21.2.2.55)
-//   - `<c:bubbleSize>` — bubble size reference  (CT_NumDataSource, §21.2.2.30)
-//   - `<c:shape>`      — bar3D shape variant    (ST_Shape, §21.2.3.34)
+//   - `<c:bubbleSize>` — bubble size reference  (CT_NumDataSource, §21.2.2.22)
+//   - `<c:shape>`      — bar3D shape variant    (ST_Shape, §21.2.3.42)
 //
 // Reader / writer / clone helpers all live here so the per-feature
 // concerns stay co-located. The shape primitives (`normalizeRgbHex`,

@@ -94,7 +94,7 @@ function txPrChain(depth: 0 | 1 | 2 | 3, defRPrAttrs = ""): string {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// seriesExtras — <c:shape> (ST_Shape, §21.2.3.34)
+// seriesExtras — <c:shape> (ST_Shape, §21.2.3.42)
 // ═══════════════════════════════════════════════════════════════════════
 
 describe("parseShape3D", () => {
@@ -128,7 +128,7 @@ describe("normalizeShape3D / buildShape3D", () => {
 })
 
 // ═══════════════════════════════════════════════════════════════════════
-// seriesExtras — <c:bubbleSize> (CT_NumDataSource, §21.2.2.30)
+// seriesExtras — <c:bubbleSize> (CT_NumDataSource, §21.2.2.22)
 // ═══════════════════════════════════════════════════════════════════════
 
 describe("parseBubbleSizeRef", () => {
