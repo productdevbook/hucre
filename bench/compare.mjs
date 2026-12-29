@@ -17,6 +17,7 @@ const scenarios = [
   ["read", "streamXlsxRows", "high-cardinality"],
   ["read", "readXlsx", "high-cardinality"],
   ["read", "streamXlsxRows", "low-cardinality"],
+  ["read", "streamXlsxRowsMaxRows", "high-cardinality"],
   ["read", "readXlsx", "low-cardinality"],
   ["write", "writeXlsx"],
   ["write", "XlsxStreamWriter"],
@@ -66,7 +67,8 @@ try {
         const match = output.match(
           /(\d+) ms\s+peakRSS\s+(\d+) MiB.*cpu (\d+) ms(?:\s+firstRow (\d+) ms)?/,
         )
-        if (!match || (kind === "read" && !output.includes(" " + rows + " rows ")))
+        const expectedRows = args[0] === "streamXlsxRowsMaxRows" ? 1000 : Number(rows)
+        if (!match || (kind === "read" && !output.includes(" " + expectedRows + " rows ")))
           throw new Error(output)
         results[label].push(match.slice(1).map(Number))
       }

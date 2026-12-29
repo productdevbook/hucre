@@ -36,6 +36,7 @@ const SCENARIOS = [
   "readXlsxStyles",
   "readXlsxMaxRows",
   "streamXlsxRows",
+  "streamXlsxRowsMaxRows",
   "streamXlsxRowsSlow",
 ]
 const FIXTURES = ["high-cardinality", "low-cardinality"]
@@ -133,7 +134,8 @@ async function run() {
   } else {
     rows = 0
     const stream = scenario.startsWith("streamOdsRows") ? streamOdsRows : streamXlsxRows
-    for await (const _row of stream(buf)) {
+    const options = scenario === "streamXlsxRowsMaxRows" ? { maxRows: 1000 } : undefined
+    for await (const _row of stream(buf, options)) {
       if (rows === 0) firstRow = nowMs() - started
       rows++
       if (scenario === "streamXlsxRowsSlow" && rows % 1000 === 0) await sleep(10)

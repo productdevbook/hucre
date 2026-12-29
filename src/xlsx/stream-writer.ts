@@ -156,6 +156,8 @@ export interface StreamStyledCell {
   value?: CellValue
   style?: CellStyle
   formula?: string
+  /** Marks a string formula cache as an Excel error token (`t="e"`). */
+  formulaResultType?: "error"
   /** Per-run text formatting; non-empty runs take precedence over value. */
   richText?: RichTextRun[]
 }
@@ -338,6 +340,7 @@ class RowSerializer {
         value,
         style,
         styled ? raw.formula : undefined,
+        styled ? raw.formulaResultType : undefined,
         styled ? raw.richText : undefined,
       )
       if (cellXml) cellElements.push(cellXml)
@@ -361,6 +364,7 @@ class RowSerializer {
     value: CellValue,
     style: CellStyle | undefined,
     formula?: string,
+    formulaResultType?: "error",
     richText?: RichTextRun[],
   ): string | null {
     // Both streaming APIs must carry runs to the shared serializer, which
@@ -368,6 +372,7 @@ class RowSerializer {
     const resolved: ResolvedCell = { value, style, richText }
     if (formula !== undefined) {
       resolved.formula = formula
+      resolved.formulaResultType = formulaResultType
       // A streamed cell carries one value, and when it also carries a
       // formula that value is the cached result.
       resolved.formulaResult = value

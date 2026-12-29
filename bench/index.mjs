@@ -28,6 +28,7 @@ const runs = [
   ["read.mjs", "readXlsx", "low-cardinality", rows],
   ["read.mjs", "readXlsxMaxRows", "low-cardinality", rows],
   ["read.mjs", "streamXlsxRows", "low-cardinality", rows],
+  ["read.mjs", "streamXlsxRowsMaxRows", "high-cardinality", rows],
 ]
 
 let failed = 0
