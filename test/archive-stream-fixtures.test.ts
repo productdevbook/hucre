@@ -9,7 +9,9 @@ import { crc32 } from "../src/zip/deflate"
 // Split the archive itself, including ZIP headers and compressed payloads.
 // Worksheet-level chunk tests start after these boundaries have disappeared.
 const root = fileURLToPath(new URL("./fixtures/", import.meta.url))
-const fixtures = readdirSync(root, { recursive: true }).filter((name) => /\.(xlsx|ods)$/.test(name))
+const fixtures = readdirSync(root, { recursive: true, encoding: "utf8" }).filter((name) =>
+  /\.(xlsx|ods)$/.test(name),
+)
 
 it.each(fixtures)(
   "streams the same rows from sequential and buffered input for %s",
