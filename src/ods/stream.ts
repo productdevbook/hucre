@@ -214,7 +214,8 @@ async function* parseContentRows(
             else {
               for (let i = 0; i < pendingNulls; i++) currentCells.push(null)
               pendingNulls = 0
-              for (let i = 0; i < cellRepeat; i++) currentCells.push(value)
+              for (let i = 0; i < cellRepeat; i++)
+                currentCells.push(i && value instanceof Date ? new Date(value) : value)
             }
             inCell = false
           }
@@ -257,9 +258,15 @@ async function* parseContentRows(
       for (let at = 0; at < value.length; at += fragmentBytes) {
         feed(value.subarray(at, at + fragmentBytes))
         for (const run of completedRows) {
+          const hasDates = run.repeat > 1 && run.values.some((v) => v instanceof Date)
           for (let r = 0; r < run.repeat; r++) {
             // Callers can mutate the array before asking for the next row.
-            const values = r + 1 === run.repeat ? run.values : run.values.slice()
+            const values =
+              r + 1 === run.repeat
+                ? run.values
+                : hasDates
+                  ? run.values.map((v) => (v instanceof Date ? new Date(v) : v))
+                  : run.values.slice()
             yield { index: run.index + r, sheetIndex: run.sheetIndex, values }
             if (maxRows > 0 && ++emitted >= maxRows) return
           }

@@ -50,6 +50,22 @@ function findChildren(el: XmlElement, localName: string): XmlElement[] {
   return result
 }
 
+// Calc wraps print headers and outline groups. Walk only row containers,
+// leaving embedded tables alone, and stop on demand for maxRows.
+function* tableRows(table: XmlElement) {
+  const stack = [table.children.values()]
+  while (stack.length) {
+    const { value, done } = stack[stack.length - 1]!.next()
+    if (done) stack.pop()
+    else if (typeof value !== "string") {
+      const tag = value.local
+      if (tag === "table-row") yield value
+      else if (tag === "table-header-rows" || tag === "table-rows" || tag === "table-row-group")
+        stack.push(value.children.values())
+    }
+  }
+}
+
 // ── Style Parsing ───────────────────────────────────────────────────
 
 interface OdsStyleDef {
@@ -623,7 +639,6 @@ function parseContentXml(
     const rows: CellValue[][] = []
     const merges: MergeRange[] = []
     const cells = new Map<string, Cell>()
-    const tableRows = findChildren(table, "table-row")
 
     // LibreOffice puts a column's format on the column rather than on its
     // cells: `<table:table-column table:default-cell-style-name="ce1"/>`,
@@ -632,7 +647,6 @@ function parseContentXml(
     // with its values and none of its formats. See #464.
     const columnDefaultStyles = readColumnDefaultStyles(table)
 
-    let currentRow = 0
     let pendingEmptyRows = 0
 
     // `maxRows` and `range` are on the shared `ReadOptions`, whose doc makes
@@ -640,12 +654,14 @@ function parseContentXml(
     // caller bounding a large ODS file got the whole thing and no warning.
     // See #439 §U. `maxRows` stops the walk; `range` masks afterwards,
     // matching what readXlsx returns for the same option.
-    const maxRowsLimit = options?.maxRows ?? 0 // 0 = unlimited
+    const maxRowsLimit = options?.maxRows && options.maxRows > 0 ? options.maxRows : Infinity
     const rangeFilter = options?.range ? parseRange(options.range) : undefined
 
-    for (const tableRow of tableRows) {
-      if (maxRowsLimit > 0 && rows.length >= maxRowsLimit) break
+    for (const tableRow of tableRows(table)) {
+      if (rows.length >= maxRowsLimit) break
       const rowRepeat = Number(tableRow.attrs["table:number-rows-repeated"] ?? "1")
+      // Skip invalid repeats before they can flush or poison a pending gap.
+      if (!(rowRepeat > 0)) continue
 
       // Collect cell entries with their repeat counts first,
       // so we can trim trailing nulls before expanding
@@ -654,7 +670,6 @@ function parseContentXml(
         repeat: number
         colSpan: number
         rowSpan: number
-        isCovered: boolean
         styleName?: string
         formula?: string
         hyperlink?: Hyperlink
@@ -662,48 +677,42 @@ function parseContentXml(
 
       // Which column the next entry starts at, so a cell that names no
       // style can be given its column's default.
-      let colIndex = 0
+      let width = 0
 
       for (const child of tableRow.children) {
         if (typeof child === "string") continue
         const local = child.local || child.tag
 
+        if (local !== "table-cell" && local !== "covered-table-cell") continue
+        const repeat = Math.min(
+          Math.ceil(Number(child.attrs["table:number-columns-repeated"] ?? "1")),
+          MAX_COL_INDEX + 1,
+        )
+        if (!(repeat > 0)) continue
         if (local === "table-cell") {
-          const colRepeat = Number(child.attrs["table:number-columns-repeated"] ?? "1")
           const colSpan = Number(child.attrs["table:number-columns-spanned"] ?? "1")
           const rowSpan = Number(child.attrs["table:number-rows-spanned"] ?? "1")
           const { text, hyperlink } = extractTextAndHyperlink(child)
           const value = decodeOdsCell(child.attrs, text)
           // A cell's own style wins; the column's default only fills in
           // for cells that named none.
-          const styleName = child.attrs["table:style-name"] ?? columnDefaultStyles[colIndex]
+          const styleName = child.attrs["table:style-name"] ?? columnDefaultStyles[width]
           const formulaAttr = child.attrs["table:formula"]
           const formula = formulaAttr ? odsFormulaToExcel(formulaAttr) : undefined
           cellEntries.push({
             value,
-            repeat: colRepeat,
+            repeat,
             colSpan,
             rowSpan,
-            isCovered: false,
             styleName,
             formula,
             hyperlink,
           })
-          colIndex += Number.isFinite(colRepeat) && colRepeat > 0 ? colRepeat : 1
-        } else if (local === "covered-table-cell") {
-          const colRepeat = Number(child.attrs["table:number-columns-repeated"] ?? "1")
-          cellEntries.push({
-            value: null,
-            repeat: colRepeat,
-            colSpan: 1,
-            rowSpan: 1,
-            isCovered: true,
-          })
-          // A covered cell still occupies its columns, so the count has
-          // to advance or every default after a merge lands one column
-          // to the left.
-          colIndex += Number.isFinite(colRepeat) && colRepeat > 0 ? colRepeat : 1
+        } else {
+          cellEntries.push({ value: null, repeat, colSpan: 1, rowSpan: 1 })
         }
+        // Covered cells also occupy columns when resolving later default styles.
+        width += repeat
       }
 
       // A style name carries data only when the caller asked for styles
@@ -723,90 +732,18 @@ function parseContentXml(
         ) {
           break
         }
+        width -= last.repeat
         cellEntries.pop()
       }
 
-      // Expand into row data and collect metadata
-      const rowData: CellValue[] = []
-      let col = 0
-
-      for (const entry of cellEntries) {
-        // Clamp column repeats too: a non-trailing cell with a huge
-        // number-columns-repeated would otherwise allocate past Excel's
-        // column limit. (Trailing empty repeats are already trimmed above.)
-        const repeat = Math.min(entry.repeat, MAX_COL_INDEX + 1)
-        for (let r = 0; r < repeat; r++) {
-          rowData.push(entry.value)
-
-          // Collect merge ranges
-          if (entry.colSpan > 1 || entry.rowSpan > 1) {
-            merges.push({
-              startRow: currentRow,
-              startCol: col,
-              endRow: currentRow + entry.rowSpan - 1,
-              endCol: col + entry.colSpan - 1,
-            })
-          }
-
-          // Collect cell metadata (formulas, hyperlinks, styles)
-          const hasMetadata =
-            entry.formula ||
-            entry.hyperlink ||
-            (readStyles && entry.styleName && styleDefs.has(entry.styleName))
-
-          if (hasMetadata) {
-            const cellData: Cell = {
-              value: entry.value,
-              type:
-                entry.value === null
-                  ? "empty"
-                  : typeof entry.value === "string"
-                    ? "string"
-                    : typeof entry.value === "number"
-                      ? "number"
-                      : typeof entry.value === "boolean"
-                        ? "boolean"
-                        : entry.value instanceof Date
-                          ? "date"
-                          : "empty",
-            }
-
-            if (entry.formula) {
-              cellData.formula = entry.formula
-              cellData.type = "formula"
-            }
-            if (entry.hyperlink) {
-              cellData.hyperlink = entry.hyperlink
-            }
-            if (readStyles && entry.styleName) {
-              const styleDef = styleDefs.get(entry.styleName)
-              if (styleDef) {
-                cellData.style = odsStyleToCellStyle(styleDef)
-              }
-            }
-
-            cells.set(`${currentRow},${col}`, cellData)
-          }
-
-          col++
-        }
-      }
-
-      if (rowData.length === 0) {
+      if (!width) {
         // An empty row is held back rather than pushed. Whether it is data
         // depends on what comes after it: an interior one carries position
         // and has to survive, while the run LibreOffice pads the end of a
         // sheet with — one row repeated a million times — is not. Deciding
         // that here would need lookahead; deferring costs nothing and keeps
         // the trailing run from ever being allocated. See #394.
-        // A malformed repeat parses to NaN, and the populated path drops
-        // such a row outright (Math.min(NaN, …) is NaN, so its loop never
-        // runs) — keep NaN out of the accumulator rather than letting it
-        // poison every later flush.
-        if (rowRepeat > 0) pendingEmptyRows += rowRepeat
-        // The row counter still advances: merges and `cells` are keyed off
-        // it, so it has to track the file's own row numbering either way.
-        currentRow += rowRepeat
+        pendingEmptyRows += rowRepeat
         continue
       }
 
@@ -816,21 +753,26 @@ function parseContentXml(
       // by the sheet's row limit instead, or a file of nothing but huge
       // repeated empty rows would allocate without limit.
       if (pendingEmptyRows > 0) {
-        const flush = Math.min(pendingEmptyRows, MAX_ROW_INDEX + 1 - rows.length)
+        const flush = Math.min(
+          pendingEmptyRows,
+          MAX_ROW_INDEX + 1 - rows.length,
+          maxRowsLimit - rows.length,
+        )
         for (let r = 0; r < flush; r++) {
           rows.push([])
         }
         pendingEmptyRows = 0
+        if (rows.length >= maxRowsLimit) break
       }
 
       // A hostile file can set a huge number-rows-repeated on a one-cell row
       // to force millions of allocations — clamp to Excel's row limit.
-      const effectiveRowRepeat = Math.min(rowRepeat, MAX_ROW_INDEX + 1)
+      const effectiveRowRepeat = Math.min(rowRepeat, MAX_ROW_INDEX + 1, maxRowsLimit - rows.length)
 
       // Each repeat attribute is capped on its own, but the aggregate is
       // not: one row of 16,384 cells repeated 1,048,576 times is 1.7e10
       // slots from a couple hundred bytes of content.xml. See #363.
-      const projected = (rows.length + effectiveRowRepeat) * rowData.length
+      const projected = (rows.length + effectiveRowRepeat) * width
       if (projected > cellLimit) {
         throw new ParseError(
           `Sheet spans ${projected} cells, over the ${cellLimit} limit. ` +
@@ -838,26 +780,68 @@ function parseContentXml(
         )
       }
 
-      for (let r = 0; r < effectiveRowRepeat; r++) {
-        rows.push(effectiveRowRepeat === 1 && r === 0 ? rowData : [...rowData])
-        if (r > 0 && merges.length > 0) {
-          // For repeated rows with merges, we'd need to duplicate merge info
-          // but this is an edge case; repeated rows with merges are uncommon
+      for (let row = 0; row < effectiveRowRepeat; row++) {
+        // Expand into row data and collect metadata
+        const currentRow = rows.length
+        const rowData: CellValue[] = []
+        rowData.length = width
+        let col = 0
+
+        for (const entry of cellEntries) {
+          for (let r = 0; r < entry.repeat; r++) {
+            const value =
+              (row || r) && entry.value instanceof Date ? new Date(entry.value) : entry.value
+            rowData[col] = value
+
+            // Collect merge ranges
+            if (entry.colSpan > 1 || entry.rowSpan > 1) {
+              merges.push({
+                startRow: currentRow,
+                startCol: col,
+                endRow: currentRow + entry.rowSpan - 1,
+                endCol: col + entry.colSpan - 1,
+              })
+            }
+
+            // Collect cell metadata (formulas, hyperlinks, styles)
+            const hasMetadata =
+              entry.formula ||
+              entry.hyperlink ||
+              (readStyles && entry.styleName && styleDefs.has(entry.styleName))
+
+            if (hasMetadata) {
+              const cellData: Cell = {
+                value,
+                type: entry.formula
+                  ? "formula"
+                  : value === null
+                    ? "empty"
+                    : value instanceof Date
+                      ? "date"
+                      : (typeof value as Cell["type"]),
+              }
+
+              if (entry.formula) cellData.formula = entry.formula
+              if (entry.hyperlink) {
+                cellData.hyperlink = { ...entry.hyperlink }
+              }
+              if (readStyles && entry.styleName) {
+                const styleDef = styleDefs.get(entry.styleName)
+                if (styleDef) {
+                  cellData.style = odsStyleToCellStyle(styleDef)
+                }
+              }
+
+              cells.set(`${currentRow},${col}`, cellData)
+            }
+
+            col++
+          }
         }
-        currentRow++
+
+        rows.push(rowData)
       }
     }
-
-    // Trim trailing empty rows. The walk above no longer pushes any (a run
-    // of empty rows is only flushed once a populated row follows it), so
-    // this is a backstop rather than the mechanism.
-    while (rows.length > 0 && rows[rows.length - 1].length === 0) {
-      rows.pop()
-    }
-
-    // `maxRows` can overshoot by the tail of a repeated row, since a single
-    // <table-row table:number-rows-repeated="N"> expands after the check.
-    if (maxRowsLimit > 0 && rows.length > maxRowsLimit) rows.length = maxRowsLimit
 
     // `range` masks rather than drops, so column indexes stay stable and a
     // row outside the span is present and empty — the same shape readXlsx
