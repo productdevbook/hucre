@@ -11,12 +11,14 @@
 //
 // To check fixture generation and both readers without Excel on any OS:
 //   node scripts/excel.mjs --self-test
+// To retain the four verified inputs and a manual checklist in a new directory:
+//   node scripts/excel.mjs --self-test --export-dir excel-fixtures
 // With .NET 8, validate and edit the fixtures using Microsoft Open XML SDK.
 //   node scripts/excel.mjs --openxml
 
 import { deepStrictEqual, strictEqual } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -32,6 +34,18 @@ import {
 
 const selfTest = process.argv[2] === "--self-test"
 const sdk = process.argv[2] === "--openxml"
+const args = process.argv.slice(2)
+const exporting = args.some((arg) => arg === "--export-dir" || arg.startsWith("--export-dir="))
+if (
+  exporting &&
+  (!selfTest ||
+    args.length !== 3 ||
+    args[1] !== "--export-dir" ||
+    !args[2] ||
+    args[2].startsWith("-"))
+) {
+  throw new Error("Usage: node scripts/excel.mjs --self-test --export-dir PATH")
+}
 if (!selfTest && !sdk && process.platform !== "win32") {
   throw new Error("Native Excel checks require Windows. Use --self-test to check fixtures only.")
 }
@@ -104,6 +118,37 @@ async function verify(path, quantity, id) {
   console.log("  verified", path)
 }
 
+function exportFixtures(destination, files) {
+  // A fresh directory keeps other files out of the CI artifact. Only
+  // the original bytes verified above are eligible for export.
+  mkdirSync(destination)
+  for (const [id, bytes] of Object.entries(files)) {
+    writeFileSync(join(destination, id + ".xlsx"), bytes, { flag: "wx" })
+  }
+  writeFileSync(
+    join(destination, "CHECKLIST.md"),
+    `# Excel desktop checklist
+
+Use a separate copy of each file for edits. Record the Excel version, operating system and filename for each issue.
+
+| File | A1 (bold) | B1 | C1 | D1 | E1 | Chart |
+| --- | --- | --- | --- | --- | --- | --- |
+| batch.xlsx | \`Price & <Tax>\` | 12.50 | 3 | 37.5 | \`_x0041_\` | Total |
+| edited.xlsx | \`Edited & <Tax>\` | 12.50 | 3 | 37.5 | \`_x0041_\` | Total |
+| stream.xlsx | \`Price & <Tax>\` | 12.50 | 3 | 37.5 | \`_x0041_\` | None |
+| incremental.xlsx | \`Price & <Tax>\` | 12.50 | 3 | 37.5 | \`_x0041_\` | None |
+
+- [ ] Open each workbook normally. Record any repair or unreadable-content warning and keep the repair log if offered.
+- [ ] Check the single sheet \`Totals\` against the table. B1 displays two decimal places. Decimal separators follow your locale. D1 contains \`=B1*C1\`. E1 displays the literal text \`_x0041_\`.
+- [ ] In batch.xlsx and edited.xlsx, check that the chart titled Total renders one column for the A1 label with value 37.5.
+- [ ] Change C1 to 5 in each workbook and recalculate. D1 and each applicable chart should update to 62.5.
+- [ ] Save each edited copy as XLSX, close it and reopen it. Check again for repair warnings. Verify C1 is 5, D1 retains its formula and result 62.5, and the labels, formatting and charts remain intact.
+`,
+    { flag: "wx" },
+  )
+  console.log("Exported verified workbooks and CHECKLIST.md to", destination)
+}
+
 const work = mkdtempSync(join(tmpdir(), "hucre-excel-"))
 try {
   const files = await fixtures()
@@ -113,6 +158,7 @@ try {
     await verify(input, 3, id)
   }
   if (selfTest) {
+    if (exporting) exportFixtures(args[2], files)
     console.log("Fixture checks passed. Microsoft Excel was not run.")
   } else if (sdk) {
     const project = join(work, "openxml")
