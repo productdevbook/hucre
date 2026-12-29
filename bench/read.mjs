@@ -7,11 +7,27 @@
 // number of *distinct* strings — which is what the streaming reader's
 // memory actually tracks. See bench/README.md.
 
+import { setTimeout as sleep } from "node:timers/promises"
 import { mkdirSync, existsSync, writeFileSync, readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
-import { readXlsx, streamXlsxRows, writeXlsx } from "../dist/index.mjs"
+import {
+  openXlsx,
+  readXlsx,
+  streamXlsxRows,
+  writeXlsx,
+  streamOdsRows,
+  writeOds,
+} from "../dist/index.mjs"
 
-const SCENARIOS = ["readXlsx", "readXlsxStyles", "readXlsxMaxRows", "streamXlsxRows"]
+const SCENARIOS = [
+  "readXlsx",
+  "openXlsx",
+  "streamOdsRows",
+  "readXlsxStyles",
+  "readXlsxMaxRows",
+  "streamXlsxRows",
+  "streamXlsxRowsSlow",
+]
 const FIXTURES = ["high-cardinality", "low-cardinality"]
 
 const scenario = process.argv[2] ?? "readXlsx"
@@ -58,11 +74,13 @@ function makeRow(i, distinct) {
 async function fixturePath() {
   const dir = fileURLToPath(new URL("./.fixtures/", import.meta.url))
   mkdirSync(dir, { recursive: true })
-  const path = `${dir}${fixture}-${rowCount}.xlsx`
+  const ods = scenario === "streamOdsRows"
+  const path = `${dir}${fixture}-${rowCount}.${ods ? "ods" : "xlsx"}`
   if (!existsSync(path)) {
     const distinct = fixture === "high-cardinality"
     const rows = Array.from({ length: rowCount }, (_, i) => makeRow(i, distinct))
-    writeFileSync(path, await writeXlsx({ sheets: [{ name: "S", rows }] }))
+    const write = ods ? writeOds : writeXlsx
+    writeFileSync(path, await write({ sheets: [{ name: "S", rows }] }))
   }
   return path
 }
@@ -84,23 +102,34 @@ async function run() {
   }
 
   const buf = new Uint8Array(readFileSync(path))
+  const cpu = process.cpuUsage()
   const started = nowMs()
+  let firstRow
   let rows
   if (scenario === "readXlsx") {
     rows = (await readXlsx(buf)).sheets[0].rows.length
+  } else if (scenario === "openXlsx") {
+    rows = (await openXlsx(buf)).sheets[0].rows.length
   } else if (scenario === "readXlsxStyles") {
     rows = (await readXlsx(buf, { readStyles: true })).sheets[0].rows.length
   } else if (scenario === "readXlsxMaxRows") {
     rows = (await readXlsx(buf, { maxRows: 1000 })).sheets[0].rows.length
   } else {
     rows = 0
-    for await (const _row of streamXlsxRows(buf)) rows++
+    const stream = scenario === "streamOdsRows" ? streamOdsRows : streamXlsxRows
+    for await (const _row of stream(buf)) {
+      if (rows === 0) firstRow = nowMs() - started
+      rows++
+      if (scenario === "streamXlsxRowsSlow" && rows % 1000 === 0) await sleep(10)
+    }
   }
 
   const ms = nowMs() - started
+  const { user, system } = process.cpuUsage(cpu)
+  const latency = firstRow === undefined ? "" : `  firstRow ${firstRow} ms`
   console.log(
     `${scenario.padEnd(18)} ${fixture.padEnd(17)} ${String(ms).padStart(6)} ms  ` +
-      `peakRSS ${String(peakMb()).padStart(5)} MB  ${rows} rows  (${buf.length} bytes in)`,
+      `peakRSS ${String(peakMb()).padStart(5)} MiB  ${rows} rows  (${buf.length} bytes in)  cpu ${Math.round((user + system) / 1000)} ms${latency}`,
   )
 }
 

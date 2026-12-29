@@ -13,7 +13,17 @@ Or one at a time:
 ```bash
 node bench/write.mjs writeXlsxStream 300000
 node bench/read.mjs streamXlsxRows high-cardinality
+node bench/read.mjs streamXlsxRowsSlow high-cardinality
+node bench/read.mjs openXlsx low-cardinality 20000
+node bench/read.mjs streamOdsRows low-cardinality 20000
 ```
+
+The read and write scripts report elapsed time, process CPU time and
+peak resident memory in MiB. Streaming reads also report time to the
+first row. The slow consumer pauses for 10 ms after every 1,000 rows.
+Use the same files for both revisions, alternate the order and compare
+at least three samples. CPU time includes worker threads and can exceed
+elapsed time. Shared host load can affect both.
 
 ## Why one process per measurement
 
@@ -28,7 +38,7 @@ below were taken that way.
 `write.mjs` — 12 columns of mixed text, number and date, through each of
 the three XLSX write paths.
 
-`read.mjs` — the same sheet read back four ways, against **two** fixtures
+`read.mjs` — the same sheet read back in several modes, against **two** fixtures
 that differ in one line:
 
 ```js
@@ -36,12 +46,11 @@ c % 3 === 0 ? `text ${i}-${c}`        // high cardinality: ~400k distinct string
 c % 3 === 0 ? WORDS[(i + c) % 10]     // low cardinality: 10 distinct strings
 ```
 
-That one line is the difference between 90 MB and 556 MB in
-`streamXlsxRows`, which is the thing worth knowing about the streaming
-reader: its peak tracks the number of **distinct strings**, not the number
-of rows, because `xl/sharedStrings.xml` has to be read up front.
+The shared string index grows with the number and size of **distinct
+strings**. For the v2 changes and measured differences see
+[the architecture notes](../docs/V2.md).
 
-## Numbers to compare against
+## Historical v1 measurements
 
 Taken on Linux, Node 24, 100,000 rows × 12 columns. Yours will differ;
 the ratios are the point.

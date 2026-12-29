@@ -43,6 +43,7 @@ async function drain(stream) {
 }
 
 async function run() {
+  let cpu
   let started
   let bytes
 
@@ -50,15 +51,18 @@ async function run() {
     // The whole model is built first, which is the cost being measured —
     // so it is built before the clock starts.
     const rows = Array.from({ length: rowCount }, (_, i) => makeRow(i))
+    cpu = process.cpuUsage()
     started = nowMs()
     bytes = (await writeXlsx({ sheets: [{ name: "S", rows }] })).length
   } else if (scenario === "writeXlsxStream") {
     function* rows() {
       for (let i = 0; i < rowCount; i++) yield makeRow(i)
     }
+    cpu = process.cpuUsage()
     started = nowMs()
     bytes = await drain(writeXlsxStream(rows(), { name: "S" }))
   } else {
+    cpu = process.cpuUsage()
     started = nowMs()
     const writer = new XlsxStreamWriter({ name: "S" })
     for (let i = 0; i < rowCount; i++) writer.addRow(makeRow(i))
@@ -66,11 +70,12 @@ async function run() {
   }
 
   const ms = nowMs() - started
+  const { user, system } = process.cpuUsage(cpu)
   console.log(
     `${scenario.padEnd(18)} rows=${String(rowCount).padStart(7)}  ` +
-      `${String(ms).padStart(6)} ms  peakRSS ${String(peakMb()).padStart(5)} MB  ` +
+      `${String(ms).padStart(6)} ms  peakRSS ${String(peakMb()).padStart(5)} MiB  ` +
       `${Math.round((rowCount * COLS) / (ms / 1000)).toLocaleString("en-US")} cells/s  ` +
-      `${bytes} bytes`,
+      `${bytes} bytes  cpu ${Math.round((user + system) / 1000)} ms`,
   )
 }
 
