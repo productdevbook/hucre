@@ -7,13 +7,18 @@ import { MAX_DECOMPRESSED_BYTES } from "../limits"
 // ── CRC-32 ──────────────────────────────────────────────────────────
 
 const crcTable = /* @__PURE__ */ (() => {
-  const table = new Uint32Array(256)
+  const table = new Uint32Array(4 * 256)
   for (let i = 0; i < 256; i++) {
     let c = i
     for (let j = 0; j < 8; j++) {
       c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
     }
     table[i] = c
+  }
+  // Each successive slice includes one more trailing zero byte.
+  for (let i = 256; i < table.length; i++) {
+    const c = table[i - 256]
+    table[i] = table[c & 255] ^ (c >>> 8)
   }
   return table
 })()
@@ -24,7 +29,17 @@ export const CRC32_INIT = 0xffffffff
 /** Fold one more chunk into a running CRC-32 state. */
 export function crc32Update(state: number, data: Uint8Array): number {
   let crc = state
-  for (let i = 0; i < data.length; i++) {
+  // Four independent lookups per word. Read individual bytes so unaligned
+  // views work on either host byte order.
+  let i = 0
+  for (; i + 4 <= data.length; i += 4) {
+    crc =
+      crcTable[768 + ((crc ^ data[i]) & 255)] ^
+      crcTable[512 + (((crc >>> 8) ^ data[i + 1]) & 255)] ^
+      crcTable[256 + (((crc >>> 16) ^ data[i + 2]) & 255)] ^
+      crcTable[(crc >>> 24) ^ data[i + 3]]
+  }
+  for (; i < data.length; i++) {
     crc = crcTable[(crc ^ data[i]) & 0xff] ^ (crc >>> 8)
   }
   return crc >>> 0

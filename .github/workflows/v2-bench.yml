@@ -4,6 +4,7 @@ on:
     branches: [v2]
     paths:
       - "bench/*.mjs"
+      - "src/zip/deflate.ts"
       - ".github/workflows/v2-bench.yml"
 
 permissions:
