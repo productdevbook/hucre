@@ -16,7 +16,7 @@ import type {
 } from "../_types"
 import { restoreSheetViews, viewAttributes, type SavedSheetViews } from "./view-state"
 import { readWorkbookParts } from "./reader"
-import { openWorkbook } from "./workbook-reader"
+import { openWorkbook, type WorkbookPreferences } from "./workbook-reader"
 import { ZipWriter } from "../zip/writer"
 import { writeContentTypes } from "./content-types-writer"
 import type { ContentTypesOptions } from "./content-types-writer"
@@ -77,6 +77,7 @@ import { writeCoreProperties, writeAppProperties } from "./doc-props-writer"
  */
 export interface RoundtripState {
   workbookViews: Record<string, string>[]
+  workbookPr?: WorkbookPreferences
   sheetViews: WeakMap<Sheet, SavedSheetViews>
   originalActiveSheet: number
   /** Raw ZIP entries from the original file (for preservation) */
@@ -243,6 +244,7 @@ export async function openXlsx(
 
   const state: RoundtripState = {
     workbookViews: parts.workbookViews.map(viewAttributes),
+    workbookPr: parts.workbookPr,
     sheetViews,
     originalActiveSheet: workbook.activeSheet ?? 0,
     rawEntries,
@@ -348,7 +350,8 @@ export async function saveXlsx(
   saveOptions?: { encryption?: { password: string; spinCount?: number } },
 ): Promise<Uint8Array> {
   const { sheets, properties, namedRanges, dateSystem, defaultFont, activeSheet } = workbook
-  const { rawEntries, workbookViews, sheetViews, originalActiveSheet } = roundtripState(workbook)
+  const { rawEntries, workbookViews, workbookPr, sheetViews, originalActiveSheet } =
+    roundtripState(workbook)
 
   // Convert Sheet[] to WriteSheet[] for the writer infrastructure
   const writeSheets: WriteSheet[] = sheets.map((sheet) => ({
@@ -1068,7 +1071,7 @@ export async function saveXlsx(
         pivotCacheRefs.length > 0 ? pivotCacheRefs : undefined,
         slicerCacheRels.length > 0 ? slicerCacheRels : undefined,
         timelineCacheRels.length > 0 ? timelineCacheRels : undefined,
-        workbookViews,
+        { views: workbookViews, properties: workbookPr },
       ),
     ),
   )

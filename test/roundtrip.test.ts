@@ -145,6 +145,29 @@ describe("roundtrip — openXlsx", () => {
     expect(wb[ROUNDTRIP_STATE].modifiedParts.size).toBe(0)
   })
 
+  it("keeps literal workbook preferences while honoring date system edits", async () => {
+    const path = "xl/workbook.xml"
+    const fresh = await createBasicXlsx([{ name: "Data", rows: [[1]] }])
+    const xml = await zipExtractText(fresh, path)
+    expect(xml).not.toMatch(/<workbookPr\b/)
+    const input = xml.replace(
+      "<bookViews>",
+      '<workbookPr date1904="1" filterPrivacy="false" defaultThemeVersion="0" codeName="OldCode" saveExternalLinkValues="0"/><bookViews>',
+    )
+    const book = await openXlsx(await injectEntries(fresh, [{ path, data: encoder.encode(input) }]))
+    expect(book.dateSystem).toBe("1904")
+    for (const system of ["1900", "1904"] as const) {
+      book.dateSystem = system
+      const saved = await saveXlsx(book)
+      const props = (await zipExtractText(saved, path)).match(/<workbookPr\b[^>]*>/g)
+      expect(props).toHaveLength(1)
+      expect(props![0]).toContain('filterPrivacy="false"')
+      expect(props![0]).toContain('defaultThemeVersion="0"')
+      expect(props![0]).not.toMatch(/codeName|saveExternalLinkValues/)
+      expect((await readXlsx(saved)).dateSystem).toBe(system)
+    }
+  })
+
   it("keeps the preservation state off the public shape", async () => {
     const xlsx = await createBasicXlsx([{ name: "Sheet1", rows: [["A"]] }])
 

@@ -158,6 +158,12 @@ export interface SheetInfo {
   state?: "visible" | "hidden" | "veryHidden"
 }
 
+/** Literal workbookPr settings that survive a save without becoming editable options. */
+export interface WorkbookPreferences {
+  filterPrivacy?: string
+  defaultThemeVersion?: string
+}
+
 /**
  * Read workbook settings and the references used to load sheets and pivot caches.
  * Preserve sheet order so localSheetId continues to identify the correct sheet.
@@ -178,6 +184,7 @@ export function parseWorkbookXml(
    */
   activeSheet?: number
   workbookViews: Record<string, string>[]
+  workbookPr?: WorkbookPreferences
   /**
    * Pivot cache wiring read off the workbook's `<pivotCaches>` block.
    * Each entry maps a cacheId (Excel's stable handle) to an rId in
@@ -195,6 +202,7 @@ export function parseWorkbookXml(
   let wbProtection: Workbook["workbookProtection"]
   let activeSheet: number | undefined
   const workbookViews: Record<string, string>[] = []
+  let workbookPr: WorkbookPreferences | undefined
 
   // First pass: collect sheets (needed for resolving localSheetId)
   for (const child of doc.children) {
@@ -202,6 +210,11 @@ export function parseWorkbookXml(
     const local = child.local
 
     if (local === "workbookPr") {
+      // Only carry these literal preferences through edits. Other flags
+      // can refer to features the regenerated package no longer contains.
+      const { filterPrivacy, defaultThemeVersion } = child.attrs
+      if (filterPrivacy !== undefined || defaultThemeVersion !== undefined)
+        workbookPr = { filterPrivacy, defaultThemeVersion }
       // Check for 1904 date system
       if (isOn(child.attrs["date1904"])) {
         // Only override if auto or not set
@@ -330,6 +343,7 @@ export function parseWorkbookXml(
     workbookProtection: wbProtection,
     activeSheet,
     workbookViews,
+    workbookPr,
     pivotCacheRefs,
   }
 }

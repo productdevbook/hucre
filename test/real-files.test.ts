@@ -4,6 +4,8 @@ import { parseXml } from "../src/xml/parser"
 import { findDescendant, childElements } from "../src/xml/tree"
 import { describe, expect, it } from "vitest"
 import { readFileSync } from "node:fs"
+import { ZipReader } from "../src/zip/reader"
+import { openXlsx, saveXlsx } from "../src/xlsx/roundtrip"
 import { read, readXls, readXlsb, readXlsx, streamXlsxRows } from "../src/index"
 import type { Cell, CellStyle, ReadOptions, Sheet, Workbook } from "../src/_types"
 import { expectStreamMatchesReadXls } from "./_xls-stream"
@@ -536,6 +538,19 @@ describe("workbooks written by Excel, not by this test suite", () => {
 
       expect(wb.sheets[0]?.rows[0]?.[0]).toBe("left edge")
     })
+  })
+
+  // ECMA-376 Part 1 §18.2.28 defines both flags on workbookPr. Excel
+  // stores the default theme version separately from the theme part.
+  it("keeps the Excel privacy flag and default theme version after a cell edit", async () => {
+    const book = await openXlsx(bytes("excel-basic.xlsx"))
+    book.sheets[0]!.rows[1]![0] = "Changed"
+    const edited = await saveXlsx(book)
+    const xml = new TextDecoder().decode(await new ZipReader(edited).extract("xl/workbook.xml"))
+    const props = xml.match(/<workbookPr\b[^>]*>/)?.[0]
+    expect(props).toContain('filterPrivacy="1"')
+    expect(props).toContain('defaultThemeVersion="202300"')
+    expect((await readXlsx(edited)).sheets[0]!.rows[1]![0]).toBe("Changed")
   })
 
   // Excel formats a whole row by writing `s` and `customFormat="1"` on

@@ -3,6 +3,7 @@
 
 import type { WriteSheet, NamedRange, WriteOptions } from "../_types"
 import { xmlDocument, xmlElement, xmlSelfClose, xmlEscape } from "../xml/writer"
+import type { WorkbookPreferences } from "./workbook-reader"
 import { writePasswordDigest } from "./password"
 import { METADATA_REL_TYPE } from "./metadata"
 import { addFuturePrefixes } from "./formula-prefix"
@@ -43,7 +44,10 @@ export function writeWorkbookXml(
   pivotCacheRefs?: ReadonlyArray<PivotCacheRef>,
   slicerCacheRels?: ReadonlyArray<{ rId: string }>,
   timelineCacheRels?: ReadonlyArray<{ rId: string }>,
-  workbookViews?: Record<string, string>[],
+  saved?: {
+    views: Record<string, string>[]
+    properties?: WorkbookPreferences
+  },
 ): string {
   const sheetElements: string[] = []
 
@@ -64,9 +68,10 @@ export function writeWorkbookXml(
 
   const parts: string[] = []
 
-  // workbookPr with date1904 attribute when using 1904 date system
-  if (dateSystem === "1904") {
-    parts.push(xmlSelfClose("workbookPr", { date1904: 1 }))
+  // The editable date system always wins over the source workbook.
+  const date1904 = dateSystem === "1904" ? 1 : undefined
+  if (date1904 || saved?.properties) {
+    parts.push(xmlSelfClose("workbookPr", { ...saved?.properties, date1904 }))
   }
 
   // workbookProtection — lock structure and/or windows. The CT_Workbook
@@ -90,20 +95,17 @@ export function writeWorkbookXml(
   }
 
   // bookViews — tells Excel which sheet tab is active
-  const activeTab = activeSheet ?? 0
+  const views = saved?.views.length
+    ? saved.views
+    : [{ xWindow: 0, yWindow: 0, windowWidth: 16384, windowHeight: 8192 }]
   parts.push(
-    xmlElement("bookViews", undefined, [
-      xmlSelfClose("workbookView", {
-        ...(workbookViews?.[0] ?? {
-          xWindow: 0,
-          yWindow: 0,
-          windowWidth: 16384,
-          windowHeight: 8192,
-        }),
-        activeTab,
-      }),
-      ...(workbookViews?.slice(1).map((view) => xmlSelfClose("workbookView", view)) ?? []),
-    ]),
+    xmlElement(
+      "bookViews",
+      undefined,
+      views.map((view, i) =>
+        xmlSelfClose("workbookView", i ? view : { ...view, activeTab: activeSheet ?? 0 }),
+      ),
+    ),
   )
 
   parts.push(xmlElement("sheets", undefined, sheetElements))
