@@ -9,9 +9,12 @@
 
 import type { Cell, CellValue } from "./_types"
 
-type Opened = readonly [row: CellValue | undefined, cell: CellValue]
+type Opened = [row: CellValue | undefined, cell: CellValue]
 
-const opened = new WeakMap<Cell, Opened>()
+// Most cells mirror their row exactly. Keep one snapshot in that case,
+// including just one copy of a mutable Date. A sparse sheet may have an
+// absent row value, so it still needs a pair.
+const opened = new WeakMap<Cell, CellValue | Opened>()
 
 /** A `Date` is mutable, so the record keeps a copy rather than the object. */
 function snapshot<T extends CellValue | undefined>(value: T): T {
@@ -19,7 +22,8 @@ function snapshot<T extends CellValue | undefined>(value: T): T {
 }
 
 export function recordOpenedValues(cell: Cell, rowValue: CellValue | undefined): void {
-  opened.set(cell, [snapshot(rowValue), snapshot(cell.value)])
+  const value = snapshot(cell.value)
+  opened.set(cell, sameValue(rowValue, cell.value) ? value : [snapshot(rowValue), value])
 }
 
 export function rowValueAt(rows: CellValue[][], key: string): CellValue | undefined {
@@ -32,8 +36,10 @@ export function sameValue(a: CellValue | undefined, b: CellValue | undefined): b
   return Object.is(a, b)
 }
 
-export function openedValues(cell: Cell): Opened | undefined {
-  return opened.get(cell)
+export function openedValues(cell: Cell): Readonly<Opened> | undefined {
+  const record = opened.get(cell)
+  if (record === undefined || Array.isArray(record)) return record
+  return [record, record]
 }
 
 /**
@@ -41,12 +47,17 @@ export function openedValues(cell: Cell): Opened | undefined {
  * untouched entry keeps its record, so a pending row edit still wins. An
  * entry edited together with its row — `replaceCells` writes both —
  * starts a fresh record from the current values. An entry edited alone
- * gets none, so it wins over its row as the source's would.
+ * needs its original record to distinguish a clear or stale rich text.
  */
 export function carryOpenedValues(from: Cell, fromRowValue: CellValue | undefined, to: Cell): void {
   const record = opened.get(from)
-  if (!record) return
-  if (sameValue(from.value, record[1])) opened.set(to, record)
-  else if (sameValue(fromRowValue, from.value))
-    opened.set(to, [snapshot(fromRowValue), snapshot(from.value)])
+  if (record === undefined) return
+  const original = Array.isArray(record) ? record[1] : record
+  if (sameValue(from.value, original) || !sameValue(fromRowValue, from.value)) {
+    opened.set(to, record)
+    return
+  }
+  // The new baseline must not make old runs look like a subsequent edit.
+  if (to.richText?.map((run) => run.text).join("") === original) delete to.richText
+  opened.set(to, snapshot(from.value))
 }

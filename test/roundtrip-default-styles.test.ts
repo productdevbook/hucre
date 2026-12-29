@@ -240,3 +240,25 @@ describe("saveXlsx reconciles rich text and explicit clears", () => {
     expect(sheet.rows[0]).toEqual(["Also edited", 1234.5, "keep"])
   })
 })
+
+it("copies a rich cell after a value edit without reviving the original runs", async () => {
+  const wb = await richInput()
+  const sheet = wb.sheets[0]
+  sheet.cells!.get("0,0")!.value = "Changed"
+  copyRange(sheet, "A1", "B1")
+  expect((await readXlsx(await saveXlsx(wb))).sheets[0].rows[0]).toEqual(["Changed", "Changed"])
+})
+
+it("copies a replacement as the new baseline for a later row edit", async () => {
+  const wb = await richInput()
+  const sheet = wb.sheets[0]
+  replaceCells(sheet, "Hello world", "Updated")
+  copyRange(sheet, "A1", "B1")
+  copyRange(sheet, "A1", "C1")
+  sheet.rows[0][2] = "Later"
+  expect((await readXlsx(await saveXlsx(wb))).sheets[0].rows[0]).toEqual([
+    "Updated",
+    "Updated",
+    "Later",
+  ])
+})
