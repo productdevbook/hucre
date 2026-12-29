@@ -26,6 +26,8 @@ const runs = [
   ["read.mjs", "readXlsxMaxRows", "high-cardinality", rows],
   ["read.mjs", "streamXlsxRows", "high-cardinality", rows],
   ["read.mjs", "readXlsx", "low-cardinality", rows],
+  ["read.mjs", "openXlsx", "low-cardinality", rows],
+  ["read.mjs", "editXlsx", "low-cardinality", rows],
   ["read.mjs", "readXlsxMaxRows", "low-cardinality", rows],
   ["read.mjs", "streamXlsxRows", "low-cardinality", rows],
   ["read.mjs", "streamXlsxRowsMaxRows", "high-cardinality", rows],

@@ -7,6 +7,8 @@ on:
       - "src/zip/deflate.ts"
       - "src/xml/parser.ts"
       - "src/_cell-ref.ts"
+      - "src/_opened-values.ts"
+      - "src/xlsx/roundtrip.ts"
       - "src/xlsx/cell-decoder.ts"
       - ".github/workflows/v2-bench.yml"
 
@@ -38,7 +40,7 @@ jobs:
           for revision in baseline candidate; do
             (cd "$revision" && bun install --frozen-lockfile && bun run build)
           done
-      - name: Compare eleven workloads on the same runner
+      - name: Compare thirteen workloads on the same runner
         run: |
           node candidate/bench/compare.mjs baseline 100000 3 > results.md
           cat results.md

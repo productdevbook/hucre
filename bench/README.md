@@ -16,6 +16,7 @@ node bench/read.mjs streamXlsxRows high-cardinality
 node bench/read.mjs streamXlsxRowsMaxRows high-cardinality
 node bench/read.mjs streamXlsxRowsSlow high-cardinality
 node bench/read.mjs openXlsx low-cardinality 20000
+node bench/read.mjs editXlsx low-cardinality 20000
 node bench/read.mjs streamOdsRows low-cardinality 20000
 node bench/read.mjs streamOdsRowsFile low-cardinality 20000
 node bench/read.mjs streamXlsxRowsFile high-cardinality 100000
@@ -25,6 +26,8 @@ The read and write scripts report elapsed time, process CPU time and
 peak resident memory in MiB. Streaming reads also report time to the
 first row. The slow consumer pauses for 10 ms after every 1,000 rows.
 `streamXlsxRowsMaxRows` stops after 1,000 yielded rows.
+`editXlsx` opens a workbook, changes a styled date and saves the file.
+A separate read verifies the saved date after all metrics have been sampled.
 The two `File` scenarios time sequential input from disk in 64 KiB chunks.
 Other read scenarios load the input bytes before starting the timer.
 

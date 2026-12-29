@@ -20,6 +20,7 @@ import {
 import { fileURLToPath } from "node:url"
 import {
   openXlsx,
+  saveXlsx,
   readXlsx,
   streamXlsxRows,
   writeXlsx,
@@ -30,6 +31,7 @@ import {
 const SCENARIOS = [
   "readXlsx",
   "openXlsx",
+  "editXlsx",
   "streamOdsRows",
   "streamOdsRowsFile",
   "streamXlsxRowsFile",
@@ -123,12 +125,20 @@ async function run() {
     : new Uint8Array(readFileSync(path))
   const cpu = process.cpuUsage()
   const started = nowMs()
+  let saved
   let firstRow
   let rows
   if (scenario === "readXlsx") {
     rows = (await readXlsx(buf)).sheets[0].rows.length
   } else if (scenario === "openXlsx") {
     rows = (await openXlsx(buf)).sheets[0].rows.length
+  } else if (scenario === "editXlsx") {
+    const book = await openXlsx(buf)
+    const sheet = book.sheets[0]
+    rows = sheet.rows.length
+    // The third column is a date with a cell style and a row value.
+    sheet.rows[0][2] = new Date(Date.UTC(2030, 0, 1))
+    saved = await saveXlsx(book)
   } else if (scenario === "readXlsxStyles") {
     rows = (await readXlsx(buf, { readStyles: true })).sheets[0].rows.length
   } else if (scenario === "readXlsxMaxRows") {
@@ -146,10 +156,16 @@ async function run() {
 
   const ms = nowMs() - started
   const { user, system } = process.cpuUsage(cpu)
+  const peak = peakMb()
+  // Keep the verification read outside the time, CPU and peak RSS samples.
+  if (saved) {
+    const [first] = await Array.fromAsync(streamXlsxRows(saved, { maxRows: 1 }))
+    if (first?.values[2]?.getTime() !== Date.UTC(2030, 0, 1)) throw new Error("Lost date edit")
+  }
   const latency = firstRow === undefined ? "" : `  firstRow ${firstRow} ms`
   console.log(
     `${scenario.padEnd(18)} ${fixture.padEnd(17)} ${String(ms).padStart(6)} ms  ` +
-      `peakRSS ${String(peakMb()).padStart(5)} MiB  ${rows} rows  (${size} bytes in)  cpu ${Math.round((user + system) / 1000)} ms${latency}`,
+      `peakRSS ${String(peak).padStart(5)} MiB  ${rows} rows  (${size} bytes in)  cpu ${Math.round((user + system) / 1000)} ms${latency}`,
   )
 }
 
