@@ -42,14 +42,76 @@ if (evidence) {
   const s = evidence.summary
   lines.push(
     "",
+    `${s.distinctTests} distinct tests provide ${s.mappings} mappings. A single test may exercise multiple clauses.`,
     `${((100 * s.passedClauses) / s.clauses).toFixed(1)}% of selected clauses passed. ${s.clauses - s.passedClauses} remain unconfirmed in this selection. The number of unmapped requirements is unknown.`,
   )
 } else lines.push("Clause evidence unavailable.")
-const complete = checks.every((c) => c.result === "success")
+const inventories = {}
+const parts = {}
+let schemasVerified = true
+function load(file) {
+  const full = join(dir, file)
+  return existsSync(full) ? JSON.parse(readFileSync(full, "utf8")) : undefined
+}
+lines.push(
+  "",
+  "### Generated workbooks",
+  "",
+  "| Format | Valid parts | Invalid or unreadable | Outside check |",
+  "| --- | ---: | ---: | ---: |",
+)
+for (const fmt of ["xlsx", "ods"]) {
+  const results = load(fmt + "-parts.json")
+  if (!results?.length) {
+    schemasVerified = false
+    lines.push(`| ${fmt} | unavailable | — | — |`)
+    continue
+  }
+  const valid = results.filter((r) => r.status === "valid").length
+  const skipped = results.filter((r) => r.status === "skipped").length
+  const failed = results.length - valid - skipped
+  parts[fmt] = { valid, skipped, failed }
+  if (!valid || failed || (fmt === "ods" && skipped)) schemasVerified = false
+  lines.push(`| ${fmt} | ${valid} | ${failed} | ${skipped} |`)
+}
+lines.push(
+  "",
+  "### Schema vocabulary",
+  "",
+  "These counts compare names. Review the fixture-only entries first. A name match cannot establish feature support.",
+  "",
+  "| Vocabulary | Items | Mentioned in source | Absent from source | Fixture only |",
+  "| --- | ---: | ---: | ---: | ---: |",
+)
+for (const key of ["sml", "odf"]) {
+  const inventory = load(key + ".json")?.schemas?.[key]
+  const counts = inventory?.summary
+  if (!counts?.schemaItems || counts.schemaItems !== inventory.items.length) {
+    schemasVerified = false
+    lines.push(`| ${key} | unavailable | — | — | — |`)
+    continue
+  }
+  inventories[key] = counts
+  const percent = ((100 * counts.sourceMentions) / counts.schemaItems).toFixed(1)
+  lines.push(
+    `| ${key} | ${counts.schemaItems} | ${counts.sourceMentions} (${percent}%) | ${counts.absentFromSource} | ${counts.fixtureOnly} |`,
+  )
+  const gaps = inventory.items.filter((i) => i.fixture && i.source === "absent")
+  writeFileSync(join(dir, key + "-review.json"), JSON.stringify(gaps, null, 2) + "\n")
+}
+const verified = Boolean(
+  evidence?.runSuccess &&
+  evidence.summary.clauses &&
+  evidence.summary.passedClauses === evidence.summary.clauses &&
+  schemasVerified,
+)
+const complete = verified && checks.every((c) => c.result === "success")
 const report = {
   schemaVersion: 1,
   commit: process.env.GITHUB_SHA,
   checks,
+  parts,
+  inventories,
   allJobsPassed: complete,
   visualReview: "unverified",
   selectedClauses: evidence?.summary ?? null,
@@ -59,9 +121,7 @@ writeFileSync(join(dir, "compatibility.json"), JSON.stringify(report, null, 2) +
 writeFileSync(join(dir, "compatibility.md"), lines.join("\n") + "\n")
 console.log(lines.join("\n"))
 if (
-  !evidence?.runSuccess ||
-  !evidence.summary.clauses ||
-  evidence.summary.passedClauses !== evidence.summary.clauses ||
+  !verified ||
   checks.some((c) => c.result !== "success" && !(c.id === "excel" && c.result === "skipped"))
 )
   process.exitCode = 1

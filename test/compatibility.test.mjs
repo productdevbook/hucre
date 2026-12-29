@@ -1,0 +1,74 @@
+import { spawnSync } from "node:child_process"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { it, expect } from "vitest"
+
+function run({ excel = "skipped", omit, badPart = false } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "hucre-report-"))
+  try {
+    const jobs = Object.fromEntries(
+      ["onlyoffice", "libreoffice", "openxml", "xlsx_schema", "ods_schema", "excel"].map((id) => [
+        id,
+        { result: id === "excel" ? excel : "success" },
+      ]),
+    )
+    const save = (file, data) => {
+      if (file !== omit) writeFileSync(join(dir, file + ".json"), JSON.stringify(data))
+    }
+    save("clauses", {
+      runSuccess: true,
+      summary: { clauses: 1, passedClauses: 1, failedClauses: 0, unverifiedClauses: 0 },
+      byStandard: {},
+      scope: "selected",
+    })
+    for (const key of ["odf", "sml"])
+      save(key, {
+        schemas: {
+          [key]: {
+            summary: { schemaItems: 1, sourceMentions: 0, absentFromSource: 1, fixtureOnly: 1 },
+            items: [{ name: "sample", fixture: true, source: "absent" }],
+          },
+        },
+      })
+    for (const format of ["ods", "xlsx"])
+      save(format + "-parts", [
+        { status: badPart ? "invalid" : "valid" },
+        ...(format === "xlsx" ? [{ status: "skipped" }] : []),
+      ])
+    const result = spawnSync(process.execPath, ["scripts/compatibility.mjs", dir], {
+      env: { ...process.env, CHECK_RESULTS: JSON.stringify(jobs) },
+    })
+    return {
+      code: result.status,
+      report: JSON.parse(readFileSync(join(dir, "compatibility.json"), "utf8")),
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+it("keeps unavailable desktop checks separate from schema passes", () => {
+  expect(run()).toMatchObject({
+    code: 0,
+    report: {
+      allJobsPassed: false,
+      fullConformance: null,
+      visualReview: "unverified",
+      parts: { xlsx: { valid: 1, skipped: 1, failed: 0 } },
+    },
+  })
+  expect(run({ excel: "success" })).toMatchObject({
+    code: 0,
+    report: { allJobsPassed: true, fullConformance: null },
+  })
+})
+it.each([
+  { excel: "failure" },
+  { badPart: true },
+  { omit: "clauses" },
+  { omit: "sml" },
+  { omit: "ods-parts" },
+])("fails closed on %j", (options) => {
+  expect(run(options)).toMatchObject({ code: 1, report: { allJobsPassed: false } })
+})

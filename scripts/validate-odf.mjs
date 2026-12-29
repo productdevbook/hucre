@@ -36,7 +36,7 @@
 // under its ID/IDREF checking, which is a property of the schema rather
 // than of any document.
 
-import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs"
+import { rmSync, mkdtempSync, writeFileSync, mkdirSync } from "node:fs"
 import { execFileSync } from "node:child_process"
 import { tmpdir } from "node:os"
 import { join, dirname, resolve } from "node:path"
@@ -179,8 +179,7 @@ async function extract(bytes, path) {
   if (ZipReader) return new TextDecoder().decode(await new ZipReader(bytes).extract(path))
   // The bundle does not export it; read the workbook back through the
   // public API is not enough, so fall back to `unzip -p`.
-  const dir = mkdtempSync(join(tmpdir(), "hucre-odf-"))
-  const file = join(dir, "doc.ods")
+  const file = join(work, "doc.ods")
   writeFileSync(file, bytes)
   return execFileSync("unzip", ["-p", file, path], {
     encoding: "utf8",
@@ -198,6 +197,9 @@ function validate(file, rng) {
 }
 
 const work = mkdtempSync(join(tmpdir(), "hucre-odf-val-"))
+process.once("exit", () => rmSync(work, { recursive: true, force: true }))
+const checksByPart = []
+
 let failures = 0
 let skipped = 0
 
@@ -210,6 +212,7 @@ for (const [label, bytes] of await documents()) {
   } else {
     // A check that did not run is not a check that passed. Saying so is
     // the difference between "valid" and "nobody looked" (#566).
+    checksByPart.push({ label, part: "META-INF/manifest.xml", status: "skipped" })
     skipped++
     console.log(`  ${"META-INF/manifest.xml".padEnd(24)} SKIPPED (no manifest schema supplied)`)
   }
@@ -225,6 +228,7 @@ for (const [label, bytes] of await documents()) {
       // part here. Counting these as checks that passed is what let the
       // script print "All parts valid." for a document it never read
       // (#566).
+      checksByPart.push({ label, part, status: "unreadable" })
       failures++
       console.log(`  ${part.padEnd(24)} MISSING/UNREADABLE`)
       continue
@@ -235,6 +239,7 @@ for (const [label, bytes] of await documents()) {
     writeFileSync(file, xml)
 
     const errors = validate(file, rng)
+    checksByPart.push({ label, part, status: errors ? "invalid" : "valid" })
     if (errors) {
       failures++
       console.log(`  ${part.padEnd(24)} INVALID`)
@@ -245,6 +250,12 @@ for (const [label, bytes] of await documents()) {
   }
 }
 
+if (!checksByPart.length) throw new Error("No package parts checked")
+if (process.env.INVENTORY_DIR)
+  writeFileSync(
+    join(process.env.INVENTORY_DIR, "ods-parts.json"),
+    JSON.stringify(checksByPart, null, 2) + "\n",
+  )
 console.log(
   failures > 0
     ? `\n${failures} invalid or unreadable part(s).`
