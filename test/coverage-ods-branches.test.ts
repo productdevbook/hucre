@@ -1442,3 +1442,23 @@ it("resolves column defaults within repeated cells and trims unstyled tails", as
   expect(sheet.cells!.get("0,1")!.style?.font?.bold).toBe(true)
   expect((await readOds(bytes)).sheets[0]!.rows).toEqual([[7, 7, 7], [], [2, 2, 2]])
 })
+
+// ODF 1.3 Part 3 §19.619 gives the row default precedence over the column.
+it("applies ODS defaults in cell, row and column order", async () => {
+  const styles =
+    '<style:style style:name="B" style:family="table-cell"><style:text-properties fo:font-weight="bold"/></style:style><style:style style:name="I" style:family="table-cell"><style:text-properties fo:font-style="italic"/></style:style>'
+  const bytes = await odsFile({
+    content: contentXml(
+      `<table:table table:name="S">
+ <table:table-column table:number-columns-repeated="2" table:default-cell-style-name="B"/>
+ <table:table-row table:default-cell-style-name="I">
+ <table:table-cell office:value-type="float" office:value="1"/>
+ <table:table-cell table:style-name="B" office:value-type="float" office:value="2"/>
+ </table:table-row></table:table>`,
+      styles,
+    ),
+  })
+  const sheet = (await readOds(bytes, { readStyles: true })).sheets[0]!
+  expect(sheet.cells!.get("0,0")!.style?.font).toEqual({ italic: true })
+  expect(sheet.cells!.get("0,1")!.style?.font).toEqual({ bold: true })
+})

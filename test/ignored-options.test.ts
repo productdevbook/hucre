@@ -145,3 +145,17 @@ describe("transformHeader means the same thing in all three CSV readers", () => 
     ])
   })
 })
+
+it("validates ODS ranges before filtering sheets and normalizes reversed coordinates", async () => {
+  const bytes = await writeOds({ sheets: [{ name: "Data", rows: GRID, merges: ["A1:B1"] }] })
+  const filtered = (await readOds(bytes, { range: "C3:B2" })).sheets[0]!
+  expect(filtered.rows).toEqual([
+    [null, null, null],
+    [null, 5, 6],
+    [null, 8, 9],
+  ])
+  expect(filtered.merges).toEqual([{ startRow: 0, endRow: 0, startCol: 0, endCol: 1 }])
+  for (const range of ["", "A1:B2:C3", "XFE1", "A1048577"]) {
+    await expect(readOds(bytes, { range, sheets: ["Elsewhere"] })).rejects.toThrow(/range/i)
+  }
+})

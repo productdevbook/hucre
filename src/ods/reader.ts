@@ -19,7 +19,7 @@ import { assertNotEncrypted, readInputToUint8Array } from "../_input"
 import { BufferedZipReader } from "../zip/reader"
 import { decodePart } from "../_decode"
 import { parseXml, type XmlElement } from "../xml/parser"
-import { parseRange } from "../cell-utils"
+import { parseRangeFilter } from "../_cell-ref"
 import { clampRepeat, decodeOdsCell, parseOdsDateTime } from "./cell-decoder"
 import { MAX_COL_INDEX, MAX_REPEAT_COUNT, MAX_ROW_INDEX, MAX_TOTAL_CELLS } from "../limits"
 
@@ -524,6 +524,7 @@ function parseContentXml(
   const doc = parseXml(xml)
   const sheets: Sheet[] = []
 
+  const range = options?.range === undefined ? undefined : parseRangeFilter(options.range)
   const cellLimit = options?.maxTotalCells ?? MAX_TOTAL_CELLS
 
   // Parse styles for use when readStyles is enabled
@@ -578,7 +579,6 @@ function parseContentXml(
       MAX_ROW_INDEX + 1,
       options?.maxRows && options.maxRows > 0 ? options.maxRows : Infinity,
     )
-    const rangeFilter = options?.range ? parseRange(options.range) : undefined
 
     for (const tableRow of tableRows(table)) {
       if (rows.length >= maxRowsLimit) break
@@ -586,6 +586,7 @@ function parseContentXml(
       // Skip invalid repeats before they can flush or poison a pending gap.
       if (!(rowRepeat > 0)) continue
 
+      const rowStyle = tableRow.attrs["table:default-cell-style-name"]
       // Collect cell entries with their repeat counts first,
       // so we can trim trailing nulls before expanding
       const cellEntries: Array<{
@@ -617,9 +618,8 @@ function parseContentXml(
           const rowSpan = Number(child.attrs["table:number-rows-spanned"] ?? "1")
           const { text, hyperlink } = extractTextAndHyperlink(child)
           const value = decodeOdsCell(child.attrs, text)
-          // A cell's own style wins; the column's default only fills in
-          // for cells that named none.
-          const styleName = child.attrs["table:style-name"]
+          // Resolve the column only if neither the cell nor row named a style.
+          const styleName = child.attrs["table:style-name"] ?? rowStyle
           const formulaAttr = child.attrs["table:formula"]
           const formula = formulaAttr ? odsFormulaToExcel(formulaAttr) : undefined
           cellEntries.push({
@@ -701,13 +701,7 @@ function parseContentXml(
         let col = 0
 
         for (const entry of cellEntries) {
-          for (let r = 0; r < entry.repeat; r++) {
-            const value =
-              (row > start || r) && entry.value instanceof Date
-                ? new Date(entry.value)
-                : entry.value
-            rowData[col] = value
-
+          for (let r = 0; r < entry.repeat; r++, col++) {
             // Collect merge ranges
             if (entry.colSpan > 1 || entry.rowSpan > 1) {
               merges.push({
@@ -717,6 +711,24 @@ function parseContentXml(
                 endCol: col + entry.colSpan - 1,
               })
             }
+
+            // Keep the original shape and merges but skip building dates,
+            // styles and metadata that a masked-out cell would discard.
+            if (
+              range &&
+              (row < range.startRow ||
+                row > range.endRow ||
+                col < range.startCol ||
+                col > range.endCol)
+            ) {
+              rowData[col] = null
+              continue
+            }
+            const value =
+              (row > start || r) && entry.value instanceof Date
+                ? new Date(entry.value)
+                : entry.value
+            rowData[col] = value
 
             // Collect cell metadata (formulas, hyperlinks, styles)
             const style = entry.style === undefined ? defaults[col] : entry.style
@@ -740,28 +752,10 @@ function parseContentXml(
 
               cells.set(`${row},${col}`, cellData)
             }
-
-            col++
           }
         }
 
         rows.push(rowData)
-      }
-    }
-
-    // `range` masks rather than drops, so column indexes stay stable and a
-    // row outside the span is present and empty — the same shape readXlsx
-    // returns for the same option.
-    if (rangeFilter) {
-      for (let r = 0; r < rows.length; r++) {
-        const row = rows[r]!
-        const inRowSpan = r >= rangeFilter.startRow && r <= rangeFilter.endRow
-        for (let c = 0; c < row.length; c++) {
-          if (!inRowSpan || c < rangeFilter.startCol || c > rangeFilter.endCol) {
-            row[c] = null
-            cells.delete(`${r},${c}`)
-          }
-        }
       }
     }
 
