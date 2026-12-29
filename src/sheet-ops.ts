@@ -1101,12 +1101,29 @@ export function groupRows(sheet: Sheet, startRow: number, endRow: number, level:
 
 // ── Deep Clone Helpers ────────────────────────────────────────────────
 
-function cloneCell(cell: Cell): Cell {
-  const result: Cell = { value: cell.value, type: cell.type }
+function cloneValue(value: CellValue): CellValue {
+  return value instanceof Date ? new Date(value.getTime()) : value
+}
+
+// A date from the reader can be shared by the grid, cell and formula
+// cache. Keep that identity within the copy, without sharing the original.
+function cloneCell(
+  cell: Cell,
+  rowValue: CellValue | undefined,
+  rowCopy: CellValue | undefined,
+): Cell {
+  const value =
+    rowCopy instanceof Date && cell.value === rowValue ? rowCopy : cloneValue(cell.value)
+  const result: Cell = { value, type: cell.type }
   if (cell.style) result.style = cloneCellStyle(cell.style)
   if (cell.checkbox !== undefined) result.checkbox = cell.checkbox
   if (cell.formula !== undefined) result.formula = cell.formula
-  if (cell.formulaResult !== undefined) result.formulaResult = cell.formulaResult
+  if (cell.formulaResult !== undefined) {
+    const cache = cell.formulaResult
+    if (cache instanceof Date && cache === cell.value) result.formulaResult = value
+    else if (rowCopy instanceof Date && cache === rowValue) result.formulaResult = rowCopy
+    else result.formulaResult = cloneValue(cache)
+  }
   if (cell.formulaResultType !== undefined) result.formulaResultType = cell.formulaResultType
   // The formula's *shape*, not just its text. Dropping these turned a
   // shared-formula slave cell — `{ formula: "", formulaType: "shared",
@@ -1149,7 +1166,7 @@ function cloneCell(cell: Cell): Cell {
  */
 export function cloneSheet(sheet: Sheet, newName: string): Sheet {
   // Deep copy rows
-  const rows = sheet.rows.map((row) => [...row])
+  const rows = sheet.rows.map((row) => row.map(cloneValue))
 
   const cloned: Sheet = { name: newName, rows }
   if (sheet.kind !== undefined) cloned.kind = sheet.kind
@@ -1158,8 +1175,9 @@ export function cloneSheet(sheet: Sheet, newName: string): Sheet {
   if (sheet.cells && sheet.cells.size > 0) {
     const cells = new Map<string, Cell>()
     for (const [key, cell] of sheet.cells) {
-      const copy = cloneCell(cell)
-      carryOpenedValues(cell, rowValueAt(sheet.rows, key), copy)
+      const value = rowValueAt(sheet.rows, key)
+      const copy = cloneCell(cell, value, value instanceof Date ? rowValueAt(rows, key) : undefined)
+      carryOpenedValues(cell, value, copy)
       cells.set(key, copy)
     }
     cloned.cells = cells
@@ -1389,14 +1407,16 @@ export function copyRange(
 
       // Read value
       const row = sheet.rows[srcRow]
-      sourceValues[r].push(row && srcCol < row.length ? row[srcCol] : null)
+      const value = row && srcCol < row.length ? row[srcCol] : null
+      const copiedValue = cloneValue(value)
+      sourceValues[r].push(copiedValue)
 
       // Read cell
       if (sheet.cells) {
         const key = `${srcRow},${srcCol}`
         const cell = sheet.cells.get(key)
-        const copy = cell ? cloneCell(cell) : null
-        if (cell && copy) carryOpenedValues(cell, sourceValues[r][c], copy)
+        const copy = cell ? cloneCell(cell, value, copiedValue) : null
+        if (cell && copy) carryOpenedValues(cell, value, copy)
         sourceCells[r].push(copy)
       } else {
         sourceCells[r].push(null)
