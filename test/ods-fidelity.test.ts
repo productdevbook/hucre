@@ -107,8 +107,8 @@ describe("the facets the README says are not carried", () => {
   })
 })
 
-describe("ODS → ODS is lossless, which is the point of the table", () => {
-  it("returns everything it wrote", async () => {
+describe("ODS value round trips", () => {
+  it("preserves strings, numbers, booleans and UTC dates", async () => {
     // Dates are back in as of #415. They used to drift by the local UTC
     // offset on every round trip, cumulatively — the writer emitted UTC
     // components and the reader parsed the unqualified string as local
@@ -133,6 +133,10 @@ describe("the README says so", () => {
   it("qualifies the comparison-table row rather than claiming a bare Yes", () => {
     const text = readme()
     expect(text).toMatch(/\*\*ODS support\*\*\s*\|\s*Yes<sup>§<\/sup>/)
-    expect(text).toContain("ODS → ODS is\nlossless while XLSX → ODS drops them")
+    expect(text).toMatch(
+      /§ ODS supports [^§]*named ranges and six style\s+facets\. Saving can discard borders/,
+    )
+    expect(text).toMatch(/ODS → ODS edit can\s+drop unmodeled content/)
+    expect(text).not.toMatch(/ODS → ODS is\s+lossless/)
   })
 })
