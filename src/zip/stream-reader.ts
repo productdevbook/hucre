@@ -17,6 +17,7 @@
 // and fall back to the random-access {@link ZipReader}.
 
 import { inflateStream, assertByteLimit, byteLimitStream, STREAM_CHUNK_BYTES } from "./byte-limit"
+import { verifyStreamCrc } from "./checksum"
 import { inflate } from "./deflate"
 import { ParseError, ZipError } from "../errors"
 import { MAX_DECOMPRESSED_BYTES, MAX_INPUT_BYTES } from "../limits"
@@ -275,6 +276,13 @@ export class ZipStreamReader {
   }
 
   private decodeEntryStream(
+    entry: ZipStreamEntry,
+    raw: ReadableStream<Uint8Array>,
+  ): ReadableStream<Uint8Array> {
+    return verifyStreamCrc(this.decompress(entry, raw), entry.name, entry.crc32)
+  }
+
+  private decompress(
     entry: ZipStreamEntry,
     raw: ReadableStream<Uint8Array>,
   ): ReadableStream<Uint8Array> {

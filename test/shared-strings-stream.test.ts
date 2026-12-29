@@ -109,3 +109,11 @@ it("ignores an unused malformed SST and resolves a non-standard part on fallback
   }
   expect(await readRows(source(await zip.build(), 17))).toEqual([["actual"]])
 })
+
+it("checks local shared string CRC before yielding from sequential archives", async () => {
+  const bytes = await fixture(true)
+  new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).setUint32(14, 42, true)
+  const stream = source(bytes, 4096)
+  await expect(readRows(stream)).rejects.toThrow(/CRC-32 mismatch for xl\/sharedStrings/)
+  expect(stream.locked).toBe(false)
+})

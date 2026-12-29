@@ -5,7 +5,6 @@ import type { CellValue, ReadInput, StreamRow } from "../_types"
 import { ParseError, XmlError, ZipError } from "../errors"
 import { assertNotEncrypted, readInputToUint8Array } from "../_input"
 import { ZipStreamReader } from "../zip/stream-reader"
-import { verifyStreamCrc } from "../zip/checksum"
 import { ZipReader } from "../zip/reader"
 import { createSaxDecoder, type SaxHandlers } from "../xml/parser"
 import { clampRepeat, decodeOdsCell } from "./cell-decoder"
@@ -300,7 +299,7 @@ export async function* streamOdsRows(
         if (!part?.streamable) break
         if (part.name === "content.xml") {
           if (!hasMimeType) break
-          const content = verifyStreamCrc(reader.entryStream(part), part.name, part.crc32)
+          const content = reader.entryStream(part)
           yield* parseContentRows(content, options)
           return
         }

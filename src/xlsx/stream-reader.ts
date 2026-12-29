@@ -646,7 +646,7 @@ export async function* streamXlsxRows(
   // 11. Stream worksheet rows
   // Use streaming decompression: pipe ZIP entry through DecompressionStream
   // directly into the SAX parser, yielding rows as they complete.
-  const wsStream = zip.extractStream(wsPath)
+  const wsStream = zip.extractStream(wsPath, { verifyCrc: true })
   yield* parseWorksheetRowsStreaming(
     wsStream,
     sharedStrings,
