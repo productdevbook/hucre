@@ -338,7 +338,7 @@ export async function readWorkbookParts(
     }
 
     const worksheetCtx: WorksheetContext = {
-      views: views ? new Map() : undefined,
+      views: views ? { windows: new Map() } : undefined,
       sharedStrings,
       styles: parsedStyles,
       readStyles,
@@ -357,7 +357,7 @@ export async function readWorkbookParts(
     }
 
     const sheet = await readWorksheet(zip, wsPath, info.name, worksheetCtx)
-    if (worksheetCtx.views?.size) views?.set(sheet, worksheetCtx.views)
+    if (worksheetCtx.views) views?.set(sheet, worksheetCtx.views)
     consumed?.add(wsPath)
     if (info.state === "hidden") sheet.hidden = true
     if (info.state === "veryHidden") sheet.veryHidden = true

@@ -193,7 +193,8 @@ export function prepareColumns(
   styles: StylesCollector,
   measureWidths: boolean,
   defaultColWidth?: number,
-): { measure(row: Array<ResolvedCell | null>): void; finish(): string } {
+): { measure(row: Array<ResolvedCell | null>): void; finish(): string; outlineLevel: number } {
+  let outlineLevel = 0
   const colRuns: ColumnRun[] = []
   const autoWidths: Array<{
     index: number
@@ -225,7 +226,10 @@ export function prepareColumns(
     if (auto || col.width !== undefined) attrs["customWidth"] = true
     if (styleId) attrs["style"] = styleId
     if (col.hidden) attrs["hidden"] = true
-    if (col.outlineLevel) attrs["outlineLevel"] = col.outlineLevel
+    if (col.outlineLevel) {
+      attrs["outlineLevel"] = col.outlineLevel
+      outlineLevel = Math.max(outlineLevel, col.outlineLevel)
+    }
     if (col.collapsed) attrs["collapsed"] = true
     colRuns.push({ index: i, attrs })
   }
@@ -253,6 +257,7 @@ export function prepareColumns(
       for (const interval of free) taken.push(interval)
       const attrs = rangeAttributes(range, styles, defaultColWidth)
       if (!attrs) continue
+      if (range.outlineLevel) outlineLevel = Math.max(outlineLevel, range.outlineLevel)
       for (const [min, max] of free) spans.push({ min, max, attrs })
     }
   }
@@ -275,7 +280,7 @@ export function prepareColumns(
     }
     return all.length ? xmlElement("cols", undefined, all.map(spanElement)) : ""
   }
-  return { measure, finish }
+  return { measure, finish, outlineLevel }
 }
 
 function rangeAttributes(
@@ -484,7 +489,10 @@ export function writeWorksheetXml(
   inlineStrings?: boolean,
   globalPivotStartIndex?: number,
   reconcile?: ReconcileCell,
-  restoreViews?: (attrs: Record<string, string | number>, pane: string[]) => string[],
+  saved?: {
+    baseColWidth?: number
+    restoreViews: (attrs: Record<string, string | number>, pane: string[]) => string[]
+  },
 ): WorksheetResult {
   const is1904 = dateSystem === "1904"
 
@@ -599,23 +607,17 @@ export function writeWorksheetXml(
     xmlElement(
       "sheetViews",
       undefined,
-      restoreViews?.(viewAttrs, sheetViewParts) ?? [
+      saved?.restoreViews(viewAttrs, sheetViewParts) ?? [
         xmlElement("sheetView", viewAttrs, sheetViewParts),
       ],
     ),
   )
 
   // ── SheetFormatPr ──
-  // `defaultRowHeight` is required by the schema, so 15 — Excel's own
-  // default — stands in when the sheet does not say. It used to be
-  // hard-coded, which meant a file whose default was 24 lost it on the way
-  // through. See #439 §X.
-  const formatPrAttrs: Record<string, string | number> = {
-    defaultRowHeight: sheet.defaultRowHeight ?? 15,
-  }
-  if (sheet.defaultRowHeight !== undefined) formatPrAttrs["customHeight"] = 1
-  if (sheet.defaultColWidth !== undefined) formatPrAttrs["defaultColWidth"] = sheet.defaultColWidth
-  parts.push(xmlSelfClose("sheetFormatPr", formatPrAttrs))
+  // §18.3.1.81 requires the maxima of the groups actually written. Keep
+  // the schema position here and fill it after processing the last row.
+  const formatIndex = parts.push("") - 1
+  let rowLevel = 0
 
   const columns = prepareColumns(
     sheet.columns,
@@ -648,7 +650,9 @@ export function writeWorksheetXml(
         if (xml) cells.push(xml)
       }
     }
-    const xml = finishRow(r, sheet.rowDefs?.get(r), styles, cells)
+    const def = sheet.rowDefs?.get(r)
+    if (def?.outlineLevel) rowLevel = Math.max(rowLevel, def.outlineLevel)
+    const xml = finishRow(r, def, styles, cells)
     if (xml) parts.push(xml)
   }
   if (rowCount > 0 || maxCols > 0) {
@@ -656,6 +660,16 @@ export function writeWorksheetXml(
       ref: rangeRef(0, 0, Math.max(0, rowCount - 1), Math.max(0, maxCols - 1)),
     })
   }
+  // defaultRowHeight is required. Fall back to Excel's 15 points
+  // only when the sheet doesn't declare its own height (#439).
+  parts[formatIndex] = xmlSelfClose("sheetFormatPr", {
+    defaultRowHeight: sheet.defaultRowHeight ?? 15,
+    customHeight: sheet.defaultRowHeight === undefined ? undefined : 1,
+    defaultColWidth: sheet.defaultColWidth,
+    baseColWidth: saved?.baseColWidth,
+    outlineLevelRow: rowLevel || undefined,
+    outlineLevelCol: columns.outlineLevel || undefined,
+  })
   parts[columnIndex] = columns.finish()
   if (parts.length === sheetDataIndex + 1) parts[sheetDataIndex] = "<sheetData/>"
   else parts.push("</sheetData>")

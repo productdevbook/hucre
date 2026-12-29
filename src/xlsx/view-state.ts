@@ -3,7 +3,10 @@ import { xmlElement, xmlSelfClose } from "../xml/writer"
 
 type Attributes = Record<string, string>
 
-export type SavedSheetViews = Map<number, SavedSheetView>
+export interface SavedSheetViews {
+  windows: Map<number, SavedSheetView>
+  baseColWidth?: number
+}
 
 export interface SavedSheetView {
   attrs: Attributes
@@ -43,7 +46,7 @@ export function restoreSheetViews(
   selected?: boolean,
 ): (attrs: Record<string, string | number>, pane: string[]) => string[] {
   return (attrs, pane) => {
-    const main = views?.get(0)
+    const main = views?.windows.get(0)
     const saved = { ...main?.attrs }
     // Clear the values rendered from the model, including switches the
     // user restored to the default by deleting an existing setting.
@@ -57,7 +60,7 @@ export function restoreSheetViews(
         samePane(sheet, main?.pane) ? viewChildren(main) : pane,
       ),
     ]
-    for (const view of views?.values() ?? []) {
+    for (const view of views?.windows.values() ?? []) {
       if (view !== main) result.push(xmlElement("sheetView", view.attrs, viewChildren(view)))
     }
     return result

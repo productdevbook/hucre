@@ -552,6 +552,11 @@ function worksheetParser(
           }
           break
         case "sheetFormatPr": {
+          if (ctx.views && attrs.baseColWidth !== undefined) {
+            const base = Number(attrs.baseColWidth)
+            if (Number.isInteger(base) && base >= 0 && base <= 0xffffffff)
+              ctx.views.baseColWidth = base
+          }
           const dh = attrs["defaultRowHeight"]
           const dw = attrs["defaultColWidth"]
           // Excel writes 15 whether or not the sheet means anything by it,
@@ -782,7 +787,7 @@ function worksheetParser(
           primaryView = id === 0
           if (ctx.views) {
             currentView = { attrs: viewAttributes(attrs), selections: [] }
-            ctx.views.set(id, currentView)
+            ctx.views.windows.set(id, currentView)
           }
           if (primaryView) {
             // With duplicate window IDs the last definition wins (§18.3.1.87).

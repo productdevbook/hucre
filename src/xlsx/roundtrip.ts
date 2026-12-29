@@ -356,6 +356,7 @@ export async function saveXlsx(
     columns: sheet.columns,
     columnRanges: sheet.columnRanges,
     defaultColWidth: sheet.defaultColWidth,
+    defaultRowHeight: sheet.defaultRowHeight,
     rows: sheet.rows,
     cells: sheet.cells,
     merges: sheet.merges,
@@ -411,6 +412,7 @@ export async function saveXlsx(
   const worksheetResults: WorksheetResult[] = []
   for (let i = 0; i < writeSheets.length; i++) {
     const sheet = writeSheets[i]
+    const saved = sheetViews.get(sheets[i])
     const result = writeWorksheetXml(
       sheet,
       styles,
@@ -420,11 +422,14 @@ export async function saveXlsx(
       undefined,
       undefined,
       reconcileOpenedCell,
-      restoreSheetViews(
-        sheets[i],
-        sheetViews.get(sheets[i]),
-        (activeSheet ?? 0) === originalActiveSheet ? undefined : i === (activeSheet ?? 0),
-      ),
+      {
+        baseColWidth: saved?.baseColWidth,
+        restoreViews: restoreSheetViews(
+          sheets[i],
+          saved,
+          (activeSheet ?? 0) === originalActiveSheet ? undefined : i === (activeSheet ?? 0),
+        ),
+      },
     )
     worksheetResults.push(result)
   }
