@@ -13,7 +13,7 @@ import {
   resolvePath,
   type Relationship,
 } from "./relationships"
-import { parseSharedStrings, type SharedString } from "./shared-strings"
+import { parseSharedStringsStream, type SharedString } from "./shared-strings"
 import { parseStyles, type ParsedStyles } from "./styles"
 
 export function workbookPaths(
@@ -126,8 +126,7 @@ export async function openWorkbook(
   if (ssRel) {
     const ssPath = resolvePath(workbookDir, ssRel.target)
     if (zip.has(ssPath)) {
-      const ssXml = decodePart(await zip.extract(ssPath), ssPath)
-      sharedStrings = parseSharedStrings(ssXml)
+      sharedStrings = await parseSharedStringsStream(zip.extractStream(ssPath, { verifyCrc: true }))
     }
   }
 

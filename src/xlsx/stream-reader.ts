@@ -1,6 +1,6 @@
 // ── Streaming XLSX Reader ────────────────────────────────────────────
 // Yields rows one at a time from an XLSX file via SAX parsing.
-// Parses shared strings and styles upfront (small), then streams
+// Parses shared strings and styles upfront, then streams
 // worksheet rows without buffering the entire sheet in memory.
 
 import type { RichTextRun, ReadOptions, StreamRow } from "../_types"
@@ -16,7 +16,7 @@ import { openWorkbook, workbookPaths, sheetPaths, parseWorkbookXml } from "./wor
 import { parseSaxStream, decodeOoxmlEscapes } from "../xml/parser"
 import { parseContentTypes } from "./content-types"
 import { matchesRelType, parseRelationships, resolvePath } from "./relationships"
-import { parseSharedStrings } from "./shared-strings"
+import { parseSharedStringsStream } from "./shared-strings"
 import { parseStyles } from "./styles"
 import { cellCarriesData, parseCellRef } from "./worksheet"
 import { CellDecoder } from "./cell-decoder"
@@ -538,7 +538,7 @@ function isWorksheetEntry(name: string): boolean {
 function shouldCollectEntry(name: string): boolean {
   if (name === "[Content_Types].xml") return true
   if (name.endsWith(".rels")) return true
-  return /^xl\/(workbook|sharedStrings|styles)\.xml$/i.test(name)
+  return /^xl\/(workbook|styles)\.xml$/i.test(name)
 }
 
 /**
@@ -547,10 +547,11 @@ function shouldCollectEntry(name: string): boolean {
  * needed part hasn't been seen yet (so the caller must fall back to the
  * random-access reader) or the target sheet doesn't exist.
  */
-function resolveFromParts(
+async function resolveFromParts(
   parts: Map<string, Uint8Array>,
+  tables: Map<string, () => ReadableStream<Uint8Array>>,
   options?: ReadOptions & { sheet?: number | string },
-): ResolvedMeta | null {
+): Promise<ResolvedMeta | null> {
   const ct = parts.get("[Content_Types].xml")
   const rootRelsBytes = parts.get("_rels/.rels")
   if (!ct || !rootRelsBytes) return null
@@ -584,9 +585,9 @@ function resolveFromParts(
   const ssRel = workbookRels.find((r) => matchesRelType(r.type, "sharedStrings"))
   if (ssRel) {
     const ssPath = resolvePath(workbookDir, ssRel.target)
-    const ssBytes = parts.get(ssPath)
-    if (!ssBytes) return null
-    sharedStrings = parseSharedStrings(decodePart(ssBytes, ssPath))
+    const open = tables.get(ssPath)
+    if (!open) return null
+    sharedStrings = await parseSharedStringsStream(open())
   }
 
   let parsedStyles: ParsedStyles | null = null
@@ -615,7 +616,8 @@ async function prepareStreaming(
   input: ReadableStream<Uint8Array>,
   options?: ReadOptions & { sheet?: number | string },
 ): Promise<PrepareResult> {
-  const zr = new ZipStreamReader(input)
+  const zr = new ZipStreamReader(input, options?.maxDecompressedBytes)
+  const tables = new Map<string, () => ReadableStream<Uint8Array>>()
   const parts = new Map<string, Uint8Array>()
   const maxInputBytes = options?.maxInputBytes
   let resolved: ResolvedMeta | null = null
@@ -636,7 +638,10 @@ async function prepareStreaming(
       }
 
       if (isWorksheetEntry(entry.name)) {
-        if (!resolved) resolved = resolveFromParts(parts, options)
+        if (!resolved) {
+          resolved = await resolveFromParts(parts, tables, options)
+          tables.clear()
+        }
         if (!resolved) return { mode: "fallback", data: await zr.drainToBuffer(maxInputBytes) }
         if (entry.name === resolved.wsPath) {
           const wsStream = zr.entryStream(entry)
@@ -646,7 +651,9 @@ async function prepareStreaming(
         continue
       }
 
-      if (shouldCollectEntry(entry.name)) {
+      if (/^xl\/sharedStrings\.xml$/i.test(entry.name)) {
+        tables.set(entry.name, await zr.deferEntry(entry))
+      } else if (shouldCollectEntry(entry.name)) {
         parts.set(entry.name, await zr.readEntryBytes(entry))
       } else {
         await zr.skipEntry()

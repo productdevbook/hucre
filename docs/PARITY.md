@@ -145,17 +145,23 @@ is decided from the size the ZIP declares, before anything is
 decompressed; when the ZIP declares no size, the buffered read runs and
 the ceiling error it raises is the signal to retry as a stream.
 
+**Both XLSX readers also parse shared strings incrementally.** They keep
+the indexed values for later cell references, so memory still grows with
+the number and size of unique strings. They decode one chunk at a time
+and check the table's CRC when reading from the central directory.
+Sequential input can retain compressed bytes until the workbook
+relationships are known. With no native raw DEFLATE support, the fallback
+still inflates a complete entry before passing chunks to the XML parser.
+
 Two things this does not do:
 
 - **The other buffered readers still have the ceiling.** `readXlsb` and
-  `readOds` are unchanged, as is every non-worksheet part of an
-  XLSX — `sharedStrings.xml`, `styles.xml`, a drawing. Those still fail
+  `readOds` are unchanged, as are other buffered parts of an
+  XLSX such as `styles.xml` or a drawing. Those still fail
   with the `ParseError` from #514: it names the part, the size, the
   bound, and `streamXlsxRows`, and it says the workbook is not damaged,
   because everything else a reader throws means the file is wrong and
-  this one means it is large. (None of the ~600 has a non-worksheet part
-  anywhere near the ceiling; a workbook with a 512 MB shared-string
-  table would still fail.)
+  this one means it is large.
 - **It does not lift the cell bound.** A part over the ceiling is
   usually also a sheet with a very large bounding box, so clearing the
   ceiling often lands on `maxTotalCells` instead — of the 14, ten read
@@ -178,7 +184,8 @@ Two trades worth knowing:
 
 **`streamXlsxRows` still has no ceiling either** and remains the lower-cost
 answer when you only need to walk the rows: it never builds a `Workbook`,
-so it is bounded by the row you are on rather than by the sheet.
+so it keeps only the current row batches plus the shared string index and
+other workbook metadata.
 
 ### A sparse sheet has a way out
 

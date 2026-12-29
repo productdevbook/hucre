@@ -5,7 +5,7 @@
 import { ZipError } from "../errors"
 import { MAX_DECOMPRESSED_BYTES } from "../limits"
 import { byteLimitStream, chunkedStream } from "./byte-limit"
-import { crc32, inflate } from "./deflate"
+import { crc32, crc32Update, crc32Final, CRC32_INIT, inflate } from "./deflate"
 import { canInflateRaw } from "./capability"
 
 // ── ZIP Signatures ──────────────────────────────────────────────────
@@ -191,12 +191,30 @@ export class ZipReader {
   }
 
   /** Extract a single file as a ReadableStream of decompressed bytes */
-  extractStream(path: string): ReadableStream<Uint8Array> {
+  extractStream(path: string, options?: { verifyCrc?: boolean }): ReadableStream<Uint8Array> {
     const entry = this.entryMap.get(path)
     if (!entry) {
       throw new ZipError(`Entry not found: ${path}`)
     }
-    return this.extractEntryStream(entry)
+    const body = this.entryBody(entry)
+    const stream = this.extractEntryStream(entry, body.compressedData, body.uncompressedSize)
+    if (!options?.verifyCrc || !body.expectedCrc) return stream
+    // A table is consumed in full before any row is returned. Preserve the
+    // buffered checksum guarantee without retaining decompressed chunks.
+    let state = CRC32_INIT
+    let hasData = false
+    return stream.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          if (chunk.length > 0) hasData = true
+          state = crc32Update(state, chunk)
+          controller.enqueue(chunk)
+        },
+        flush() {
+          if (hasData) checkCrc(path, body.expectedCrc, crc32Final(state))
+        },
+      }),
+    )
   }
 
   /** Extract all files */
@@ -419,7 +437,7 @@ export class ZipReader {
     throw new ZipError(`Missing ZIP64 extra field for entry: ${fileName}`)
   }
 
-  private async extractEntry(entry: CentralDirEntry): Promise<Uint8Array> {
+  private entryBody(entry: CentralDirEntry) {
     const pos = entry.localHeaderOffset
 
     if (pos + 30 > this.data.length) {
@@ -473,6 +491,12 @@ export class ZipReader {
 
     const compressedData = this.data.subarray(dataStart, dataStart + compressedSize)
 
+    return { compressedData, uncompressedSize, expectedCrc }
+  }
+
+  private async extractEntry(entry: CentralDirEntry): Promise<Uint8Array> {
+    const { compressedData, uncompressedSize, expectedCrc } = this.entryBody(entry)
+    const compressedSize = compressedData.length
     let result: Uint8Array
 
     if (entry.compressionMethod === 0) {
@@ -499,67 +523,26 @@ export class ZipReader {
 
     // Verify CRC-32 (skip if CRC is 0 — some generators omit it)
     if (expectedCrc !== 0 && result.length > 0) {
-      const actualCrc = crc32(result)
-      if (actualCrc !== expectedCrc) {
-        throw new ZipError(
-          `CRC-32 mismatch for ${entry.fileName}: expected 0x${expectedCrc.toString(16)}, got 0x${actualCrc.toString(16)}`,
-        )
-      }
+      checkCrc(entry.fileName, expectedCrc, crc32(result))
     }
 
     return result
   }
 
-  private extractEntryStream(entry: CentralDirEntry): ReadableStream<Uint8Array> {
-    const pos = entry.localHeaderOffset
-
-    if (pos + 30 > this.data.length) {
-      throw new ZipError("Local file header extends beyond file")
-    }
-
-    const sig = this.view.getUint32(pos, true)
-    if (sig !== SIG_LOCAL_FILE) {
-      throw new ZipError(`Invalid local file header signature at offset ${pos}`)
-    }
-
-    const fileNameLength = this.view.getUint16(pos + 26, true)
-    const extraFieldLength = this.view.getUint16(pos + 28, true)
-    const dataStart = pos + 30 + fileNameLength + extraFieldLength
-
-    let { compressedSize } = entry
-
-    if (entry.hasDataDescriptor && compressedSize === 0) {
-      // Same sentinel guard as extractEntry: 0xFFFFFFFF means the real
-      // size lives in the ZIP64 extra field, so taking it literally
-      // reads 4 GiB past the entry. A ZIP64 streaming producer writes
-      // exactly this, and without the check extract() succeeded while
-      // extractStream() threw. See #393.
-      const localCompressedSize = this.view.getUint32(pos + 18, true)
-      if (localCompressedSize > 0 && localCompressedSize !== ZIP64_SENTINEL) {
-        compressedSize = localCompressedSize
-      }
-      if (compressedSize === 0) {
-        const found = this.findDataDescriptor(dataStart)
-        if (found) {
-          compressedSize = found.compressedSize
-        }
-      }
-    }
-
-    if (dataStart + compressedSize > this.data.length) {
-      throw new ZipError(`Compressed data extends beyond file for entry: ${entry.fileName}`)
-    }
-
-    const compressedData = this.data.subarray(dataStart, dataStart + compressedSize)
-
+  private extractEntryStream(
+    entry: CentralDirEntry,
+    compressedData: Uint8Array,
+    uncompressedSize: number,
+  ): ReadableStream<Uint8Array> {
+    const compressedSize = compressedData.length
     if (entry.compressionMethod === 0) {
       // STORE — no decompression, but still emitted in pieces
-      return chunkedStream(compressedData)
+      return chunkedStream(compressedData).pipeThrough(byteLimitStream(this.maxDecompressedBytes))
     }
 
     if (entry.compressionMethod === 8) {
       // DEFLATE — stream through DecompressionStream if available
-      if (compressedSize === 0 && entry.uncompressedSize === 0) {
+      if (compressedSize === 0 && uncompressedSize === 0) {
         return new ReadableStream<Uint8Array>({
           start(controller) {
             controller.close()
@@ -572,8 +555,8 @@ export class ZipReader {
       // it the native DecompressionStream below happily expanded a bomb the
       // buffered reader rejects.
       const declaredCap =
-        entry.uncompressedSize > 0
-          ? Math.min(entry.uncompressedSize, this.maxDecompressedBytes)
+        uncompressedSize > 0
+          ? Math.min(uncompressedSize, this.maxDecompressedBytes)
           : this.maxDecompressedBytes
 
       if (canInflateRaw()) {
@@ -614,5 +597,13 @@ export class ZipReader {
       }
     }
     return null
+  }
+}
+
+function checkCrc(path: string, expected: number, actual: number): void {
+  if (actual !== expected) {
+    throw new ZipError(
+      `CRC-32 mismatch for ${path}: expected 0x${expected.toString(16)}, got 0x${actual.toString(16)}`,
+    )
   }
 }

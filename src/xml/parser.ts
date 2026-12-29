@@ -576,6 +576,22 @@ export function visitXmlChildren(xml: string, visit: (child: XmlElement) => void
 }
 
 function parseDocument(xml: string, visit?: (child: XmlElement) => void): XmlElement {
+  const builder = documentBuilder(visit)
+  parseSax(xml, builder.handlers)
+  return builder.finish()
+}
+
+/** Like visitXmlChildren, with strict EOF checks across arbitrary byte boundaries. */
+export async function visitXmlChildrenStream(
+  stream: ReadableStream<Uint8Array>,
+  visit: (child: XmlElement) => void,
+): Promise<void> {
+  const builder = documentBuilder(visit)
+  await parseSaxStream(stream, builder.handlers, { strict: true })
+  builder.finish()
+}
+
+function documentBuilder(visit?: (child: XmlElement) => void) {
   const root: XmlElement = {
     tag: "",
     local: "",
@@ -587,7 +603,7 @@ function parseDocument(xml: string, visit?: (child: XmlElement) => void): XmlEle
   const stack: XmlElement[] = [root]
 
   let documentElement: XmlElement | undefined
-  parseSax(xml, {
+  const handlers: SaxHandlers = {
     onOpenTag(tag, attrs) {
       const { local, prefix } = splitTagName(tag)
       const el: XmlElement = { tag, local, prefix, attrs, children: [] }
@@ -623,25 +639,29 @@ function parseDocument(xml: string, visit?: (child: XmlElement) => void): XmlEle
       const parent = stack[stack.length - 1]
       if (!visit || parent !== documentElement) parent.children.push(text)
     },
-  })
-
-  // Any unclosed elements left on the stack mean the document was truncated
-  // mid-element; parsing "successfully" with silently missing data is worse
-  // than a clear error.
-  if (stack.length > 1) {
-    const unclosed = stack[stack.length - 1].tag
-    throw new XmlError(`Unexpected end of document: unclosed element <${unclosed}>`)
   }
 
-  // The root wrapper should have exactly one real child (the document element)
-  if (root.children.length === 0) {
-    throw new XmlError("Empty document: no root element found")
-  }
+  return { handlers, finish }
 
-  // Find the first element child (skip text nodes like whitespace)
-  for (const child of root.children) {
-    if (typeof child !== "string") return child
-  }
+  function finish(): XmlElement {
+    // Any unclosed elements left on the stack mean the document was truncated
+    // mid-element; parsing "successfully" with silently missing data is worse
+    // than a clear error.
+    if (stack.length > 1) {
+      const unclosed = stack[stack.length - 1].tag
+      throw new XmlError(`Unexpected end of document: unclosed element <${unclosed}>`)
+    }
 
-  throw new XmlError("No root element found in document")
+    // The root wrapper should have exactly one real child (the document element)
+    if (root.children.length === 0) {
+      throw new XmlError("Empty document: no root element found")
+    }
+
+    // Find the first element child (skip text nodes like whitespace)
+    for (const child of root.children) {
+      if (typeof child !== "string") return child
+    }
+
+    throw new XmlError("No root element found in document")
+  }
 }

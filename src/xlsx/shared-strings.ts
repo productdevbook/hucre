@@ -3,7 +3,7 @@
 
 import type { XmlElement } from "../xml/parser"
 import type { RichTextRun, FontStyle } from "../_types"
-import { visitXmlChildren, decodeOoxmlEscapes } from "../xml/parser"
+import { visitXmlChildren, visitXmlChildrenStream, decodeOoxmlEscapes } from "../xml/parser"
 
 export interface SharedString {
   text: string
@@ -18,9 +18,20 @@ export function parseSharedStrings(xml: string): SharedString[] {
   const strings: SharedString[] = []
   // A large SST can contain millions of nodes. Retain only the indexed
   // values needed for random access, never the entire XML tree.
-  visitXmlChildren(xml, (child) => {
-    if (child.local === "si") strings.push(parseSiElement(child))
-  })
+  visitXmlChildren(xml, (child) => appendString(strings, child))
+  return strings
+}
+
+function appendString(strings: SharedString[], child: XmlElement): void {
+  if (child.local === "si") strings.push(parseSiElement(child))
+}
+
+/** Build only the index, without decoding the whole SST to one string. */
+export async function parseSharedStringsStream(
+  stream: ReadableStream<Uint8Array>,
+): Promise<SharedString[]> {
+  const strings: SharedString[] = []
+  await visitXmlChildrenStream(stream, (child) => appendString(strings, child))
   return strings
 }
 

@@ -63,7 +63,7 @@ export interface ZipStreamEntry {
  * Pull-based ZIP reader over a byte {@link ReadableStream}.
  *
  * Usage: call {@link nextEntry}; for each non-null entry, consume its body
- * with exactly one of {@link readEntryBytes} / {@link entryStream} /
+ * with one of {@link readEntryBytes} / {@link deferEntry} / {@link entryStream} /
  * {@link skipEntry} before calling {@link nextEntry} again. {@link nextEntry}
  * returns `null` once the central directory is reached (end of entries).
  */
@@ -77,7 +77,10 @@ export class ZipStreamReader {
   private pendingBody = 0
   private bodyConsumed = true
 
-  constructor(stream: ReadableStream<Uint8Array>) {
+  constructor(
+    stream: ReadableStream<Uint8Array>,
+    private readonly maxDecompressedBytes: number = MAX_DECOMPRESSED_BYTES,
+  ) {
     this.reader = stream.getReader()
   }
 
@@ -182,9 +185,44 @@ export class ZipStreamReader {
     if (entry.compressionMethod === 0) return owned
     const cap =
       entry.uncompressedSize > 0
-        ? Math.min(entry.uncompressedSize, MAX_DECOMPRESSED_BYTES)
-        : MAX_DECOMPRESSED_BYTES
+        ? Math.min(entry.uncompressedSize, this.maxDecompressedBytes)
+        : this.maxDecompressedBytes
     return inflate(owned, cap)
+  }
+
+  /**
+   * Keep views of compressed bytes until relationships identify which part
+   * to decode. Metadata can arrive before the relationships or before an
+   * entry that forces fallback, so the raw archive log must stay alive.
+   */
+  async deferEntry(entry: ZipStreamEntry): Promise<() => ReadableStream<Uint8Array>> {
+    if (this.bodyConsumed) throw new ZipError("ZipStreamReader: entry body already consumed")
+    const chunks: Uint8Array[] = []
+    let remaining = this.pendingBody
+    while (remaining > 0) {
+      while (!this.leftover.length) {
+        const chunk = await this.pull()
+        if (!chunk) throw new ZipError("ZipStreamReader: truncated entry body")
+        this.leftover = chunk
+      }
+      const n = Math.min(remaining, ENTRY_PULL_BYTES, this.leftover.length)
+      chunks.push(this.leftover.subarray(0, n))
+      this.leftover = this.leftover.subarray(n)
+      remaining -= n
+    }
+    this.bodyConsumed = true
+    return () => {
+      let at = 0
+      return this.decodeEntryStream(
+        entry,
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (at === chunks.length) controller.close()
+            else controller.enqueue(chunks[at++])
+          },
+        }),
+      )
+    }
   }
 
   /**
@@ -218,14 +256,22 @@ export class ZipStreamReader {
         }
       },
     })
-    if (entry.compressionMethod === 0) return raw
+    return this.decodeEntryStream(entry, raw)
+  }
+
+  private decodeEntryStream(
+    entry: ZipStreamEntry,
+    raw: ReadableStream<Uint8Array>,
+  ): ReadableStream<Uint8Array> {
+    if (entry.compressionMethod === 0)
+      return raw.pipeThrough(byteLimitStream(this.maxDecompressedBytes))
     // Same ceiling on both branches: the declared uncompressed size when the
     // header states one, the absolute cap otherwise. The native path used to
     // enforce neither, so a bomb streamed out unbounded.
     const cap =
       entry.uncompressedSize > 0
-        ? Math.min(entry.uncompressedSize, MAX_DECOMPRESSED_BYTES)
-        : MAX_DECOMPRESSED_BYTES
+        ? Math.min(entry.uncompressedSize, this.maxDecompressedBytes)
+        : this.maxDecompressedBytes
     if (canInflateRaw()) {
       return (
         raw.pipeThrough(
