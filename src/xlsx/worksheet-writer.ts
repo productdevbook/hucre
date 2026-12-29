@@ -1197,11 +1197,15 @@ export function serializeCell(
   let styleIdx = 0
   let effectiveStyle = style
 
-  // If value is Date and no numFmt specified, add default date format.
+  // A cached Date uses the same serial as a plain Date. Without a date
+  // format a reader sees only a number, losing the result's type.
   // Both branches reuse one object per distinct input so the xf identity
   // cache can hit; building a fresh one per cell is what made this the
   // hottest thing in the writer. See #472.
-  if (value instanceof Date && (!effectiveStyle || !effectiveStyle.numFmt)) {
+  if (
+    (value instanceof Date || (formula != null && formulaResult instanceof Date)) &&
+    !effectiveStyle?.numFmt
+  ) {
     if (!effectiveStyle) {
       effectiveStyle = BARE_DATE_STYLE
     } else {

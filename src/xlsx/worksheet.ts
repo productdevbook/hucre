@@ -2,6 +2,8 @@
 // Parses xl/worksheets/sheetN.xml into a Sheet object.
 
 import { isOn } from "../xml/tree"
+import { parseCellRef, parseRangeFilter, parseRange as parseRangeRef } from "../_cell-ref"
+export { parseCellRef } from "../_cell-ref"
 import { readPasswordDigest } from "./password"
 import type {
   ReadWarning,
@@ -31,7 +33,7 @@ import type {
   Sparkline,
   DataTableFormula,
 } from "../_types"
-import type { SharedString } from "./shared-strings"
+import { applyFontProp, type SharedString } from "./shared-strings"
 import type { ParsedStyles } from "./styles"
 import type { Relationship } from "./relationships"
 import { resolveStyle } from "./styles"
@@ -161,40 +163,6 @@ function isDynamicArrayCm(raw: string | undefined, ctx: WorksheetContext): boole
   return ctx.dynamicArrayCm ? ctx.dynamicArrayCm.has(index) : true
 }
 
-// ── Cell Reference Parsing ───────────────────────────────────────────
-
-/**
- * Parse a cell reference like "A1", "Z1", "AA1", "AZ1", "AAA1"
- * into 0-based { row, col }.
- */
-export function parseCellRef(ref: string): { row: number; col: number } {
-  let i = 0
-  let col = 0
-
-  // Parse column letters
-  while (i < ref.length) {
-    const code = ref.charCodeAt(i)
-    if (code >= 65 && code <= 90) {
-      // A-Z
-      col = col * 26 + (code - 64)
-      i++
-    } else if (code >= 97 && code <= 122) {
-      // a-z
-      col = col * 26 + (code - 96)
-      i++
-    } else {
-      break
-    }
-  }
-
-  col-- // Convert to 0-based
-
-  // Parse row number
-  const row = Number(ref.slice(i)) - 1 // Convert to 0-based
-
-  return { row, col }
-}
-
 /**
  * Whether a `<c>` element carries something of its own, independent of
  * `readStyles` — the test both XLSX readers use to decide whether a
@@ -285,22 +253,6 @@ function clampColumnBound(raw: string | undefined, fallback: number): number {
   return Math.min(truncated, MAX_COL_INDEX + 1)
 }
 
-/**
- * Parse a range reference like "A1:B2" into start and end positions.
- */
-function parseRangeRef(ref: string): MergeRange {
-  const parts = ref.split(":")
-  const start = parseCellRef(parts[0])
-  const end = parts.length > 1 ? parseCellRef(parts[1]) : start
-
-  return {
-    startRow: start.row,
-    startCol: start.col,
-    endRow: end.row,
-    endCol: end.col,
-  }
-}
-
 // ── SAX-based Worksheet Parser ───────────────────────────────────────
 
 /**
@@ -351,7 +303,7 @@ function worksheetParser(
   // Range filter — parse once, use in cell processing
   let rangeFilter: MergeRange | undefined
   if (ctx.range) {
-    rangeFilter = parseRangeRef(ctx.range)
+    rangeFilter = parseRangeFilter(ctx.range)
   }
 
   // Hyperlinks parsed from <hyperlinks> section
@@ -2270,60 +2222,6 @@ function processCell(
     const cellKey = `${row},${col}`
     assertCellMapCapacity(cells, cellKey, ctx.sheetName)
     cells.set(cellKey, cell)
-  }
-}
-
-// ── Inline Rich Text Font Properties ─────────────────────────────────
-
-function applyFontProp(font: FontStyle, tag: string, attrs: Record<string, string>): void {
-  switch (tag) {
-    case "b":
-      font.bold = attrs["val"] !== "0" && attrs["val"] !== "false"
-      break
-    case "i":
-      font.italic = attrs["val"] !== "0" && attrs["val"] !== "false"
-      break
-    case "u": {
-      const val = attrs["val"]
-      if (val === "double") font.underline = "double"
-      else font.underline = true
-      break
-    }
-    case "strike":
-      font.strikethrough = attrs["val"] !== "0" && attrs["val"] !== "false"
-      break
-    case "sz":
-      if (attrs["val"]) font.size = Number(attrs["val"])
-      break
-    case "rFont":
-      if (attrs["val"]) font.name = attrs["val"]
-      break
-    case "color":
-      font.color = {}
-      if (attrs["rgb"]) {
-        const rgb = attrs["rgb"]
-        font.color.rgb = rgb.length === 8 ? rgb.slice(2) : rgb
-      }
-      if (attrs["theme"]) font.color.theme = Number(attrs["theme"])
-      if (attrs["tint"]) font.color.tint = Number(attrs["tint"])
-      if (attrs["indexed"]) font.color.indexed = Number(attrs["indexed"])
-      break
-    case "vertAlign":
-      if (attrs["val"] === "superscript" || attrs["val"] === "subscript") {
-        font.vertAlign = attrs["val"]
-      }
-      break
-    case "family":
-      if (attrs["val"]) font.family = Number(attrs["val"])
-      break
-    case "charset":
-      if (attrs["val"]) font.charset = Number(attrs["val"])
-      break
-    case "scheme":
-      if (attrs["val"] === "major" || attrs["val"] === "minor" || attrs["val"] === "none") {
-        font.scheme = attrs["val"]
-      }
-      break
   }
 }
 

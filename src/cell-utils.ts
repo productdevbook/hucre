@@ -1,11 +1,11 @@
 // ── Cell & Range Utility Functions ──────────────────────────────────
 // Re-exports existing utilities and adds new ones.
 
-import { parseCellRef } from "./xlsx/worksheet"
+import { parseRange as parseBounds } from "./_cell-ref"
 import { colToLetter } from "./xlsx/worksheet-writer"
 
 // Re-export existing functions
-export { parseCellRef } from "./xlsx/worksheet"
+export { parseCellRef } from "./_cell-ref"
 export { colToLetter, cellRef, rangeRef } from "./xlsx/worksheet-writer"
 
 // ── New Utilities ──────────────────────────────────────────────────
@@ -154,15 +154,7 @@ export function parseRange(range: string): {
   endRow: number
   endCol: number
 } {
-  const parts = range.split(":")
-  const start = parseCellRef(parts[0]!)
-  const end = parts.length > 1 ? parseCellRef(parts[1]!) : start
-  return {
-    startRow: start.row,
-    startCol: start.col,
-    endRow: end.row,
-    endCol: end.col,
-  }
+  return parseBounds(range)
 }
 
 /**

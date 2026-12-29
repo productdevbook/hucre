@@ -3,34 +3,8 @@
 // `streamXlsRows`, so the two apply one implementation of each.
 
 import type { CellType, CellValue, StreamRow } from "./_types"
-import { ParseError } from "./errors"
-import { parseCellRef } from "./xlsx/worksheet"
-
-export interface RangeFilter {
-  startRow: number
-  endRow: number
-  startCol: number
-  endCol: number
-}
-
-/**
- * Parse a range reference like "A1:D10" into 0-based row/col bounds.
- * Single-cell refs like "B2" are also accepted (start == end).
- */
-export function parseRangeFilter(ref: string): RangeFilter {
-  const parts = ref.split(":")
-  if (parts.length === 0 || parts.length > 2) {
-    throw new ParseError(`Invalid range reference: "${ref}"`)
-  }
-  const start = parseCellRef(parts[0]!)
-  const end = parts.length > 1 ? parseCellRef(parts[1]!) : start
-  return {
-    startRow: Math.min(start.row, end.row),
-    endRow: Math.max(start.row, end.row),
-    startCol: Math.min(start.col, end.col),
-    endCol: Math.max(start.col, end.col),
-  }
-}
+import type { RangeFilter } from "./_cell-ref"
+export { parseRangeFilter, type RangeFilter } from "./_cell-ref"
 
 /**
  * Apply the range filter to a freshly-yielded row. Returns the row to emit
