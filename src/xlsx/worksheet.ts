@@ -33,10 +33,10 @@ import type {
 import type { SharedString } from "./shared-strings"
 import type { ParsedStyles } from "./styles"
 import type { Relationship } from "./relationships"
-import { resolveStyle, isDateStyle } from "./styles"
+import { resolveStyle } from "./styles"
 import { cloneCellStyle } from "../_style"
 import { EXCEL_ERRORS, PAPER_SIZE_REVERSE } from "./worksheet-writer"
-import { dateToSerial, serialToDate } from "../_date"
+import { CellDecoder } from "./cell-decoder"
 import { parseSax, parseSaxStream, decodeOoxmlEscapes, type SaxHandlers } from "../xml/parser"
 import { MAX_CELL_MAP_ENTRIES, MAX_COL_INDEX, MAX_ROW_INDEX, MAX_TOTAL_CELLS } from "../limits"
 import { ParseError } from "../errors"
@@ -324,6 +324,7 @@ function worksheetParser(
   name: string,
   ctx: WorksheetContext,
 ): { handlers: SaxHandlers; finish: () => Sheet } {
+  const decoder = new CellDecoder(ctx.sharedStrings, ctx.styles, ctx.dateSystem, ctx.dates)
   const rows: CellValue[][] = []
   const cells = new Map<string, Cell>()
   const merges: MergeRange[] = []
@@ -491,6 +492,8 @@ function worksheetParser(
   let inInlineRT = false
 
   // Current cell state
+  let effRow = 0
+  let effCol = 0
   let cellRef = ""
   // Implicit-column tracking for cells lacking an `r` attribute (parity with
   // the streaming reader). Reset at the start of each row.
@@ -695,8 +698,21 @@ function worksheetParser(
           break
         case "c":
           if (inRow) {
-            inCell = true
             cellRef = attrs["r"] ?? ""
+            const pos = cellRef ? parseCellRef(cellRef) : undefined
+            effRow = pos?.row ?? currentRowNum - 1
+            effCol = pos?.col ?? implicitCol
+            // Advance even when skipping. The next cell may have no reference.
+            implicitCol = effCol + 1
+            if (
+              rangeFilter &&
+              (effRow < rangeFilter.startRow ||
+                effRow > rangeFilter.endRow ||
+                effCol < rangeFilter.startCol ||
+                effCol > rangeFilter.endCol)
+            )
+              break
+            inCell = true
             cellType = attrs["t"] ?? ""
             cellStyleIndex = attrs["s"] ? Number(attrs["s"]) : -1
             cellValueText = ""
@@ -1215,26 +1231,6 @@ function worksheetParser(
           break
         case "c":
           if (inCell) {
-            // Resolve effective row/col. Cells with an `r` attribute use it;
-            // cells without one fall back to implicit position within the row.
-            const effRow = cellRef ? parseCellRef(cellRef).row : currentRowNum - 1
-            const effCol = cellRef ? parseCellRef(cellRef).col : implicitCol
-            // Advance implicit column for the next cell in this row.
-            implicitCol = effCol + 1
-
-            // Skip cells outside the range filter
-            let skipCell = false
-            if (rangeFilter) {
-              if (
-                effRow < rangeFilter.startRow ||
-                effRow > rangeFilter.endRow ||
-                effCol < rangeFilter.startCol ||
-                effCol > rangeFilter.endCol
-              ) {
-                skipCell = true
-              }
-            }
-
             // A cell that will contribute nothing to the model must not
             // extend the sheet — nor allocate the row it sits in.
             //
@@ -1277,8 +1273,11 @@ function worksheetParser(
             const carriesData =
               carriesValue || (ctx.readStyles && effStyleIndex >= 0) || inFormattedRow
 
-            if (!skipCell && carriesData) {
+            if (carriesData) {
               processCell(
+                decoder,
+                effRow,
+                effCol,
                 cellRef,
                 cellType,
                 effStyleIndex,
@@ -1294,8 +1293,6 @@ function worksheetParser(
                 cellFormulaSi,
                 cellFormulaRef,
                 cellFormulaCm,
-                effRow,
-                effCol,
                 inFormattedRow,
                 cellHasValue,
                 cellFormulaDataTable,
@@ -2062,6 +2059,9 @@ function buildConditionalRule(
 // ── Cell Processing ──────────────────────────────────────────────────
 
 function processCell(
+  decoder: CellDecoder,
+  row: number,
+  col: number,
   ref: string,
   type: string,
   styleIndex: number,
@@ -2077,24 +2077,11 @@ function processCell(
   formulaSi?: number,
   formulaRef?: string,
   formulaCm?: boolean,
-  fallbackRow?: number,
-  fallbackCol?: number,
   inFormattedRow?: boolean,
   hasValue = true,
   formulaDataTable?: DataTableFormula,
   cellImage?: string,
 ): void {
-  // When the `r` attribute is missing, fall back to implicit row/col position
-  // (parity with the streaming reader).
-  const pos =
-    ref !== ""
-      ? parseCellRef(ref)
-      : fallbackRow !== undefined && fallbackCol !== undefined
-        ? { row: fallbackRow, col: fallbackCol }
-        : null
-  if (!pos) return
-  const { row, col } = pos
-
   // Two different failures, treated differently on purpose — the same
   // distinction `clampColumnBound` draws a few lines down.
   //
@@ -2140,12 +2127,7 @@ function processCell(
     }
   }
 
-  let value: CellValue = null
-  let cellType: Cell["type"] = "empty"
   let formula: string | undefined
-  let formulaResult: CellValue | undefined
-  let formulaResultType: Cell["formulaResultType"]
-  let richText: RichTextRun[] | undefined
 
   // Handle formula (including shared formula slave cells with no text)
   if (formulaText) {
@@ -2157,188 +2139,27 @@ function processCell(
     formula = ""
   }
 
-  // Determine cell value based on type
-  switch (type) {
-    case "s": {
-      // Shared string
-      const idx = Number(valueText)
-      if (valueText === "") {
-        // `Number("")` is 0, which is not the index of anything. See #647.
-        value = null
-        cellType = "empty"
-      } else if (!Number.isNaN(idx) && idx >= 0 && idx < ctx.sharedStrings.length) {
-        const ss = ctx.sharedStrings[idx]
-        value = ss.text
-        if (ss.richText && ss.richText.length > 0) {
-          richText = ss.richText
-          cellType = "richText"
-        } else {
-          cellType = "string"
-        }
-      } else {
-        // Out-of-bounds SST index — return null (consistent with the
-        // streaming reader), not the raw index string. Reported, because
-        // `null` here is otherwise indistinguishable from an empty cell.
-        ctx.onWarning?.({
-          code: "unresolved-shared-string",
-          message:
-            `Cell ${ref || `${row},${col}`} points at shared string ${valueText}, ` +
-            `which the file does not have (${ctx.sharedStrings.length} present). Read as empty.`,
-          sheet: ctx.sheetName,
-          row,
-          col,
-        })
-        value = null
-        cellType = "empty"
-      }
-      break
-    }
-    case "str": {
-      // Inline formula string result. `formulaResult` used to be set in
-      // the numeric arm alone, so a cached result survived only when it
-      // happened to be a number — and `readXlsx` → `writeXlsx` dropped
-      // the rest, emitting `<f>` with no `<v>`. The writer has always
-      // been able to write them back. See #497.
-      // No `<v>` is no cached result, not a result of "": a formula that
-      // calculated to "" writes `<v/>`. See #649.
-      value = formula !== undefined && !hasValue ? null : decodeOoxmlEscapes(valueText)
-      // `!== undefined`, not truthiness: a cell a shared formula covers
-      // has `formula: ""`, and its cached result is no less a result. The
-      // truthiness test read it as a plain string and dropped it.
-      cellType = formula !== undefined ? "formula" : "string"
-      if (formula !== undefined) formulaResult = value
-      break
-    }
-    case "inlineStr": {
-      // Inline string with <is> element
-      if (inlineRichText && inlineRichText.length > 0) {
-        value = inlineRichText.map((r) => r.text).join("")
-        richText = inlineRichText
-        cellType = "richText"
-      } else {
-        value = decodeOoxmlEscapes(inlineText)
-        cellType = "string"
-      }
-      break
-    }
-    case "b": {
-      // Boolean
-      // A formula with no `<v>` has no cached result, not `false`. See #644.
-      value =
-        formula !== undefined && valueText === ""
-          ? null
-          : valueText === "1" || valueText.toLowerCase() === "true"
-      // `!== undefined` for the shared-formula slave, as in the "str" arm.
-      cellType = formula !== undefined ? "formula" : "boolean"
-      if (formula !== undefined) formulaResult = value
-      break
-    }
-    case "e": {
-      // Error.
-      //
-      // A cell carrying a formula reports `type: "formula"` here, as the
-      // numeric and string arms do. It used to report `"error"` on the
-      // way in and `"formula"` on the way back out, which cannot both be
-      // right — and the round trip is the side with a second opinion.
-      // `value` still holds the error token either way, so spotting an
-      // error by its value is unaffected; a *hard-coded* error cell,
-      // which carries no formula, still reports `"error"`. See #497.
-      //
-      // The cached result is still a plain string, and so is the result
-      // of a formula that returned the *text* "#DIV/0!" (`t="str"`), so
-      // `formulaResultType` is what keeps the two apart — on the way in
-      // and, through the writer, on the way back out. See #599.
-      //
-      // `!== undefined`, not truthiness: a cell a shared formula covers
-      // has `formula: ""`, and its cached error is no less an error. Read
-      // as a bare error it lost the result, and the writer then emitted
-      // the shared formula with no `<v>`.
-      value = valueText
-      cellType = formula !== undefined ? "formula" : "error"
-      if (formula !== undefined) {
-        formulaResult = value
-        formulaResultType = "error"
-      }
-      break
-    }
-    case "d": {
-      // ISO 8601 date (ECMA-376 Part 1, §18.18.11 ST_CellType). Every
-      // other member of that enumeration had a case; this one fell
-      // through to `n`, where `Number("2024-03-17")` is NaN and the
-      // value landed in the "shouldn't happen, but be safe" arm as a
-      // *string*. It does happen: openpyxl writes it whenever
-      // `iso_dates=True`. See #496.
-      //
-      // The value is an instant, not an offset from an epoch, so
-      // `date1904` must NOT be applied — unlike the serial path below,
-      // where the same day is 1,462 days apart between the two systems.
-      //
-      // Under `dates: "serial"` it becomes the serial for that instant in
-      // the workbook's system, so a caller asking for numbers gets numbers
-      // whichever way the producer stored the date. See #600.
-      const parsed = parseIsoCellDate(valueText)
-      if (parsed && ctx.dates === "serial") {
-        value = dateToSerial(parsed, ctx.dateSystem === "1904")
-        cellType = "number"
-      } else if (parsed) {
-        value = parsed
-        cellType = "date"
-      } else if (valueText !== "") {
-        // A bare time (`13:45:30`, which openpyxl emits for a
-        // `datetime.time`) is not an ISO 8601 date-time and has no day
-        // to anchor it. Left as text rather than guessed onto an epoch.
-        value = valueText
-        cellType = "string"
-      } else {
-        value = null
-        cellType = "empty"
-      }
-      if (formula !== undefined) {
-        formulaResult = value
-        cellType = "formula"
-      }
-      break
-    }
-    case "n":
-    default: {
-      // Number (explicit or implied)
-      if (valueText === "" && formula === undefined) {
-        // Empty cell
-        value = null
-        cellType = "empty"
-        break
-      }
-
-      const num = Number(valueText)
-      if (!Number.isNaN(num) && valueText !== "") {
-        // Check if this is a date via style — unless the caller asked for
-        // the serial, which a Date cannot always give back: it rounds to
-        // the millisecond and puts serial 60 on the same day as 59. A
-        // formula's cached result follows, so it stays a number too. See #600.
-        if (
-          ctx.dates !== "serial" &&
-          ctx.styles &&
-          styleIndex >= 0 &&
-          isDateStyle(ctx.styles, styleIndex)
-        ) {
-          value = serialToDate(num, ctx.dateSystem === "1904")
-          cellType = "date"
-        } else {
-          value = num
-          cellType = "number"
-        }
-      } else if (valueText !== "") {
-        // Non-numeric value text (shouldn't happen, but be safe)
-        value = valueText
-        cellType = "string"
-      }
-
-      if (formula !== undefined) {
-        formulaResult = value
-        cellType = "formula"
-      }
-      break
-    }
+  let value = decoder.decode(
+    type,
+    styleIndex,
+    valueText,
+    hasValue,
+    formula !== undefined,
+    inlineText,
+    inlineRichText,
+  )
+  let cellType = decoder.type
+  const richText = decoder.richText
+  if (type === "s" && value === null && valueText !== "") {
+    ctx.onWarning?.({
+      code: "unresolved-shared-string",
+      message:
+        `Cell ${ref || `${row},${col}`} points at shared string ${valueText}, ` +
+        `which the file does not have (${ctx.sharedStrings.length} present). Read as empty.`,
+      sheet: ctx.sheetName,
+      row,
+      col,
+    })
   }
 
   // Excel stores a picture placed in a cell as an error (`#VALUE!`) with the
@@ -2390,11 +2211,11 @@ function processCell(
     }
     if (formula !== undefined) {
       cell.formula = formula
-      if (formulaResult !== undefined) {
-        cell.formulaResult = formulaResult
+      if (cellType === "formula") {
+        cell.formulaResult = value
       }
-      if (formulaResultType !== undefined) {
-        cell.formulaResultType = formulaResultType
+      if (decoder.resultType !== undefined) {
+        cell.formulaResultType = decoder.resultType
       }
       // Store formula type metadata
       if (formulaType === "shared") {
@@ -2682,38 +2503,4 @@ function parseColorAttrs(attrs: Record<string, string>): Color {
     color.indexed = Number(attrs["indexed"])
   }
   return color
-}
-
-/**
- * Parse the value of a `t="d"` cell — an ISO 8601 date or date-time.
- *
- * Deliberately strict. `new Date(text)` accepts a great deal that is not
- * ISO 8601 and answers `Invalid Date` for the rest, so a loose parse here
- * would turn arbitrary cell text into dates. The shapes accepted are the
- * ones ECMA-376 §18.18.11 describes and that producers actually write:
- * `YYYY-MM-DD`, optionally with a time, optionally with a zone.
- *
- * An unqualified time is read as UTC, for the same reason the ODS and
- * docProps readers do it: every format hucre reads records an absolute
- * moment, and local time would make the same file mean different things
- * on different machines. See #415, #474.
- *
- * Exported for `stream-reader.ts`, which needs the same answer. #496
- * added the `t="d"` case here and not there, so the streaming reader
- * returned the raw text where this returned a `Date` — one fix, two
- * implementations, and only one of them got it. Sharing the parser is
- * what stops the two drifting on the next shape someone accepts.
- */
-export function parseIsoCellDate(text: string): Date | undefined {
-  const trimmed = text.trim()
-  if (
-    !/^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/.test(trimmed)
-  ) {
-    return undefined
-  }
-  const zoned = /(?:Z|[+-]\d{2}:?\d{2})$/.test(trimmed)
-  const hasTime = /[T ]\d{2}:/.test(trimmed)
-  const normalized = trimmed.replace(" ", "T")
-  const date = new Date(hasTime && !zoned ? `${normalized}Z` : normalized)
-  return Number.isNaN(date.getTime()) ? undefined : date
 }

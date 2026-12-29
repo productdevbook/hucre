@@ -3,7 +3,7 @@
 // Parses shared strings and styles upfront (small), then streams
 // worksheet rows without buffering the entire sheet in memory.
 
-import type { CellType, CellValue, ReadOptions, StreamRow } from "../_types"
+import type { RichTextRun, ReadOptions, StreamRow } from "../_types"
 import type { SharedString } from "./shared-strings"
 import type { ParsedStyles } from "./styles"
 import { decodePart } from "../_decode"
@@ -17,15 +17,10 @@ import { parseSaxStream, decodeOoxmlEscapes } from "../xml/parser"
 import { parseContentTypes } from "./content-types"
 import { matchesRelType, parseRelationships, resolvePath } from "./relationships"
 import { parseSharedStrings } from "./shared-strings"
-import { parseStyles, isDateStyle } from "./styles"
-import { cellCarriesData, parseCellRef, parseIsoCellDate } from "./worksheet"
-import { dateToSerial, serialToDate } from "../_date"
-import {
-  applyRangeFilter,
-  parseRangeFilter,
-  resolveTargetSheet,
-  type RangeFilter,
-} from "../_stream-rows"
+import { parseStyles } from "./styles"
+import { cellCarriesData, parseCellRef } from "./worksheet"
+import { CellDecoder } from "./cell-decoder"
+import { parseRangeFilter, resolveTargetSheet, type RangeFilter } from "../_stream-rows"
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -49,13 +44,6 @@ export interface StreamXlsxOptions extends ReadOptions {
 
 // ── Worksheet SAX handlers (shared between sync and streaming paths) ─
 
-interface StreamCell {
-  col: number
-  value: CellValue
-  type: CellType
-  resultType: "error" | undefined
-}
-
 interface RowSaxState {
   inSheetData: boolean
   inRow: boolean
@@ -67,15 +55,15 @@ interface RowSaxState {
   inInlineR: boolean
   inInlineRT: boolean
   currentRowIndex: number
-  currentRowCells: StreamCell[]
-  cellRef: string
+  row: StreamRow
+  maxCol: number
   cellType: string
   cellStyleIndex: number
   cellValueText: string
   /** Whether the current cell has a `<v>`: a `t="str"` formula without one has no cached result. See #649. */
   cellHasValue: boolean
   inlineText: string
-  inlineRichTextParts: string[]
+  inlineRichTextParts: RichTextRun[]
   currentRunText: string
   /** Implicit column counter for cells without r attribute */
   implicitCol: number
@@ -83,8 +71,7 @@ interface RowSaxState {
   cellHasFormula: boolean
   /** Whether rows carry `types` and `formulaResultTypes`. */
   withTypes: boolean
-  /** Columns of the current row's cells that `readXlsx` would count; see `cellCarriesData` in `worksheet.ts`. */
-  rowContentCols: number[]
+  hasContent: boolean
 }
 
 function createRowSaxState(withTypes: boolean): RowSaxState {
@@ -99,8 +86,8 @@ function createRowSaxState(withTypes: boolean): RowSaxState {
     inInlineR: false,
     inInlineRT: false,
     currentRowIndex: -1,
-    currentRowCells: [],
-    cellRef: "",
+    row: { index: -1, values: [] },
+    maxCol: -1,
     cellType: "",
     cellStyleIndex: -1,
     cellValueText: "",
@@ -111,41 +98,28 @@ function createRowSaxState(withTypes: boolean): RowSaxState {
     implicitCol: 0,
     cellHasFormula: false,
     withTypes,
-    rowContentCols: [],
+    hasContent: false,
   }
 }
 
-function buildRowFromCells(index: number, cells: StreamCell[], withTypes: boolean): StreamRow {
-  // Use reduce instead of Math.max(...spread) to avoid RangeError on wide rows (>65K cols)
-  const maxCol = cells.reduce((m, c) => (c.col > m ? c.col : m), -1)
-  // The batch reader bound-checks cell coordinates; this one did not, so
-  // `<c r="AAAAAA1">` allocated a 12M-element array per row and a longer
-  // reference reached a raw RangeError, escaping the typed-error
-  // contract. See #363.
-  if (maxCol > MAX_COL_INDEX) {
-    throw new ParseError(
-      `Cell column ${maxCol} is outside the supported sheet bounds (max ${MAX_COL_INDEX + 1})`,
-    )
-  }
-  const values: CellValue[] = maxCol >= 0 ? Array.from({ length: maxCol + 1 }, () => null) : []
-  const row: StreamRow = { index, values }
-  if (withTypes) {
-    const types = Array.from({ length: values.length }, (): CellType => "empty")
-    const resultTypes = Array.from({ length: values.length }, (): "error" | undefined => undefined)
-    for (const cell of cells) {
-      types[cell.col] = cell.type
-      resultTypes[cell.col] = cell.resultType
+// Fill holes only once, directly in the arrays returned to the caller.
+// A range masks columns but keeps the original width and column indices.
+function padRow(row: StreamRow, col: number): void {
+  while (row.values.length <= col) row.values.push(null)
+  if (row.types && row.formulaResultTypes) {
+    while (row.types.length <= col) {
+      row.types.push("empty")
+      row.formulaResultTypes.push(undefined)
     }
-    row.types = types
-    row.formulaResultTypes = resultTypes
   }
-  for (const cell of cells) {
-    values[cell.col] = cell.value
-  }
-  return row
 }
 
-function handleOpenTag(tag: string, attrs: Record<string, string>, s: RowSaxState): void {
+function handleOpenTag(
+  tag: string,
+  attrs: Record<string, string>,
+  s: RowSaxState,
+  range: RangeFilter | undefined,
+): void {
   const local = tag.includes(":") ? tag.slice(tag.indexOf(":") + 1) : tag
 
   switch (local) {
@@ -156,21 +130,42 @@ function handleOpenTag(tag: string, attrs: Record<string, string>, s: RowSaxStat
       if (s.inSheetData) {
         s.inRow = true
         s.currentRowIndex = attrs["r"] ? Number(attrs["r"]) - 1 : s.currentRowIndex + 1
-        s.currentRowCells = []
-        s.rowContentCols = []
+        s.row = { index: s.currentRowIndex, values: [] }
+        if (s.withTypes) {
+          s.row.types = []
+          s.row.formulaResultTypes = []
+        }
+        s.hasContent = false
+        s.maxCol = -1
         s.implicitCol = 0
       }
       break
     case "c":
       if (s.inRow) {
+        const col = attrs["r"] ? parseCellRef(attrs["r"]).col : s.implicitCol
+        // Check before padding, even for masked cells (#363).
+        if (col > MAX_COL_INDEX) {
+          throw new ParseError(
+            `Cell column ${col} is outside the supported sheet bounds (max ${MAX_COL_INDEX + 1})`,
+          )
+        }
+        s.implicitCol = col + 1
+        if (col > s.maxCol) s.maxCol = col
+        if (
+          range &&
+          (s.currentRowIndex < range.startRow ||
+            s.currentRowIndex > range.endRow ||
+            col < range.startCol ||
+            col > range.endCol)
+        )
+          break
         s.inCell = true
-        s.cellRef = attrs["r"] ?? ""
         s.cellType = attrs["t"] ?? ""
         s.cellStyleIndex = attrs["s"] ? Number(attrs["s"]) : -1
         s.cellValueText = ""
         s.cellHasValue = false
         s.inlineText = ""
-        s.inlineRichTextParts = []
+        s.inlineRichTextParts.length = 0
         s.cellHasFormula = false
       }
       break
@@ -183,7 +178,8 @@ function handleOpenTag(tag: string, attrs: Record<string, string>, s: RowSaxStat
     case "f":
       if (s.inCell) {
         s.inFormula = true
-        if (attrs["t"] === "shared" && Number(attrs["si"]) >= 0) s.cellHasFormula = true
+        if (attrs["t"] === "dataTable" || (attrs["t"] === "shared" && Number(attrs["si"]) >= 0))
+          s.cellHasFormula = true
       }
       break
     case "is":
@@ -220,14 +216,7 @@ function handleText(text: string, s: RowSaxState): void {
 /**
  * Handle a closing tag. Returns a completed StreamRow if a row just ended, otherwise null.
  */
-function handleCloseTag(
-  tag: string,
-  s: RowSaxState,
-  sharedStrings: SharedString[],
-  styles: ParsedStyles | null,
-  dateSystem: "1900" | "1904",
-  dates: ReadOptions["dates"],
-): StreamRow | null {
+function handleCloseTag(tag: string, s: RowSaxState, decoder: CellDecoder): StreamRow | null {
   const local = tag.includes(":") ? tag.slice(tag.indexOf(":") + 1) : tag
 
   switch (local) {
@@ -236,9 +225,8 @@ function handleCloseTag(
       break
     case "row":
       if (s.inRow) {
-        const row = buildRowFromCells(s.currentRowIndex, s.currentRowCells, s.withTypes)
         s.inRow = false
-        return row
+        return s.row
       }
       break
     case "c":
@@ -250,48 +238,30 @@ function handleCloseTag(
           s.inlineRichTextParts.length,
           s.cellHasFormula,
           s.cellStyleIndex,
-          styles,
+          decoder.styles,
         )
-        // A cell `readXlsx` does not count has no value there, so it has
-        // none here either. Resolved anyway, `<c t="b"/>` came out
-        // `false`, an empty `t="str"` `""`, and `<c t="s"/>` the first
-        // shared string — `Number("")` is 0 — in a row that had other
-        // data, where `readXlsx` had nothing at that position.
-        // A boolean formula with no `<v>` has no cached result, not `false`; a
-        // boolean cell with no formula, a checkbox, is `false`. See #644.
-        const uncached = s.cellType === "b" && s.cellValueText === "" && s.cellHasFormula
-        // A `t="str"` formula with no `<v>` has no cached result either. See #649.
-        const resolves = carries && !uncached && (s.cellType !== "str" || s.cellHasValue)
-        const value = resolves
-          ? resolveStreamCellValue(
-              s.cellType,
-              s.cellStyleIndex,
-              s.cellValueText,
-              s.inlineText,
-              s.inlineRichTextParts,
-              sharedStrings,
-              styles,
-              dateSystem,
-              dates,
-            )
-          : null
-        const col = s.cellRef ? parseCellRef(s.cellRef).col : s.implicitCol
-        const type: CellType =
-          s.withTypes && carries
-            ? resolveStreamCellType(
+        const col = s.implicitCol - 1
+        const row = s.row
+        // Preserve the last cell at a duplicate coordinate even if it is blank.
+        if (carries || col < row.values.length) {
+          padRow(row, col)
+          row.values[col] = carries
+            ? decoder.decode(
                 s.cellType,
+                s.cellStyleIndex,
                 s.cellValueText,
-                s.inlineRichTextParts.length > 0,
+                s.cellHasValue,
                 s.cellHasFormula,
-                sharedStrings,
-                value,
+                s.inlineText,
+                s.inlineRichTextParts,
               )
-            : "empty"
-        const resultType = carries && s.cellHasFormula && s.cellType === "e" ? "error" : undefined
-        // Cells without an r attribute use implicit column ordering.
-        s.currentRowCells.push({ col, value, type, resultType })
-        s.implicitCol = col + 1
-        if (carries) s.rowContentCols.push(col)
+            : null
+          if (row.types && row.formulaResultTypes) {
+            row.types[col] = carries ? decoder.type : "empty"
+            row.formulaResultTypes[col] = carries ? decoder.resultType : undefined
+          }
+          if (carries) s.hasContent = true
+        }
         s.inCell = false
       }
       break
@@ -313,18 +283,12 @@ function handleCloseTag(
       break
     case "r":
       if (s.inInlineR) {
-        s.inlineRichTextParts.push(decodeOoxmlEscapes(s.currentRunText))
+        s.inlineRichTextParts.push({ text: decodeOoxmlEscapes(s.currentRunText) })
         s.inInlineR = false
       }
       break
   }
   return null
-}
-
-/** Whether the row just closed has a counted cell, inside the range's columns when there is one. */
-function rowHasContent(s: RowSaxState, range: RangeFilter | undefined): boolean {
-  if (!range) return s.rowContentCols.length > 0
-  return s.rowContentCols.some((col) => col >= range.startCol && col <= range.endCol)
 }
 
 // ── Streaming row parser via SAX (async — ReadableStream) ──────────
@@ -351,6 +315,13 @@ async function* parseWorksheetRowsStreaming(
   dates: ReadOptions["dates"],
   filters: { range?: RangeFilter; maxRows?: number; cellTypes?: boolean } = {},
 ): AsyncGenerator<StreamRow, void, undefined> {
+  const range = filters.range
+  if (range && range.endCol > MAX_COL_INDEX) {
+    await stream.cancel().catch(() => {})
+    throw new ParseError("Range exceeds the supported sheet width")
+  }
+
+  const decoder = new CellDecoder(sharedStrings, styles, dateSystem, dates)
   const s = createRowSaxState(filters.cellTypes === true)
   const pendingRows: StreamRow[] = []
   let resolve: (() => void) | null = null
@@ -411,12 +382,10 @@ async function* parseWorksheetRowsStreaming(
 
   let emittedDataRows = 0
   const maxRows = filters.maxRows ?? 0
-  const range = filters.range
-
   const parsePromiseRaw = parseSaxStream(cancellable, {
     onOpenTag(tag, attrs) {
       if (aborted) return
-      handleOpenTag(tag, attrs, s)
+      handleOpenTag(tag, attrs, s, range)
     },
     onText(text) {
       if (aborted) return
@@ -424,7 +393,7 @@ async function* parseWorksheetRowsStreaming(
     },
     onCloseTag(tag) {
       if (aborted) return
-      const row = handleCloseTag(tag, s, sharedStrings, styles, dateSystem, dates)
+      const row = handleCloseTag(tag, s, decoder)
       if (row) {
         // If the SAX-emitted row is past the range end, we can stop now —
         // worksheet rows are written in ascending order in valid OOXML.
@@ -450,20 +419,18 @@ async function* parseWorksheetRowsStreaming(
         // After the range-end check on purpose: that check is about where
         // the `<row>` element is, and an empty row past the range has to
         // stop the read as surely as a full one.
-        if (!rowHasContent(s, range)) return
-        const filtered = range ? applyRangeFilter(row, range) : row
-        if (filtered) {
-          pendingRows.push(filtered)
-          emittedDataRows++
-          if (resolve) {
-            resolve()
-            resolve = null
-          }
-          if (maxRows > 0 && emittedDataRows >= maxRows) {
-            aborted = true
-            stoppedEarly = true
-            cancelSource()
-          }
+        if (!s.hasContent) return
+        padRow(row, Math.max(s.maxCol, range?.endCol ?? -1))
+        pendingRows.push(row)
+        emittedDataRows++
+        if (resolve) {
+          resolve()
+          resolve = null
+        }
+        if (maxRows > 0 && emittedDataRows >= maxRows) {
+          aborted = true
+          stoppedEarly = true
+          cancelSource()
         }
       }
     },
@@ -518,122 +485,6 @@ async function* parseWorksheetRowsStreaming(
   // when we stopped the source ourselves for maxRows/range, whatever the
   // parser reports on the way down is expected, not an error.
   if (parseFailed && !stoppedEarly) throw parseError
-}
-
-// ── Cell value resolution (streaming — no Cell objects) ──────────────
-
-function resolveStreamCellValue(
-  type: string,
-  styleIndex: number,
-  valueText: string,
-  inlineText: string,
-  inlineRichTextParts: string[],
-  sharedStrings: SharedString[],
-  styles: ParsedStyles | null,
-  dateSystem: "1900" | "1904",
-  dates: ReadOptions["dates"],
-): CellValue {
-  switch (type) {
-    case "s": {
-      // Shared string
-      const idx = Number(valueText)
-      if (!Number.isNaN(idx) && idx >= 0 && idx < sharedStrings.length) {
-        return sharedStrings[idx].text
-      }
-      return null // Out-of-bounds SST index — return null, not the raw index string
-    }
-    case "str": {
-      // Inline formula string result
-      return decodeOoxmlEscapes(valueText)
-    }
-    case "inlineStr": {
-      // Inline string with <is> element
-      if (inlineRichTextParts.length > 0) {
-        return inlineRichTextParts.join("")
-      }
-      return decodeOoxmlEscapes(inlineText)
-    }
-    case "b": {
-      // Boolean
-      return valueText === "1" || valueText.toLowerCase() === "true"
-    }
-    case "e": {
-      // Error
-      return valueText
-    }
-    case "d": {
-      // ISO 8601 date (ECMA-376 §18.18.11 ST_CellType), which openpyxl
-      // writes whenever `iso_dates=True`. Without this it fell to the
-      // `n` arm, where `Number("2024-03-17")` is NaN and the text came
-      // back as a string — while `readXlsx` returned a `Date` for the
-      // same cell. See #496.
-      //
-      // The value is an instant, not an offset from an epoch, so the
-      // 1904 system does not apply to it — except under `dates: "serial"`,
-      // where it becomes the serial in the workbook's system, exactly as
-      // in the buffered reader. See #600.
-      const parsed = parseIsoCellDate(valueText)
-      if (parsed) return dates === "serial" ? dateToSerial(parsed, dateSystem === "1904") : parsed
-      // A bare time (`13:45:30`, openpyxl's `datetime.time`) has no day
-      // to anchor it; left as text rather than guessed onto an epoch,
-      // which is what the buffered reader does too.
-      return valueText === "" ? null : valueText
-    }
-    case "n":
-    default: {
-      // Number (explicit or implied)
-      if (valueText === "") {
-        return null
-      }
-
-      const num = Number(valueText)
-      if (!Number.isNaN(num)) {
-        // Check if this is a date via style, unless the caller asked for
-        // the serial itself. See #600.
-        if (dates !== "serial" && styles && styleIndex >= 0 && isDateStyle(styles, styleIndex)) {
-          return serialToDate(num, dateSystem === "1904")
-        }
-        return num
-      }
-      return valueText || null
-    }
-  }
-}
-
-/**
- * The `Cell.type` `readXlsx` gives the same cell; keep the two in step
- * with the `switch (type)` in `processCell` (`worksheet.ts`). Only called
- * for a cell that carries data.
- */
-function resolveStreamCellType(
-  type: string,
-  valueText: string,
-  hasInlineRuns: boolean,
-  hasFormula: boolean,
-  sharedStrings: SharedString[],
-  value: CellValue,
-): CellType {
-  switch (type) {
-    case "s": {
-      if (value === null) return "empty"
-      const richText = sharedStrings[Number(valueText)]?.richText
-      return richText && richText.length > 0 ? "richText" : "string"
-    }
-    case "inlineStr":
-      return hasInlineRuns ? "richText" : "string"
-    case "str":
-      return hasFormula ? "formula" : "string"
-    case "b":
-      return hasFormula ? "formula" : "boolean"
-    case "e":
-      return hasFormula ? "formula" : "error"
-    default: {
-      if (hasFormula) return "formula"
-      if (value === null) return "empty"
-      if (value instanceof Date) return "date"
-      return typeof value === "number" ? "number" : "string"
-    }
-  }
 }
 
 // ── Main streaming reader ───────────────────────────────────────────
