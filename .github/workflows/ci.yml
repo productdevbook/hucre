@@ -116,6 +116,7 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends libreoffice-calc-nogui
       - run: bun run build
       - run: node scripts/libreoffice.mjs
+      - run: node scripts/office-roundtrip.mjs calc
 
   runtime:
     # Does the *shipped* artifact run where the README says it does?

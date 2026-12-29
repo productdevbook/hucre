@@ -1,0 +1,41 @@
+name: v2 benchmarks
+on:
+  push:
+    branches: [v2]
+    paths:
+      - "bench/*.mjs"
+      - ".github/workflows/v2-bench.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          path: baseline
+          ref: 150d5edc3885b475aea33762ed3076968647d1be
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+      - name: Build both revisions
+        run: |
+          for revision in baseline candidate; do
+            (cd "$revision" && bun install --frozen-lockfile && bun run build)
+          done
+      - name: Compare eight workloads on the same runner
+        run: |
+          node candidate/bench/compare.mjs baseline 100000 3 > results.md
+          cat results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
