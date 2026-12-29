@@ -37,6 +37,7 @@
 // Either may be omitted. Add --inventory inventory.json for a full
 // vocabulary listing alongside the Markdown report.
 
+import { execFileSync } from "node:child_process"
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join, extname, resolve } from "node:path"
 
@@ -126,83 +127,14 @@ function sourceLiterals(dir) {
 
 // ── The names the corpus actually contains ───────────────────────────
 
-/** Minimal ZIP entry reader — enough to pull the XML parts out. */
-async function zipEntries(bytes) {
-  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  let eocd = -1
-  for (let i = bytes.length - 22; i >= 0 && i > bytes.length - 66000; i--) {
-    if (dv.getUint32(i, true) === 0x06054b50) {
-      eocd = i
-      break
-    }
+function corpusNames({ fileCount, examples }) {
+  const keys = Object.keys(examples)
+  function names(prefix) {
+    return new Set(
+      keys.filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length)),
+    )
   }
-  if (eocd < 0) return []
-
-  const count = dv.getUint16(eocd + 10, true)
-  let at = dv.getUint32(eocd + 16, true)
-  const out = []
-
-  for (let n = 0; n < count && at + 46 <= bytes.length; n++) {
-    if (dv.getUint32(at, true) !== 0x02014b50) break
-    const method = dv.getUint16(at + 10, true)
-    const compSize = dv.getUint32(at + 20, true)
-    const nameLen = dv.getUint16(at + 28, true)
-    const extraLen = dv.getUint16(at + 30, true)
-    const commentLen = dv.getUint16(at + 32, true)
-    const local = dv.getUint32(at + 42, true)
-    const name = new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLen))
-    at += 46 + nameLen + extraLen + commentLen
-
-    if (!name.endsWith(".xml") && !name.endsWith(".rels")) continue
-
-    const lnameLen = dv.getUint16(local + 26, true)
-    const lextraLen = dv.getUint16(local + 28, true)
-    const start = local + 30 + lnameLen + lextraLen
-    const raw = bytes.subarray(start, start + compSize)
-
-    if (method === 0) {
-      out.push(new TextDecoder().decode(raw))
-    } else if (method === 8) {
-      const ds = new DecompressionStream("deflate-raw")
-      const stream = new Blob([raw]).stream().pipeThrough(ds)
-      out.push(new TextDecoder().decode(new Uint8Array(await new Response(stream).arrayBuffer())))
-    }
-  }
-  return out
-}
-
-/** Element and attribute local names present in the fixture corpus. */
-async function corpusNames(dir, match) {
-  const elements = new Set()
-  const attributes = new Set()
-
-  const files = []
-  const walk = (d) => {
-    for (const entry of readdirSync(d)) {
-      const p = join(d, entry)
-      if (statSync(p).isDirectory()) walk(p)
-      else if (/\.(xlsx|xlsb|ods)$/.test(p)) files.push(p)
-    }
-  }
-  walk(dir)
-
-  const wanted = files.filter(match)
-  for (const file of wanted) {
-    for (const xml of await zipEntries(new Uint8Array(readFileSync(file)))) {
-      // ODF names its elements with the prefix — `table:table-row` — and
-      // SpreadsheetML does not, so both forms are collected and each
-      // schema looks up whichever it uses.
-      for (const m of xml.matchAll(/<\/?(([A-Za-z_][\w.-]*):)?([A-Za-z_][\w.-]*)/g)) {
-        elements.add(m[3])
-        if (m[2]) elements.add(`${m[2]}:${m[3]}`)
-      }
-      for (const m of xml.matchAll(/[\s](([A-Za-z_][\w.-]*):)?([A-Za-z_][\w.-]*)=["']/g)) {
-        attributes.add(m[3])
-        if (m[2]) attributes.add(`${m[2]}:${m[3]}`)
-      }
-    }
-  }
-  return { elements, attributes, fileCount: wanted.length }
+  return { fileCount, examples, elements: names("element:"), attributes: names("attribute:") }
 }
 
 // ── SpreadsheetML, from the XSD ──────────────────────────────────────
@@ -354,7 +286,7 @@ const REVIEWED_ODF = new Map(
 // lexical signals, including matches in comments and unrelated modules.
 const smlItems = []
 const odfItems = []
-function inventory(items) {
+function inventory(items, corpus) {
   if (!items.length) throw new Error("No recognized vocabulary in supplied schema")
   const count = (predicate) => items.filter(predicate).length
   const summary = {
@@ -368,7 +300,13 @@ function inventory(items) {
     absentFromBoth: count((i) => i.source === "absent" && !i.fixture),
     fixtureOnly: count((i) => i.source === "absent" && i.fixture),
   }
-  return { summary, items }
+  const examples = {}
+  for (const item of items) {
+    if (!item.fixture) continue
+    const key = item.kind + ":" + item.name
+    examples[key] = corpus.examples[key]
+  }
+  return { summary, items, examples }
 }
 
 function sourceMatch(name, local = name) {
@@ -384,8 +322,12 @@ function classify(source, fixture) {
 }
 
 const literals = sourceLiterals(srcDir)
-const corpus = await corpusNames(fixturesDir, (f) => /\.(xlsx|xlsb)$/.test(f))
-const odsCorpus = await corpusNames(fixturesDir, (f) => f.endsWith(".ods"))
+const [corpus, odsCorpus] = JSON.parse(
+  execFileSync("bun", [join(import.meta.dirname, "fixture-vocabulary.mjs"), fixturesDir], {
+    encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024,
+  }),
+).map(corpusNames)
 
 const lines = []
 lines.push("# Spec coverage")
@@ -568,10 +510,10 @@ if (odfPath) {
 
 if (inventoryPath) {
   const schemas = {}
-  if (smlPath) schemas.sml = inventory(smlItems)
-  if (odfPath) schemas.odf = inventory(odfItems)
+  if (smlPath) schemas.sml = inventory(smlItems, corpus)
+  if (odfPath) schemas.odf = inventory(odfItems, odsCorpus)
   const scope =
-    "Vocabulary only. No test results or conformance checks. SpreadsheetML counts named element and attribute declarations in CT_ types, matching fixture XML by local name across types. ODF counts distinct table:, office: and number: names per kind, matching fixture prefixes literally. Source mentions include exact quoted tokens or keys and weaker word matches, including ODF local names. Absence means no lexical match in the scanned inputs."
+    "Vocabulary only. No test results or conformance checks. SpreadsheetML counts named element and attribute declarations in CT_ types, matching SpreadsheetML and unqualified fixture XML by local name across types. ODF counts distinct table:, office: and number: names per kind, normalizing fixture namespaces. Examples identify owners and parts, not XSD type assignments. Source mentions include exact quoted tokens or keys and weaker word matches, including ODF local names. Absence means no lexical match in the scanned inputs."
   writeFileSync(inventoryPath, JSON.stringify({ schemaVersion: 1, scope, schemas }, null, 2) + "\n")
 }
 

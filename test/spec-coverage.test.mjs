@@ -159,3 +159,51 @@ it("rejects empty vocabulary and prevents overwriting the Markdown report", () =
   expect(run(...args, "--out", output).stderr).toContain("distinct")
   expect(run(...args, "--out", join(dir, "report.md")).stderr).toContain("No recognized vocabulary")
 })
+
+it("traces missing names to actual XML owners and ignores text and foreign vocabularies", async () => {
+  const xsd = join(dir, "sml.xsd")
+  const rng = join(dir, "odf.rng")
+  const inventory = join(dir, "inventory.json")
+  writeFileSync(
+    xsd,
+    '<xsd:complexType name="CT_Worksheet"><xsd:attribute name="keep"/><xsd:attribute name="fake"/><xsd:element name="future"/></xsd:complexType>',
+  )
+  writeFileSync(rng, '<element name="table:table-row"/><attribute name="table:demo"/>')
+  for (const [file, xml] of [
+    [
+      "book.xlsx",
+      `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" keep = "1" xmlns:f="urn:other"><!-- <future fake="1"/> --><f:future fake="1"/><t><![CDATA[<future/>]]></t></worksheet>`,
+    ],
+    [
+      "book.ods",
+      `<t:table-row xmlns:t="urn:oasis:names:tc:opendocument:xmlns:table:1.0" t:demo="1"/>`,
+    ],
+  ]) {
+    const zip = new ZipWriter()
+    zip.add("content.xml", new TextEncoder().encode(xml))
+    writeFileSync(join(dir, file), await zip.build())
+  }
+  expect(
+    run(
+      "--sml",
+      xsd,
+      "--odf",
+      rng,
+      "--src",
+      dir,
+      "--fixtures",
+      dir,
+      "--inventory",
+      inventory,
+      "--out",
+      join(dir, "report.md"),
+    ).status,
+  ).toBe(0)
+  const { schemas } = JSON.parse(readFileSync(inventory, "utf8"))
+  expect(schemas.sml.summary.fixtureHits).toBe(1)
+  expect(schemas.odf.summary.fixtureHits).toBe(2)
+  expect(schemas.sml.examples["attribute:keep"]).toEqual([
+    { file: "book.xlsx", part: "content.xml", owner: "worksheet" },
+  ])
+  expect(schemas.odf.examples["attribute:table:demo"][0].owner).toBe("table:table-row")
+})

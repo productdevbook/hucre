@@ -81,24 +81,38 @@ lines.push(
   "",
   "These counts compare names. Review the fixture-only entries first. A name match cannot establish feature support.",
   "",
-  "| Vocabulary | Items | Mentioned in source | Absent from source | Fixture only |",
-  "| --- | ---: | ---: | ---: | ---: |",
+  "| Vocabulary | Items | Mentioned in source | Absent from source | Fixture only | Distinct names to review |",
+  "| --- | ---: | ---: | ---: | ---: | ---: |",
 )
 for (const key of ["sml", "odf"]) {
   const inventory = load(key + ".json")?.schemas?.[key]
   const counts = inventory?.summary
   if (!counts?.schemaItems || counts.schemaItems !== inventory.items.length) {
     schemasVerified = false
-    lines.push(`| ${key} | unavailable | — | — | — |`)
+    lines.push(`| ${key} | unavailable | — | — | — | — |`)
     continue
   }
-  inventories[key] = counts
+  const gaps = inventory.items.filter((i) => i.fixture && i.source === "absent")
+  const review = new Map()
+  for (const { kind, name, type } of gaps) {
+    const id = kind + ":" + name
+    if (!review.has(id)) {
+      const examples = inventory.examples?.[id]
+      if (!Array.isArray(examples) || !examples.length) schemasVerified = false
+      review.set(id, { kind, name, declaringTypes: [], examples })
+    }
+    if (type) review.get(id).declaringTypes.push(type)
+  }
+  if (gaps.length !== counts.fixtureOnly) schemasVerified = false
+  inventories[key] = { ...counts, reviewNames: review.size }
   const percent = ((100 * counts.sourceMentions) / counts.schemaItems).toFixed(1)
   lines.push(
-    `| ${key} | ${counts.schemaItems} | ${counts.sourceMentions} (${percent}%) | ${counts.absentFromSource} | ${counts.fixtureOnly} |`,
+    `| ${key} | ${counts.schemaItems} | ${counts.sourceMentions} (${percent}%) | ${counts.absentFromSource} | ${counts.fixtureOnly} | ${review.size} |`,
   )
-  const gaps = inventory.items.filter((i) => i.fixture && i.source === "absent")
-  writeFileSync(join(dir, key + "-review.json"), JSON.stringify(gaps, null, 2) + "\n")
+  writeFileSync(
+    join(dir, key + "-review.json"),
+    JSON.stringify([...review.values()], null, 2) + "\n",
+  )
 }
 const verified = Boolean(
   evidence?.runSuccess &&

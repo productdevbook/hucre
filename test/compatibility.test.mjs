@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { it, expect } from "vitest"
 
-function run({ excel = "skipped", omit, badPart = false } = {}) {
+function run({ excel = "skipped", omit, badPart = false, missingExample = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "hucre-report-"))
   try {
     const jobs = Object.fromEntries(
@@ -32,7 +32,10 @@ function run({ excel = "skipped", omit, badPart = false } = {}) {
         schemas: {
           [key]: {
             summary: { schemaItems: 1, sourceMentions: 0, absentFromSource: 1, fixtureOnly: 1 },
-            items: [{ name: "sample", fixture: true, source: "absent" }],
+            items: [{ name: "sample", kind: "attribute", fixture: true, source: "absent" }],
+            examples: missingExample
+              ? {}
+              : { "attribute:sample": [{ file: "a.xlsx", part: "styles.xml", owner: "xf" }] },
           },
         },
       })
@@ -58,6 +61,7 @@ it("keeps unavailable desktop checks separate from schema passes", () => {
     code: 0,
     report: {
       allJobsPassed: false,
+      inventories: { sml: { reviewNames: 1 } },
       fullConformance: null,
       visualReview: "unverified",
       parts: { xlsx: { valid: 1, skipped: 1, failed: 0 } },
@@ -71,6 +75,7 @@ it("keeps unavailable desktop checks separate from schema passes", () => {
 it.each([
   { excel: "failure" },
   { badPart: true },
+  { missingExample: true },
   { omit: "clauses" },
   { omit: "sml" },
   { omit: "ods-parts" },
