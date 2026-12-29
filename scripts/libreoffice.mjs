@@ -82,6 +82,73 @@ for (const [label, rows] of [
 const work = mkdtempSync(join(tmpdir(), "hucre-libreoffice-"))
 let failures = 0
 
+function resaveOds(name, bytes) {
+  const input = join(work, name)
+  const output = join(work, "resaved")
+  writeFileSync(input, bytes)
+  const result = spawnSync(
+    soffice,
+    [
+      `-env:UserInstallation=${pathToFileURL(join(work, "profile")).href}`,
+      "--headless",
+      "--norestore",
+      "--convert-to",
+      "ods",
+      "--outdir",
+      output,
+      input,
+    ],
+    { stdio: "inherit" },
+  )
+  if (result.error) throw result.error
+  if (result.status !== 0) throw new Error(`Calc could not resave ${name}`)
+  return readFileSync(join(output, name))
+}
+
+async function checkOdsFormulaEdit() {
+  const formula = "'Unit Cost'!$A$1*'O''Brien Sales'!A1+Fee"
+  // ODS currently supports workbook-level names only.
+  const namedRanges = [{ name: "Fee", range: "'Unit Cost'!$B$1" }]
+  const original = await writeOds({
+    sheets: [
+      { name: "Summary", rows: [[null]], cells: new Map([["0,0", { formula, value: null }]]) },
+      { name: "Unit Cost", rows: [[6, 3]] },
+      { name: "O'Brien Sales", rows: [[4]] },
+    ],
+    namedRanges,
+  })
+
+  async function verify(bytes, quantity, total) {
+    const book = await readOds(bytes)
+    const result = book.sheets[0].cells.get("0,0")
+    deepStrictEqual(result.formula, formula)
+    deepStrictEqual(result.value, total)
+    deepStrictEqual(book.namedRanges, namedRanges)
+    deepStrictEqual(
+      book.sheets.map((sheet) => sheet.rows),
+      [[[total]], [[6, 3]], [[quantity]]],
+    )
+    if (total !== null) {
+      deepStrictEqual(
+        await Array.fromAsync(streamOdsRows(bytes, { sheets: ["Summary"] }), (row) => row.values),
+        [[total]],
+      )
+    }
+    return book
+  }
+
+  await verify(original, 4, null)
+  const book = await verify(resaveOds("formula.ods", original), 4, 27)
+  book.sheets[2].rows[0][0] = 7
+  // Clear the cached result in both views so only Calc can supply the new total.
+  book.sheets[0].rows[0][0] = null
+  book.sheets[0].cells.get("0,0").value = null
+  const edited = await writeOds(book)
+  await verify(edited, 7, null)
+  await verify(resaveOds("formula-edited.ods", edited), 7, 45)
+  console.log("  ok   Calc ODS quoted sheet references and workbook name after edit (27 → 45)")
+}
+
 try {
   const paths = []
   for (const [name, , write] of cases) {
@@ -137,28 +204,12 @@ try {
   // CSV formatting hides fractional seconds. Check the stored dates after
   // Calc has parsed and re-encoded them, including a zero-padded year.
   const dates = [[new Date("2026-01-03T11:22:33.123Z"), new Date("0099-02-14T01:02:03.456Z")]]
-  const ods = join(work, "dates.ods")
-  writeFileSync(ods, await writeOds({ sheets: [{ name: "Dates", rows: dates }] }))
-  const resave = spawnSync(
-    soffice,
-    [
-      `-env:UserInstallation=${pathToFileURL(join(work, "profile")).href}`,
-      "--headless",
-      "--norestore",
-      "--convert-to",
-      "ods",
-      "--outdir",
-      join(work, "resaved"),
-      ods,
-    ],
-    { stdio: "inherit" },
-  )
-  if (resave.error) throw resave.error
-  if (resave.status !== 0) throw new Error("Calc could not resave the ODS dates")
-  const saved = readFileSync(join(work, "resaved", "dates.ods"))
+  const saved = resaveOds("dates.ods", await writeOds({ sheets: [{ name: "Dates", rows: dates }] }))
   deepStrictEqual((await readOds(saved)).sheets[0].rows, dates)
   deepStrictEqual(await Array.fromAsync(streamOdsRows(saved), (row) => row.values), dates)
   console.log("  ok   Calc ODS dates via readOds and streamOdsRows")
+
+  await checkOdsFormulaEdit()
 
   // Check the opposite direction with a producer independent of our writer.
   // Repeated text exercises shared string indices and escaped XML content.
