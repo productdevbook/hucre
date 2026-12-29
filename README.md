@@ -111,11 +111,9 @@ enforced by nothing.
 emits no `rank` / `percent` / `bottom` or `aboveAverage` / `equalAverage` /
 `stdDev` attributes), and `timePeriod` rules are dropped on read.
 
-§ Values, formulas and merges round-trip in full; cell styling covers six
-facets (bold, italic, size, font colour, background colour, number format).
-Borders, alignment, column widths, freeze panes, validation, named ranges,
-images and page setup are not modelled in either direction, so ODS → ODS is
-lossless while XLSX → ODS drops them. See [What ODS carries](#what-ods-carries).
+§ ODS supports cell values, formulas, merges, named ranges and six style
+facets. Saving can discard borders, alignment, column widths, freeze panes,
+validation, images and page setup. See [What ODS carries](#what-ods-carries).
 
 ### vs Libraries in Other Languages
 
@@ -782,9 +780,9 @@ const ods = await writeOds({ sheets: [{ name: "Sheet1", rows: [["Hello", 42]] }]
 
 #### What ODS carries
 
-The ODS reader and writer model the same narrow set, so **ODS → ODS is
-lossless**. The loss shows up when converting _into_ ODS from a format
-that models more, which in practice means XLSX.
+ODS reads and writes a subset of the format. Even an ODS → ODS edit can
+drop unmodeled content. The [compatibility guide](docs/SPEC-PLAN.md)
+links to application tests and lists their limits.
 
 |                                                                  | ODS                                                                                         |
 | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
@@ -797,12 +795,11 @@ that models more, which in practice means XLSX.
 | Column widths, row heights, row formats, hidden rows and columns | no                                                                                          |
 | Freeze and split panes, sheet views, tab colour                  | no                                                                                          |
 | Data validation, conditional formatting, auto-filter             | no                                                                                          |
-| Named ranges, tables, images, page setup, sheet protection       | no                                                                                          |
+| Named ranges                                                     | Workbook and sheet-local ranges, including relative base cells                              |
+| Tables, images, page setup, sheet protection                     | no                                                                                          |
 | Hidden sheets                                                    | no                                                                                          |
 
-So `readXlsx` → `writeOds` keeps values, formulas, merges and those six
-style facets, and drops the rest **silently** — there is no warning,
-because from ODS's side nothing was lost.
+Unsupported properties are dropped silently during conversion.
 
 Two consequences worth knowing before you rely on it:
 
@@ -812,13 +809,10 @@ Two consequences worth knowing before you rely on it:
 - A cell styled entirely with unsupported properties gets no style
   reference at all, rather than an empty one.
 
-The reader reads `content.xml` and `meta.xml`. It does not open
-`styles.xml` or `settings.xml`, which is where LibreOffice puts named and
-default cell styles and all page setup — so a LibreOffice-authored file
-reads back with its direct formatting only.
-
-Widening the ODS model is open work; this table is the current contract,
-not a permanent one.
+Use `readOds(bytes, { readStyles: true })` to resolve named styles from
+`styles.xml` and automatic styles from `content.xml`. A cell's own style
+wins over the row default, which wins over the column default. The
+reader does not follow parent style chains or import page setup.
 
 ### Read, edit, write
 

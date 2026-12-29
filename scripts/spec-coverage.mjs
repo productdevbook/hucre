@@ -274,9 +274,9 @@ const REVIEWED_ODF = new Map(
 
     // Worth attention, and open.
     "table:named-expressions":
-      "workbook and sheet-local ranges are supported. Formula names and arbitrary relative base cells remain outside the model",
+      "workbook and sheet-local ranges preserve relative base cells. Formula names remain outside the model",
     "table:default-cell-style-name":
-      "read since #558 — a column's default fills in for cells that name no style of their own, which is where LibreOffice puts a column's number format. A column naming a style from `styles.xml` still resolves to nothing, and `PARITY.md` says so",
+      "with readStyles enabled, cell styles take precedence over row and column defaults. Common and automatic cell styles are resolved. Parent chains remain outside the model",
   }),
 )
 
@@ -527,6 +527,31 @@ function testEvidence() {
   const ecma = "ECMA-376 Part 1"
   const odf = "ODF 1.3 Part 3"
   const inventory = [
+    [
+      odf,
+      "19.619",
+      "ods-column-default-style",
+      "preserves a named column format and explicit cell style across a value edit",
+    ],
+    [
+      odf,
+      "19.473.3",
+      "ods-column-default-style",
+      "preserves a named column format and explicit cell style across a value edit",
+    ],
+    [
+      odf,
+      "19.730.13",
+      "ods-column-default-style",
+      "preserves a named column format and explicit cell style across a value edit",
+    ],
+    [odf, "19.619", "coverage-ods-branches", "applies ODS defaults in cell, row and column order"],
+    [
+      odf,
+      "19.679.3",
+      "coverage-ods-branches",
+      "resolves column defaults within repeated cells and trims unstyled tails",
+    ],
     [
       ecma,
       "18.3.1.81",

@@ -103,7 +103,7 @@ for (const fmt of ["xlsx", "ods"]) {
 lines.push(
   "",
   packages?.length
-    ? `Checked internal targets in ${packages.length} XLSX packages, including ${packages.reduce((n, p) => n + p.notes, 0)} note anchors matched to comment cells. VML is excluded from XSD totals. External links were not opened.`
+    ? `Checked internal targets in ${packages.length} XLSX packages. The number of note anchors matched to comment cells was ${packages.reduce((n, p) => n + p.notes, 0)}. VML is excluded from XSD totals. External links were not opened.`
     : "Package link checks unavailable.",
   "",
   "### Schema vocabulary",
