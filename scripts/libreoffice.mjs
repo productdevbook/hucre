@@ -163,6 +163,51 @@ async function checkOdsFormulaEdit() {
   console.log("  ok   Calc ODS quoted sheets and scoped names after edit (27 → 45, 10 → 13)")
 }
 
+async function checkRelativeOdsNames() {
+  // At A1, C2 and B3 relative to B2 resolve to B1 and A2. A reader
+  // resetting either base to A1 would use the decoys 100 and 200.
+  const formula = "NextValue+Below"
+  const baseCell = "Data!$B$2"
+  const namedRanges = [
+    { name: "NextValue", range: "Data!C2", baseCell },
+    { name: "Below", range: "Data!B3", baseCell, scope: "Data" },
+  ]
+  const original = await writeOds({
+    sheets: [
+      {
+        name: "Data",
+        rows: [
+          [null, 7],
+          [10, 0, 100],
+          [0, 200],
+        ],
+        cells: new Map([["0,0", { formula, value: null }]]),
+      },
+    ],
+    namedRanges,
+  })
+
+  async function check(bytes, expected) {
+    const book = await readOds(bytes)
+    const sheet = book.sheets[0]
+    deepStrictEqual(book.namedRanges, namedRanges)
+    deepStrictEqual(sheet.cells.get("0,0").formula, formula)
+    deepStrictEqual(sheet.rows[0][0], expected)
+    return book
+  }
+
+  const book = await check(resaveOds("relative.ods", original), 17)
+  const sheet = book.sheets[0]
+  sheet.rows[0][1] = 9
+  sheet.rows[1][0] = 12
+  sheet.rows[0][0] = null
+  sheet.cells.get("0,0").value = null
+  const edited = await writeOds(book)
+  await check(edited, null)
+  await check(resaveOds("relative-edited.ods", edited), 21)
+  console.log("  ok   Calc ODS workbook and local names relative to B2 after edit (17 → 21)")
+}
+
 try {
   const paths = []
   for (const [name, , write] of cases) {
@@ -224,6 +269,7 @@ try {
   console.log("  ok   Calc ODS dates via readOds and streamOdsRows")
 
   await checkOdsFormulaEdit()
+  await checkRelativeOdsNames()
 
   // Check the opposite direction with a producer independent of our writer.
   // Repeated text exercises shared string indices and escaped XML content.

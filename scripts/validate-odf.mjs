@@ -140,7 +140,15 @@ async function documents() {
           columns: [{ width: 20 }, { width: 10 }],
           merges: ["A1:B1"],
         },
-        { name: "Second Sheet", rows: [["a", "b"]] },
+        {
+          name: "Second Sheet",
+          rows: [
+            [17, 7],
+            [10, 0, 100],
+            [0, 200],
+          ],
+          cells: new Map([["0,0", { formula: "NextValue+LocalValue", value: 17 }]]),
+        },
       ],
       properties: { title: "T", creator: "C", description: "D" },
       // Exercise both the spreadsheet epilogue and each table's local
@@ -149,7 +157,9 @@ async function documents() {
         { name: "Region", range: "Data!$A$1:$B$2" },
         { name: "Quoted", range: "'Second Sheet'!$A$1:$A$1" },
         { name: "LocalValue", range: "Data!$A$2", scope: "Data" },
-        { name: "LocalValue", range: "B1", scope: "Second Sheet" },
+        // From A1 these B2-relative names refer to B1 and A2.
+        { name: "NextValue", range: "'Second Sheet'!C2", baseCell: "'Second Sheet'!$B$2" },
+        { name: "LocalValue", range: "B3", baseCell: "'Second Sheet'!$B$2", scope: "Second Sheet" },
       ],
     }),
   ])
