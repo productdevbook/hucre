@@ -124,7 +124,8 @@ describe("#102: <printOptions> element", () => {
 // ── #107: SST count and uniqueCount ──────────────────────────────────
 
 describe("#107: SST count and uniqueCount", () => {
-  it("has both count and uniqueCount attributes on <sst>", () => {
+  // ECMA-376 Part 1 §18.4.9 counts all references, including duplicates.
+  it("counts string references separately from unique entries in the shared table", () => {
     const ss = createSharedStrings()
     ss.add("hello")
     ss.add("world")
@@ -133,7 +134,7 @@ describe("#107: SST count and uniqueCount", () => {
     const xml = writeSharedStringsXml(ss)
     const doc = parseXml(xml)
 
-    expect(doc.attrs["count"]).toBe("2")
+    expect(doc.attrs["count"]).toBe("3")
     expect(doc.attrs["uniqueCount"]).toBe("2")
   })
 

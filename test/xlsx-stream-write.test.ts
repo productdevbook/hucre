@@ -183,7 +183,7 @@ describe("writeXlsxStream", () => {
     const zip = new ZipReader(bytes)
     expect(zip.has("xl/sharedStrings.xml")).toBe(true)
     const shared = new TextDecoder().decode(await zip.extract("xl/sharedStrings.xml"))
-    expect(shared).toContain('uniqueCount="1"')
+    expect(shared).toContain('count="2" uniqueCount="1"')
     const workbook = await readXlsx(bytes)
     expect(workbook.sheets[0].rows).toEqual([["hello"], ["hello"]])
   })
@@ -444,6 +444,15 @@ describe("writeXlsxStream", () => {
 // ═══════════════════════════════════════════════════════════════════════
 
 describe("XlsxStreamWriter", () => {
+  it("counts repeated string references when writing incrementally", async () => {
+    const writer = new XlsxStreamWriter({ name: "S" })
+    writer.addRow(["repeat", 42])
+    writer.addRow(["repeat", "other"])
+    const zip = new ZipReader(await writer.finish())
+    const table = new TextDecoder().decode(await zip.extract("xl/sharedStrings.xml"))
+    expect(table).toContain('count="3" uniqueCount="2"')
+  })
+
   it("ships the theme part it declares", async () => {
     const writer = new XlsxStreamWriter({ name: "S" })
     writer.addRow(["x"])

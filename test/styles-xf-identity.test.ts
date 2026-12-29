@@ -130,7 +130,7 @@ it("keeps a shared string identical across quoted and plain formats", async () =
   const strings = new TextDecoder().decode(
     await new ZipReader(bytes).extract("xl/sharedStrings.xml"),
   )
-  expect(strings).toContain('uniqueCount="1"')
+  expect(strings).toContain('count="2" uniqueCount="1"')
   expect(strings).toContain("<si><t>00123</t></si>")
   const sheet = (await readXlsx(bytes, { readStyles: true })).sheets[0]!
   expect(sheet.rows[0]).toEqual(["00123", "00123"])

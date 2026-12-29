@@ -350,11 +350,14 @@ export interface SharedStringsCollector {
   getAll(): string[]
   /** The `<r>` runs of each rich string, by index */
   getRich(): ReadonlyMap<number, string>
-  /** Get count */
+  /** Distinct entries in the shared table. */
   count(): number
+  /** Total cell references across all worksheets (ECMA-376 §18.4.9). */
+  total(): number
 }
 
 export function createSharedStrings(): SharedStringsCollector {
+  let references = 0
   const strings: string[] = []
   const indexMap = new Map<string, number>()
   // Rich strings are keyed by their serialized runs, in a map of their
@@ -364,6 +367,7 @@ export function createSharedStrings(): SharedStringsCollector {
   const richXml = new Map<number, string>()
 
   function add(value: string): number {
+    references++
     const existing = indexMap.get(value)
     if (existing !== undefined) return existing
 
@@ -375,6 +379,7 @@ export function createSharedStrings(): SharedStringsCollector {
 
   function addRich(runs: RichTextRun[]): number {
     const xml = serializeRichTextRuns(runs).join("")
+    references++
     const existing = richIndexMap.get(xml)
     if (existing !== undefined) return existing
 
@@ -397,28 +402,32 @@ export function createSharedStrings(): SharedStringsCollector {
     return strings.length
   }
 
-  return { add, addRich, getAll, getRich, count }
+  return { add, addRich, getAll, getRich, count, total: () => references }
 }
 
 /** Generate xl/sharedStrings.xml */
 export function writeSharedStringsXml(sharedStrings: SharedStringsCollector): string {
   const strings = sharedStrings.getAll()
-  const count = strings.length
+  const uniqueCount = strings.length
 
-  if (count === 0) {
+  if (uniqueCount === 0) {
     return xmlDocument("sst", { xmlns: NS_SPREADSHEET, count: 0, uniqueCount: 0 }, "")
   }
 
   const rich = sharedStrings.getRich()
   const children: string[] = []
-  for (let i = 0; i < count; i++) {
+  for (let i = 0; i < uniqueCount; i++) {
     // A rich `<si>` holds the same `<r>` runs as an inline `<is>`
     // (§18.4.8, §18.3.1.53).
     const runs = rich.get(i)
     children.push(xmlElement("si", undefined, runs ?? [xmlTextElement(strings[i])]))
   }
 
-  return xmlDocument("sst", { xmlns: NS_SPREADSHEET, count, uniqueCount: count }, children)
+  return xmlDocument(
+    "sst",
+    { xmlns: NS_SPREADSHEET, count: sharedStrings.total(), uniqueCount },
+    children,
+  )
 }
 
 // ── Default date format ────────────────────────────────────────────

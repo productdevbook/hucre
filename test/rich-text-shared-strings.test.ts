@@ -74,7 +74,7 @@ describe("rich text in shared string mode (#602)", () => {
     expect(sheet).toContain('<c r="D1" t="s"><v>2</v></c>')
 
     const sst = await part(buf, "xl/sharedStrings.xml")
-    expect(sst).toContain('count="3" uniqueCount="3"')
+    expect(sst).toContain('count="4" uniqueCount="3"')
   })
 
   it("writes the shared string part when rich text is the only text", async () => {
@@ -118,4 +118,11 @@ describe("rich text in shared string mode (#602)", () => {
     const cell = (await readXlsx(saved)).sheets[0].cells?.get("0,0")
     expect(cell?.richText).toEqual(BOLD_RUNS)
   })
+})
+
+it("recounts shared strings after editing a workbook", async () => {
+  const book = await openXlsx(await write([], [["repeat", "change", 42]]))
+  book.sheets[0]!.rows[0]![1] = "repeat"
+  const saved = await saveXlsx(book)
+  expect(await part(saved, "xl/sharedStrings.xml")).toContain('count="2" uniqueCount="1"')
 })
