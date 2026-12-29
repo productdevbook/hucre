@@ -33,6 +33,7 @@ import type { StylesCollector } from "./styles-writer"
 import { dateToSerial } from "../_date"
 import { isHyperlinkValue } from "./hyperlink"
 import {
+  escapeOoxmlText,
   xmlDeclaration,
   xmlDocument,
   xmlElement,
@@ -1313,7 +1314,7 @@ export function serializeCell(
           formulaResultType === "error" &&
           (EXCEL_ERRORS.has(formulaResult) || EXTRA_CACHED_ERRORS.has(formulaResult))
         cellAttrs["t"] = isError ? "e" : "str"
-        children.push(xmlElement("v", undefined, xmlEscape(formulaResult)))
+        children.push(xmlElement("v", undefined, escapeOoxmlText(formulaResult)))
       } else if (typeof formulaResult === "boolean") {
         cellAttrs["t"] = "b"
         children.push(xmlElement("v", undefined, formulaResult ? "1" : "0"))

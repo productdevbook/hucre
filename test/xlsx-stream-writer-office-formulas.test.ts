@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest"
 import { ZipReader } from "../src/zip/reader"
 import { readXlsx } from "../src/xlsx/reader"
-import { XlsxStreamWriter } from "../src/xlsx/stream-writer"
+import { streamXlsxRows } from "../src/xlsx/stream-reader"
+import { writeXlsx } from "../src/xlsx/writer"
+import { writeXlsxStream, XlsxStreamWriter } from "../src/xlsx/stream-writer"
 
 // The Excel self-test opens the incremental writer's files, but previously
 // exercised only a numeric cached result. Excel, Calc and ONLYOFFICE use the
@@ -39,4 +41,28 @@ describe("XlsxStreamWriter formula caches are office-compatible", () => {
       formulaResultType: "error",
     })
   })
+})
+
+it("keeps literal OOXML escapes distinct from control characters in formula caches", async () => {
+  const name = "Data"
+  const value = " _x0041_ & <_x000A_>\r\u0001 "
+  const formula = '" _"&"x0041_ & <_"&"x000A_>"&CHAR(13)&CHAR(1)&" "'
+  const row = [{ formula, value }]
+  const cells = new Map([["0,0", { formula, formulaResult: value }]])
+  const writer = new XlsxStreamWriter({ name })
+  writer.addRow(row)
+
+  const batch = await writeXlsx({ sheets: [{ name, rows: [[value]], cells }] })
+  const stream = await new Response(writeXlsxStream([row], { name })).arrayBuffer()
+  for (const bytes of [batch, new Uint8Array(stream), await writer.finish()]) {
+    const sheet = (await readXlsx(bytes)).sheets[0]!
+    expect(sheet.rows).toEqual([[value]])
+    expect(sheet.cells?.get("0,0")).toMatchObject({ formula, formulaResult: value })
+    const rows = await Array.fromAsync(streamXlsxRows(bytes))
+    expect(rows[0].values).toEqual([value])
+    const xml = new TextDecoder().decode(
+      await new ZipReader(bytes).extract("xl/worksheets/sheet1.xml"),
+    )
+    expect(xml).toContain("<v> _x005F_x0041_ &amp; &lt;_x005F_x000A_&gt;_x000D__x0001_ </v>")
+  }
 })
