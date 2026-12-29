@@ -161,12 +161,8 @@ export class ZipReader {
    * field, or thrown.
    *
    * A size the compressed body could not possibly produce is also not
-   * declared. Nothing verifies this field, and the answer decides whether
-   * a part is read whole — CRC-32 checked — or as a stream, which has no
-   * whole entry to check. Without the plausibility test a 40 KB worksheet
-   * whose central directory claims 600 MB would take the streaming route
-   * and skip the checksum, so a corrupt entry could buy its way out of
-   * verification by lying about its size. DEFLATE cannot exceed 1032:1,
+   * declared. The reader uses it to select a buffering strategy, so
+   * ignore physically impossible claims. DEFLATE cannot exceed 1032:1,
    * and a stored entry expands not at all, so a claim past that is the
    * archive contradicting itself and is not trusted.
    */
@@ -199,7 +195,7 @@ export class ZipReader {
     const body = this.entryBody(entry)
     const stream = this.extractEntryStream(entry, body.compressedData, body.uncompressedSize)
     if (!options?.verifyCrc || !body.expectedCrc) return stream
-    // A table is consumed in full before any row is returned. Preserve the
+    // A complete part is consumed in full before any row is returned. Preserve the
     // buffered checksum guarantee without retaining decompressed chunks.
     let state = CRC32_INIT
     let hasData = false

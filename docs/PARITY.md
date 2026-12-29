@@ -137,13 +137,10 @@ turned into a string at all, however much memory the machine has.
 Instrument logs at Excel's row limit reach it: in a corpus of ~600, 14
 workbooks had a worksheet part between 588 MB and 1.13 GB. See #503.
 
-**`readXlsx` reads a worksheet part of any size.** When the part is over
-the ceiling it is parsed from the ZIP entry's stream instead of from a
-string, by the same SAX handlers the buffered parse uses — so the `Sheet`
-is the same `Sheet`, and no option selects between them. Which path runs
-is decided from the size the ZIP declares, before anything is
-decompressed; when the ZIP declares no size, the buffered read runs and
-the ceiling error it raises is the signal to retry as a stream.
+**`readXlsx` parses large worksheets incrementally.** The current
+threshold is 8 MiB of declared uncompressed XML. Smaller parts use the
+same SAX handlers with a single string. An unknown size takes the
+buffered path first and retries as a stream on a string length error.
 
 **Both XLSX readers also parse shared strings incrementally.** They keep
 the indexed values for later cell references, so memory still grows with
@@ -169,12 +166,9 @@ Two things this does not do:
 
 Two trades worth knowing:
 
-- The streaming ZIP path has no whole entry to check, so a worksheet read
-  this way is **not CRC-32 verified**. That is the same trade
-  `streamXlsxRows` has always made. It is bounded on the way in — a
-  declared size the compressed body could not have produced (DEFLATE tops
-  out at 1032:1) is not believed, so a small entry cannot claim to be
-  enormous and skip the checksum that way.
+- `readXlsx` verifies a supplied nonzero CRC-32 for a nonempty worksheet
+  even when parsing in chunks. `streamXlsxRows` can stop early, so it
+  does not verify the worksheet checksum.
 - A truncated part is still an error. The row streamers have no error
   contract for one — they drop the unfinished construct and let the
   caller notice the missing rows — but the worksheet reader asks the

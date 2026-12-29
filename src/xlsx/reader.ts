@@ -21,7 +21,7 @@ import type {
   TimelineCache,
   ChartAnchor,
 } from "../_types"
-import { decodePart, isPartTooLargeToDecode, MAX_STRING_LENGTH } from "../_decode"
+import { decodePart, isPartTooLargeToDecode } from "../_decode"
 import { parsePersons, parseThreadedComments } from "./threaded-comments-reader"
 import { parseExternalLink } from "./external-link-reader"
 import { assembleCellImages, parseCellImages, REL_CELL_IMAGES } from "./cell-images-reader"
@@ -56,39 +56,11 @@ function decodeUtf8(data: Uint8Array, path = "(unknown)"): string {
   return decodePart(data, path)
 }
 
-/**
- * Read one worksheet part into a `Sheet`, whatever size it is.
- *
- * A worksheet over V8's 0x1fffffe8-character ceiling cannot be turned
- * into a string at all, so buffering it and parsing the string — what
- * this did until #503 — could not work however much memory the machine
- * had. `readXlsx` threw on eleven of the twelve workbooks over 100 MB in
- * a corpus of ~600 instrument exports; the largest worksheet part in it
- * is 589 MB.
- *
- * The part is parsed from the ZIP entry's stream instead, by the same
- * handlers the buffered parse uses (`parseWorksheetStream`), so there is
- * no second model-building path to keep in step.
- *
- * Which path is taken is not the caller's business — the ceiling is an
- * implementation limit of a decoder, not a property of the workbook, and
- * an option to work around it would only make every caller who meets one
- * of these files handle it themselves. So it is decided here:
- *
- *  - The declared size settles it before anything is decompressed. It is
- *    a *byte* count against a *character* ceiling, so a multibyte part
- *    can be sent to the streaming path that the buffered one would have
- *    managed. That costs nothing: same handlers, same `Sheet`.
- *  - When the ZIP declares no size, the buffered path runs and the
- *    ceiling error it raises is the signal to retry as a stream. That
- *    pays for the decompression twice, which is why it is the fallback
- *    and not the rule.
- *
- * One difference is worth knowing about: the streaming ZIP path does not
- * verify CRC-32 (it has no whole entry to check), so a part read this way
- * is not checked for corruption the way a buffered one is. That is the
- * same trade `streamXlsxRows` has always made.
- */
+// Keep the synchronous SAX fast path for small sheets. Large sheets no
+// longer need a full inflated buffer and a decoded string alongside rows.
+// A complete worksheet read can verify the checksum incrementally.
+const BUFFERED_SHEET_BYTES = 8 * 1024 * 1024
+
 async function readWorksheet(
   zip: ZipReader,
   wsPath: string,
@@ -96,7 +68,7 @@ async function readWorksheet(
   ctx: WorksheetContext,
 ): Promise<Sheet> {
   const declared = zip.declaredSize(wsPath)
-  if (declared === undefined || declared <= MAX_STRING_LENGTH) {
+  if (declared === undefined || declared <= BUFFERED_SHEET_BYTES) {
     try {
       return parseWorksheet(decodeUtf8(await zip.extract(wsPath), wsPath), name, ctx)
     } catch (error) {
@@ -107,7 +79,7 @@ async function readWorksheet(
       if (!isPartTooLargeToDecode(error)) throw error
     }
   }
-  return parseWorksheetStream(zip.extractStream(wsPath), name, ctx)
+  return parseWorksheetStream(zip.extractStream(wsPath, { verifyCrc: true }), name, ctx)
 }
 
 // ── Main Reader ──────────────────────────────────────────────────────
