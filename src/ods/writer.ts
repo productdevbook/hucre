@@ -631,8 +631,15 @@ function groupNamedRanges(ranges: NamedRange[] | undefined) {
   const groups = new Map<string | undefined, string[]>()
   for (const named of ranges ?? []) {
     const owner = named.scope ? rangeLocator(named.scope) : undefined
-    const address = excelRangeToOdsAddress(named.range, owner)
-    if (!address) continue
+    const target = excelRangeToOdsAddress(named.range, owner)
+    if (!target) continue
+    // ODF §19.597.8 requires a base whenever either endpoint is relative.
+    // Scope and target may point to different sheets.
+    const locator = owner ?? target.locator
+    const base =
+      named.baseCell && !named.baseCell.includes(":")
+        ? excelRangeToOdsAddress(named.baseCell, locator)?.address
+        : undefined
     let children = groups.get(named.scope)
     if (!children) {
       children = []
@@ -641,10 +648,9 @@ function groupNamedRanges(ranges: NamedRange[] | undefined) {
     children.push(
       xmlSelfClose("table:named-range", {
         "table:name": named.name,
-        "table:cell-range-address": address,
-        // ODF §19.597.8 requires a base for relative addresses. The
-        // model has no active cell, so anchor local names at their sheet's A1.
-        "table:base-cell-address": owner ? `${owner}.$A$1` : undefined,
+        "table:cell-range-address": target.address,
+        "table:base-cell-address":
+          base ?? (owner || target.relative ? `${locator}.$A$1` : undefined),
       }),
     )
   }
@@ -657,7 +663,7 @@ function appendNames(children: string[], names?: string[]): void {
 }
 
 /** `Sheet1!$A$1:$B$2` -> `$Sheet1.$A$1:$Sheet1.$B$2`, or undefined. */
-function excelRangeToOdsAddress(range: string, owner?: string): string | undefined {
+function excelRangeToOdsAddress(range: string, owner?: string) {
   const match =
     /^(?:(?:'([^']*(?:''[^']*)*)'|([A-Za-z_][\w.]*))!)?(\$?[A-Z]{1,3}\$?\d+)(?::(\$?[A-Z]{1,3}\$?\d+))?$/.exec(
       range.trim(),
@@ -668,7 +674,12 @@ function excelRangeToOdsAddress(range: string, owner?: string): string | undefin
   const locator = sheet ? rangeLocator(sheet) : owner
   if (!locator) return undefined
   const start = `${locator}.${match[3]}`
-  return match[4] ? `${start}:${locator}.${match[4]}` : start
+  const absolute = /^\$[A-Z]+\$\d+$/
+  return {
+    address: match[4] ? `${start}:${locator}.${match[4]}` : start,
+    locator,
+    relative: !absolute.test(match[3]!) || (match[4] !== undefined && !absolute.test(match[4])),
+  }
 }
 
 function rangeLocator(sheet: string): string {

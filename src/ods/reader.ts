@@ -532,8 +532,28 @@ function readNamedRanges(parent: XmlElement, out: NamedRange[], scope?: string):
     if (!name || !address) continue
 
     const range = odsAddressToExcelRange(address)
-    if (range) out.push(scope === undefined ? { name, range } : { name, range, scope })
+    if (!range) continue
+    const named: NamedRange = { name, range }
+    if (scope !== undefined) named.scope = scope
+    const base = child.attrs["table:base-cell-address"]
+    if (base && !base.includes(":")) {
+      // §19.590 permits the dollar signs on this absolute address to be omitted.
+      const cell = odsAddressToExcelRange(base)?.replace(/!\$?([A-Z]+)\$?(\d+)$/, "!$$$1$$$2")
+      // Calc emits A1 even for fully absolute names. Relative coordinates
+      // need the sheet too if an explicit base differs from our default.
+      if (cell) {
+        const owner = scope ? sheetQualifier(scope) : range.slice(0, range.lastIndexOf("!"))
+        const absolute = /!\$[A-Z]+\$\d+(?::\$[A-Z]+\$\d+)?$/.test(range)
+        if (!cell.endsWith("!$A$1") || (!absolute && cell !== `${owner}!$A$1`))
+          named.baseCell = cell
+      }
+    }
+    out.push(named)
   }
+}
+
+function sheetQualifier(sheet: string): string {
+  return /^[A-Za-z_][\w.]*$/.test(sheet) ? sheet : `'${sheet.replace(/'/g, "''")}'`
 }
 
 /** `$Sheet1.$A$1:$Sheet1.$B$2` -> `Sheet1!$A$1:$B$2`, or undefined. */
@@ -544,8 +564,7 @@ function odsAddressToExcelRange(address: string): string | undefined {
   if (!a) return undefined
 
   const sheet = a[1] !== undefined ? a[1].replace(/''/g, "'") : a[2]!
-  // Quote the sheet the way Excel does when it is not a bare identifier.
-  const qualifier = /^[A-Za-z_][\w.]*$/.test(sheet) ? sheet : `'${sheet.replace(/'/g, "''")}'`
+  const qualifier = sheetQualifier(sheet)
 
   if (end === undefined) return `${qualifier}!${a[3]}`
   const b = half.exec(end)

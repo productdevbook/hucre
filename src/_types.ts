@@ -579,6 +579,12 @@ export interface NamedRange {
   range: string
   /** Scope: undefined = workbook level, string = sheet name */
   scope?: string
+  /**
+   * ODS base for relative range coordinates, e.g. `'My Sheet'!$C$5`.
+   * Defaults to A1 of the owning sheet or, for a workbook name, the
+   * referenced sheet. The ODS reader omits redundant default bases.
+   */
+  baseCell?: string
   comment?: string
   /** Hidden from the Name Manager (`hidden="1"`); the name still resolves in formulas. */
   hidden?: boolean

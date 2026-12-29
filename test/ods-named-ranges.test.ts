@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import { writeOds } from "../src/ods/writer"
 import { readOds } from "../src/ods/reader"
 import { ZipReader } from "../src/zip/reader"
+import { ZipWriter } from "../src/zip/writer"
 
 // ═══════════════════════════════════════════════════════════════════════
 // Named ranges were dropped on the way into ODS and never read back out.
@@ -115,6 +116,65 @@ describe("a named range survives ODS", () => {
     expect((await readOds(bytes)).namedRanges).toEqual([
       { name: "Offset", range: "'My Sheet'!B2:C3", scope: "My Sheet" },
     ])
+  })
+
+  it("preserves non-A1 bases for workbook and sheet-local relative ranges after an edit", async () => {
+    // ODF 1.3 Part 3 §19.590 and §19.597.8. The base is a single absolute
+    // cell independent of the range target and the name's scope.
+    const zip = new ZipWriter()
+    const enc = new TextEncoder()
+    zip.add("mimetype", enc.encode("application/vnd.oasis.opendocument.spreadsheet"), {
+      compress: false,
+    })
+    zip.add(
+      "content.xml",
+      enc.encode(
+        `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" ` +
+          `xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"><office:body><office:spreadsheet>` +
+          `<table:table table:name="Data"><table:table-row><table:table-cell office:value-type="float" office:value="1"/></table:table-row>` +
+          `<table:named-expressions><table:named-range table:name="Offset" table:cell-range-address="$Data.B$2:$Data.$C3" ` +
+          `table:base-cell-address="$'O''Brien.2'.$D$7"/></table:named-expressions></table:table>` +
+          `<table:table table:name="O'Brien.2"><table:table-row><table:table-cell/></table:table-row></table:table>` +
+          `<table:named-expressions><table:named-range table:name="Offset" table:cell-range-address="$'O''Brien.2'.F3" ` +
+          `table:base-cell-address="Data.C5"/></table:named-expressions>` +
+          `</office:spreadsheet></office:body></office:document-content>`,
+      ),
+    )
+    const bytes = await zip.build()
+    const expected = [
+      { name: "Offset", range: "'O''Brien.2'!F3", baseCell: "Data!$C$5" },
+      { name: "Offset", range: "Data!B$2:$C3", scope: "Data", baseCell: "'O''Brien.2'!$D$7" },
+    ]
+    const book = await readOds(bytes)
+    expect(book.namedRanges).toEqual(expected)
+    expect((await readOds(bytes, { sheets: [1] })).namedRanges).toEqual(expected)
+    book.sheets[0]!.rows[0]![0] = 9
+    const saved = await writeOds({
+      sheets: book.sheets.map(({ name, rows }) => ({ name, rows })),
+      namedRanges: book.namedRanges,
+    })
+    const xml = await contentXml(saved)
+    expect(xml).toContain('table:base-cell-address="$Data.$C$5"')
+    expect(xml).toContain('table:base-cell-address="$&apos;O&apos;&apos;Brien.2&apos;.$D$7"')
+    expect((await readOds(saved)).namedRanges).toEqual(expected)
+  })
+
+  it("keeps an explicit A1 base on another sheet for relative coordinates", async () => {
+    const namedRanges = [
+      { name: "Offset", range: "Data!$B$2:C3", baseCell: "'My Sheet'!$A$1" },
+      { name: "Offset", range: "Data!C3", scope: "My Sheet", baseCell: "Data!$A$1" },
+    ]
+    const bytes = await writeOds({ sheets: SHEETS, namedRanges })
+    expect((await readOds(bytes)).namedRanges).toEqual(namedRanges)
+  })
+
+  it("defaults a relative workbook range to A1 of the referenced sheet", async () => {
+    const namedRanges = [{ name: "Offset", range: "'My Sheet'!$B$2:C3" }]
+    const bytes = await writeOds({ sheets: SHEETS, namedRanges })
+    expect(await contentXml(bytes)).toContain(
+      'table:base-cell-address="$&apos;My Sheet&apos;.$A$1"',
+    )
+    expect((await readOds(bytes)).namedRanges).toEqual(namedRanges)
   })
 
   it("does not promote a missing sheet's local range to a workbook name", async () => {
