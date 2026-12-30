@@ -65,8 +65,11 @@ To reproduce locally, build both checkouts and run
 `write.mjs` — 12 columns of mixed text, number and date, through each of
 the three XLSX write paths.
 
-`csv.mjs` — CSV and NDJSON reads and writes, 100,000 rows × 12 columns of text,
-numbers and dates. `node bench/csv.mjs <scenario> <mixed|quoted> [rows]`, with
+`csv.mjs` — CSV and NDJSON reads and writes, 100,000 rows × 12 columns by
+default. Each row has four text fields, four numbers and four UTC timestamps.
+Timestamps advance by 61.234 seconds per row and differ by nine days between date columns.
+Read fixtures use the same generator and are cached under `timestamps-*`.
+`node bench/csv.mjs <scenario> <mixed|quoted> [rows]`, with
 the scenarios `parseCsv`, `streamCsvRows`, `writeCsv`, `writeCsvStream`,
 `streamNdjsonRows` and `writeNdjsonStream`. The `quoted` fixture puts commas,
 quotes and a newline in every text field.

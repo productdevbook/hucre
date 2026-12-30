@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { parseCsv, parseCsvObjects, detectDelimiter, stripBom } from "../src/csv/index"
+import { scanRecord } from "../src/csv/reader"
+import { InvalidArgumentError } from "../src/errors"
 
 describe("stripBom", () => {
   it("should strip UTF-8 BOM", () => {
@@ -413,4 +415,10 @@ describe("parseCsv", () => {
     // Should complete in under 1 second (generous limit)
     expect(elapsed).toBeLessThan(1000)
   })
+})
+
+it("rejects an empty delimiter before appending any fields", () => {
+  const row: string[] = []
+  Object.freeze(row)
+  expect(() => scanRecord("a", 0, "", '"', '"', row)).toThrow(InvalidArgumentError)
 })

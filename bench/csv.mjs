@@ -2,6 +2,7 @@
 //
 //   node bench/csv.mjs [scenario] [fixture] [rows]
 //
+// Each row has four text fields, four numbers and four distinct UTC timestamps.
 // One scenario per process. Read fixtures are written by the parent and
 // read by a child, so the read's peak RSS is not the write's.
 
@@ -39,7 +40,7 @@ function makeRow(i) {
         ? makeText(i, c)
         : c % 3 === 1
           ? i * c
-          : new Date(Date.UTC(2024, 0, 1 + (i % 28))),
+          : new Date(1_700_000_000_000 + i * 61_234 + c * 3 * 86_400_000),
     )
   }
   return row
@@ -77,7 +78,7 @@ async function fixturePath() {
   const dir = fileURLToPath(new URL("./.fixtures/", import.meta.url))
   mkdirSync(dir, { recursive: true })
   const ndjson = scenario === "streamNdjsonRows"
-  const path = `${dir}${fixture}-${rowCount}.${ndjson ? "ndjson" : "csv"}`
+  const path = `${dir}timestamps-${fixture}-${rowCount}.${ndjson ? "ndjson" : "csv"}`
   if (!existsSync(path)) {
     if (ndjson) {
       const stream = writeNdjsonStream(makeRows(), { columns: HEADERS })

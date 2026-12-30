@@ -82,3 +82,51 @@ describe("CSV dateFormat", () => {
     expect(await drain(writeCsvStream([[AT]], { dateFormat: format }))).toBe(expected)
   })
 })
+
+it("quotes repeated dates and observes changes to the timestamp and ISO method", async () => {
+  const date = new Date(0)
+  function* rows() {
+    yield [date, new Date(0)]
+    date.setTime(1)
+    yield [date]
+    date.toISOString = () => 'a"b'
+    yield [date]
+    date.setTime(NaN)
+    yield [date]
+  }
+  const lines = [
+    '"1970-01-01T00:00:00.000Z"-"1970-01-01T00:00:00.000Z"',
+    '"1970-01-01T00:00:00.001Z"',
+    '"a""b"',
+    "",
+  ]
+  expect(await drain(writeCsvStream(rows(), { delimiter: "-" }))).toBe(lines.join("\r\n"))
+})
+
+it("preserves the ISO method of subclasses and ignores unrelated calendar overrides", () => {
+  class CustomDate extends Date {
+    override toISOString() {
+      return "custom,date"
+    }
+  }
+  const date = new Date(-1)
+  date.getUTCMonth = () => 6
+  const disguised = new Date(0)
+  disguised.getTime = () => 2
+  expect(writeCsv([[new CustomDate(0), date, disguised]])).toBe(
+    '"custom,date",1969-12-31T23:59:59.999Z,1970-01-01T00:00:00.000Z',
+  )
+})
+
+it("matches native ISO output across year boundaries and before the epoch", () => {
+  const values = [
+    new Date(-8640000000000000),
+    new Date("0000-01-01T00:00:00.000Z"),
+    new Date("1000-01-01T00:00:00.000Z"),
+    new Date(-86400001),
+    new Date(-1),
+    new Date("9999-12-31T23:59:59.999Z"),
+    new Date(8640000000000000),
+  ]
+  expect(writeCsv([values])).toBe(values.map((date) => date.toISOString()).join(","))
+})

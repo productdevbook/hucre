@@ -4,6 +4,7 @@
 import type { CellValue, SpreadsheetStreamWriter } from "../_types"
 import { InvalidArgumentError, ParseError } from "../errors"
 import { flattenValue, reviveDates, type FlattenOptions } from "./flatten"
+import { isoDate } from "../_iso"
 import { unflattenRow } from "./unflatten"
 
 const TEXT_ENCODER = new TextEncoder()
@@ -319,6 +320,16 @@ export function writeNdjsonStream(
   })
 }
 
+const { toJSON, toISOString, valueOf, [Symbol.toPrimitive]: toPrimitive } = Date.prototype
+
+function plainDate(value: CellValue): boolean {
+  return (
+    value instanceof Date &&
+    Object.getPrototypeOf(value) === Date.prototype &&
+    Reflect.ownKeys(value).length === 0
+  )
+}
+
 /** Serialize rows into ~64 KB encoded chunks, pulling lazily. */
 async function* ndjsonStreamChunks(
   rows: AsyncIterable<NdjsonStreamRow> | Iterable<NdjsonStreamRow>,
@@ -332,6 +343,7 @@ async function* ndjsonStreamChunks(
   const CHUNK_BYTES = 64 * 1024
   let pending: string[] = []
   let pendingBytes = 0
+  const dateKeys: string[] = []
 
   for await (const row of rows) {
     let object: Record<string, CellValue>
@@ -344,7 +356,30 @@ async function* ndjsonStreamChunks(
         )
       }
       object = {}
-      for (let i = 0; i < columns.length; i++) object[columns[i]!] = row[i] ?? null
+      dateKeys.length = 0
+      for (let i = 0; i < columns.length; i++) {
+        const key = columns[i]!
+        const value = row[i] ?? null
+        object[key] = value
+        if (value !== null && typeof value === "object") dateKeys.push(key)
+      }
+      // A custom serializer can mutate a later date, so leave that entire row to JSON.stringify.
+      if (
+        !unflatten &&
+        dateKeys.length &&
+        Date.prototype.toJSON === toJSON &&
+        Date.prototype.toISOString === toISOString &&
+        Date.prototype.valueOf === valueOf &&
+        Date.prototype[Symbol.toPrimitive] === toPrimitive &&
+        Object.getPrototypeOf(object) === Object.prototype &&
+        dateKeys.every((key) => plainDate(object[key]))
+      ) {
+        for (const key of dateKeys) {
+          const value = object[key]
+          if (!(value instanceof Date)) continue
+          object[key] = Number.isNaN(value.valueOf()) ? null : isoDate(value)
+        }
+      }
     } else {
       object = row
     }
