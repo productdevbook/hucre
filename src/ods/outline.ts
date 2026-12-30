@@ -1,6 +1,16 @@
 // Outline groups, which the model states as a level on each row or column and
 // ODF as nested group elements.
 
+/** As many manual breaks as Excel takes on a sheet, in each direction. */
+export const MAX_BREAKS = 1026
+
+/** Every row or column of a repeated element starts a page, as Calc reads it. */
+export function addBreaks(breaks: number[], start: number, end: number): void {
+  for (let at = Math.max(start, 1); at < end && breaks.length < MAX_BREAKS; at++) {
+    breaks.push(at - 1)
+  }
+}
+
 /** Excel's deepest level. */
 export const MAX_OUTLINE = 7
 

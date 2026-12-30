@@ -985,8 +985,9 @@ on the row or column after the group, where Excel marks it with summaries below
 or right. `outlineProperties` is not stored, so a workbook with summaries above
 or left is written correctly but reads back marked after the group. A
 `collapsed` flag beside no group is dropped. Repeated print rows or columns take
-the level of the first of them, as no group can start among them. A break on a
-repeated run of rows is read once.
+the level of the first of them, as no group can start among them. As in Calc, every row or column of
+an element repeated under a break style starts a page; up to 1026 manual breaks
+are read in each direction, as many as Excel takes.
 
 Panes are Calc's view state in `settings.xml`. A split position is stored in
 whole pixels, so twips come back as a multiple of 15, and a sheet with both a

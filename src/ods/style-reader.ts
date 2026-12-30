@@ -13,7 +13,7 @@ import type {
 import { cloneFont } from "../_style"
 import type { XmlElement } from "../xml/parser"
 import { MAX_COL_INDEX, MAX_REPEAT_COUNT, MAX_ROW_INDEX } from "../limits"
-import { MAX_OUTLINE } from "./outline"
+import { addBreaks, MAX_OUTLINE } from "./outline"
 import { INDENT_POINTS } from "./style-writer"
 import { charsFromLength, pointsFromLength } from "./units"
 
@@ -519,7 +519,7 @@ export function readColumns(
     const name = column.attrs["table:default-cell-style-name"]
     const style = name === undefined || name === "Default" ? undefined : styles?.get(name)
     const level = Math.min(outline.level, MAX_OUTLINE)
-    if (layout?.breakBefore && start > 0) colBreaks.push(start - 1)
+    if (layout?.breakBefore) addBreaks(colBreaks, start, end)
     // The summary column follows its group, which is where Excel marks it.
     const collapsed = outline.closed
     outline.closed = false

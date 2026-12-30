@@ -32,7 +32,7 @@ import {
   type Segment,
 } from "./content"
 import { odsFormulaToExcel } from "./formula"
-import { MAX_OUTLINE } from "./outline"
+import { addBreaks, MAX_OUTLINE } from "./outline"
 import { MAX_COL_INDEX, MAX_ROW_INDEX, MAX_TOTAL_CELLS } from "../limits"
 import {
   isHidden,
@@ -575,8 +575,9 @@ function createContentReader(
         if (height !== undefined || hidden || level || cellStyle) {
           rowRuns.push({ start, count, height, hidden, level, style: cellStyle })
         }
-        // A break repeated over a run is kept once, where the run starts.
-        if (layout?.breakBefore && start > 0 && start <= MAX_ROW_INDEX) rowBreaks.push(start - 1)
+        if (layout?.breakBefore) {
+          addBreaks(rowBreaks, start, Math.min(start + count, MAX_ROW_INDEX + 1))
+        }
       }
       if (rowBreaks.length) sheet.rowBreaks = rowBreaks
       let rowDefs = toRowDefs(rowRuns, rows.length, maxRowsLimit, budget)
