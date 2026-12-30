@@ -56,7 +56,7 @@ function conditionOf(dv: DataValidation, translateFormula: Translate): string | 
   if (type === "list") {
     let values = dv.values
     if (!values?.length && formula1?.startsWith('"') && formula1.endsWith('"')) {
-      values = formula1.slice(1, -1).split(",")
+      values = formula1.slice(1, -1).replaceAll('""', '"').split(",")
     }
     if (values?.length) return `of:cell-content-is-in-list(${values.map(quote).join(";")})`
     return formula1 === undefined ? undefined : `of:cell-content-is-in-list(${toOds(formula1)})`

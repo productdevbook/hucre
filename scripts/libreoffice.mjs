@@ -415,6 +415,7 @@ async function checkOdsViewsAndContent() {
   const validations = [
     { type: "list", values: ["a", "b"], allowBlank: true, range: "A3:A10" },
     { type: "list", formula1: "$A$1:$B$1", range: "B3" },
+    { type: "list", values: ['say "hi"', "b"], range: "B4" },
     {
       type: "whole",
       operator: "between",

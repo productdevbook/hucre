@@ -1885,7 +1885,7 @@ function buildDataValidation(
       if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
         // Quoted list — parse into values array
         const inner = trimmed.slice(1, -1)
-        dv.values = inner.split(",")
+        dv.values = inner.replaceAll('""', '"').split(",")
       } else {
         // Formula reference (e.g. Sheet2!$A$1:$A$10)
         dv.formula1 = formula1Text

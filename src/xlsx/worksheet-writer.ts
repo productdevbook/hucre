@@ -1243,7 +1243,7 @@ function serializeDataValidations(validations: DataValidation[]): string {
 
     if (dv.type === "list" && dv.values && dv.values.length > 0) {
       // List with explicit values: formula1 is quoted, comma-separated
-      const quotedList = `"${dv.values.join(",")}"`
+      const quotedList = `"${dv.values.join(",").replaceAll('"', '""')}"`
       children.push(xmlElement("formula1", undefined, xmlEscape(quotedList)))
     } else if (dv.formula1 !== undefined) {
       // Same stored form as a cell formula: `_xlfn.` on newer functions (#597).

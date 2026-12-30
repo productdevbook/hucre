@@ -691,6 +691,12 @@ measured. `insertColumns`, `deleteColumns` and `hideColumns` operate on
 `columns` only and leave `columnRanges` alone; `cloneSheet` copies it. XLSX
 only: `readOds`, `readXls` and `readXlsb` ignore the option.
 
+### A list validation value cannot hold a comma in XLSX
+
+XLSX stores `values` as one quoted literal with "," between the entries and
+has no escape for a comma inside one, so such a value is written as two. ODS
+keeps it.
+
 ### A `<dataValidation>` with no `type` reads as `type: "none"`
 
 `type` is optional in the schema and defaults to `none` (§18.3.1.32), which
