@@ -880,8 +880,26 @@ freeze and a split keeps the freeze.
 
 A validation is read as the area of the cells that name it, in the order
 declared, with `allowBlank` following ODF's default of true. A condition
-outside the Excel types is dropped. In a validation formula the argument
-separator is translated (`,` to `;`); array constants are left as written.
+outside the Excel types is dropped, and so is a validation with a formula
+that has no translation.
+
+### Formulas
+
+`Cell.formula` is Excel syntax and `table:formula` is OpenFormula; hucre
+translates between them in both directions: argument and array separators,
+references (sheets, whole rows and columns, 3-D ranges), union, intersection,
+and the function names LibreOffice 25.8 uses. What it cannot translate is not
+guessed: the cell keeps its cached value (`value`, or `formulaResult` when
+writing) and no formula.
+
+Without a translation when writing: structured references, external workbook
+references, sheet-scoped names (`Sheet1!name`), spill and implicit
+intersection operators, and functions LibreOffice does not have (`LAMBDA` and
+its helpers, `GROUPBY`, `PIVOTBY`, `REGEX*`, `CUBE*`, `RTD`, among
+others). When reading: external references, `ORG.OPENOFFICE.*` and
+`ORG.LIBREOFFICE.*` functions, and OpenFormula's own `CEILING` and `FLOOR`,
+which round negative numbers differently from Excel's. A function hucre does
+not know passes through by name. The streaming reader yields values only.
 
 A `time` cell reads as XLSX holds the same value: the `Date` of that serial in
 the 1900 system (`PT12H` is 1899-12-31T12:00Z, `PT36H` 1900-01-01T12:00Z), in

@@ -7,7 +7,27 @@ import { xmlElement } from "../xml/writer"
 import type { XmlElement } from "../xml/parser"
 
 /** Translates one formula between the Excel and OpenFormula spellings. */
-type Translate = (formula: string) => string
+type Translate = (formula: string) => string | undefined
+
+/** Carries a formula the other dialect cannot express out of a condition. */
+const UNTRANSLATABLE = Symbol("untranslatable formula")
+
+function required(translate: Translate): (formula: string) => string {
+  return (formula) => {
+    const translated = translate(formula)
+    if (translated === undefined) throw UNTRANSLATABLE
+    return translated
+  }
+}
+
+function unlessUntranslatable<T>(build: () => T): T | null {
+  try {
+    return build()
+  } catch (error) {
+    if (error !== UNTRANSLATABLE) throw error
+    return null
+  }
+}
 
 const COMPARE: Array<[string, ValidationOperator]> = [
   ["<=", "lessThanOrEqual"],
@@ -27,17 +47,10 @@ const CONTENT: Partial<Record<ValidationType, string>> = {
 
 const quote = (value: string) => `"${value.replaceAll('"', '""')}"`
 
-/** Swap the function-argument separator, leaving strings, names and arrays alone. */
-function separators(formula: string, from: "," | ";", to: "," | ";"): string {
-  return formula.replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'|\{[^}]*\}|[,;]/g, (token) =>
-    token === from ? to : token,
-  )
-}
-
 // ── Excel → ODF ─────────────────────────────────────────────────────
 
 function conditionOf(dv: DataValidation, translateFormula: Translate): string | undefined {
-  const toOds = (formula: string) => separators(translateFormula(formula), ",", ";")
+  const toOds = required(translateFormula)
   const { type, formula1, formula2 } = dv
   if (type === "list") {
     let values = dv.values
@@ -67,7 +80,7 @@ function message(
   tag: string,
   attrs: Record<string, string>,
   text: string | undefined,
-  escape: Translate,
+  escape: (text: string) => string,
 ): string {
   const lines = (text ?? "")
     .split("\n")
@@ -120,7 +133,10 @@ export interface ValidationWriter {
   element: () => string
 }
 
-export function createValidationWriter(toOds: Translate, escape: Translate): ValidationWriter {
+export function createValidationWriter(
+  toOds: Translate,
+  escape: (text: string) => string,
+): ValidationWriter {
   const elements: string[] = []
 
   return {
@@ -131,8 +147,9 @@ export function createValidationWriter(toOds: Translate, escape: Translate): Val
         const areas = rectsOf(dv.range, id)
         const first = areas[0]
         if (!first) continue
+        const condition = unlessUntranslatable(() => conditionOf(dv, toOds))
+        if (condition === null) continue
         rects.push(...areas)
-        const condition = conditionOf(dv, toOds)
         const children: string[] = []
         if (dv.showInputMessage || dv.inputTitle || dv.inputMessage) {
           const attrs = {
@@ -221,7 +238,7 @@ function parseCondition(
   condition: string,
   translateFormula: Translate,
 ): Partial<DataValidation> | undefined {
-  const toExcel = (formula: string) => separators(translateFormula(formula), ";", ",")
+  const toExcel = required(translateFormula)
   let text = condition.replace(/^(?:of|oooc|msoxl):/, "").trim()
   if (!text) return { type: "none" }
   const call = (name: string) =>
@@ -378,7 +395,8 @@ export function createValidationReader(
             for (const [name, el] of declared) {
               const list = areas.get(name)
               if (!list) continue
-              const parsed = parseCondition(el.attrs["table:condition"] ?? "", toExcel)
+              const condition = el.attrs["table:condition"] ?? ""
+              const parsed = unlessUntranslatable(() => parseCondition(condition, toExcel))
               if (!parsed) continue
               const range = list
                 .map(({ r1, c1, r2, c2 }) => {

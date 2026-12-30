@@ -345,6 +345,72 @@ function convert(name, bytes, to) {
 // Times, rich text, tab colour and data validation, in both directions: what
 // hucre writes as Calc keeps it, and what Calc writes. Panes are view state,
 // which a headless conversion does not carry, so they are not checked here.
+// Each expected value is worked out by hand from the two rows of numbers
+// and the other sheets. No formula carries a cached value, so Calc computes it.
+const FORMULAS = [
+  ["SUM(A1,B1)", "5"],
+  ["SUM(A1:B2)", "17"],
+  ["SUM(A:A)", "7"],
+  ["SUM(2:2)", "23"],
+  ["SUM(Data!A1:B1)", "300"],
+  ["'My Sheet'!A1", "13"],
+  ["'O''Brien'!$A$1", "17"],
+  ["SUM('Data:My Sheet'!A1)", "113"],
+  ["SUM((A1,B1))", "5"],
+  ["SUM(A1:B2 B1:C3)", "10"],
+  ["INDEX({1,2;3,4},2,1)", "3"],
+  ["-A1^2", "4"],
+  ['"a,b;c"&"q""x"', 'a,b;cq"x'],
+  ["ISNA(#N/A)", "TRUE"],
+  ["SUM(total,2)", "102"],
+  ["IF(A1>=1,TRUE,FALSE)", "TRUE"],
+  ["IF(A1,,2)", "0"],
+  ["SUM(A1:INDEX(B:B,2))", "17"],
+  ["CEILING(-2.5,-2)", "-4"],
+  ["FLOOR(-2.5,-2)", "-2"],
+  ["CONCAT(A1,B1)", "23"],
+  ["IFS(A1>5,1,TRUE,2)", "2"],
+  ["TDIST(1,1,1)", "0.25"],
+  ["_xlfn.F.DIST(1,2,2,TRUE)", "0.5"],
+  ["_xlfn.LET(_xlpm.x,2,_xlpm.x*3)", "6"],
+  ["_xlfn.XLOOKUP(2,A1:C1,A2:C2)", "5"],
+  ['_xlfn.TEXTJOIN(",",TRUE,A1:C1)', "2,3,4"],
+  ['ENCODEURL("a b")', "a%20b"],
+]
+
+async function checkOdsFormulas() {
+  const cells = new Map()
+  const rows = [
+    [2, 3, 4],
+    [5, 7, 11],
+  ]
+  for (const [i, [formula]] of FORMULAS.entries()) {
+    rows.push([])
+    cells.set(`${i + 2},4`, { formula })
+  }
+  const sheets = [
+    { name: "S", rows, cells },
+    { name: "Data", rows: [[100, 200]] },
+    { name: "My Sheet", rows: [[13]] },
+    { name: "O'Brien", rows: [[17]] },
+  ]
+  const namedRanges = [{ name: "total", range: "Data!$A$1" }]
+  const ods = await writeOds({ sheets, namedRanges })
+
+  const csv = convert("formulas.ods", ods, "csv").toString("utf8").split("\n")
+  for (const [i, [formula, expected]] of FORMULAS.entries()) {
+    const got = csv[i + 2].split(",").slice(4).join(",").replace(/^"|"$/g, "").replaceAll('""', '"')
+    deepStrictEqual(got, expected, `Calc computes ${formula}`)
+  }
+
+  const formulasOf = async (bytes) => {
+    const [sheet] = (await readOds(bytes)).sheets
+    return FORMULAS.map((_, i) => sheet.cells?.get(`${i + 2},4`)?.formula)
+  }
+  const written = FORMULAS.map(([formula]) => formula.replace(/_xlfn\.|_xlpm\./g, ""))
+  deepStrictEqual(await formulasOf(convert("formulas.ods", ods, "ods")), written)
+}
+
 async function checkOdsViewsAndContent() {
   const validations = [
     { type: "list", values: ["a", "b"], allowBlank: true, range: "A3:A10" },
@@ -491,6 +557,7 @@ try {
 
   await checkOdsLayoutAndStyles()
   await checkOdsViewsAndContent()
+  await checkOdsFormulas()
   await checkOdsFormulaEdit()
   await checkRelativeOdsNames()
 

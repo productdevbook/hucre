@@ -20,7 +20,7 @@ import { ZipWriter } from "../zip/writer"
 import { validPropertyDate, parseCellKey, validateSheetNames } from "../_validate"
 import { unwrapCellValue } from "../xlsx/hyperlink"
 import { dropIllegalXmlChars, xmlDocument, xmlElement, xmlSelfClose } from "../xml/writer"
-import { replaceA1Ranges, toRanges } from "../cell-utils"
+import { toRanges } from "../cell-utils"
 import { splitInlineCellsInSheets, toCellValues } from "../_inline-cells"
 
 import {
@@ -35,6 +35,7 @@ import {
 } from "./style-writer"
 import { lengthFromChars } from "./units"
 import { viewSettings } from "./settings"
+import { excelFormulaToOds } from "./formula-writer"
 import { createValidationWriter, type SheetValidations } from "./validation"
 
 export { odsEscape }
@@ -175,28 +176,6 @@ function odsSheetLocator(sheet: string | undefined): string {
   return sheet ? `$${sheet}` : ""
 }
 
-/**
- * Convert an Excel-style formula to ODS formula syntax.
- * ODS formulas use `of:=` prefix and `[.A1]` cell references.
- */
-export function excelFormulaToOds(formula: string): string {
-  // Convert cell references like A1, $A$1, A1:B2 to ODS [.A1] notation,
-  // handling ranges (A1:B2 → [.A1:.B2]) and cross-sheet references
-  // (Sheet2!A1 → [$Sheet2.A1]) while leaving function names (LOG10),
-  // string literals ("AB1"), and embedded identifiers untouched.
-  //
-  // The whole reference must be bracketed, sheet included — `Sheet2.[.A1]`
-  // parses as nothing at all and LibreOffice refuses to evaluate the
-  // formula. See #405.
-  const converted = replaceA1Ranges(formula, ({ sheet1, ref1, sheet2, ref2 }) => {
-    const start = `${odsSheetLocator(sheet1)}.${ref1}`
-    // The second half of a range normally omits the sheet — it defaults to
-    // the first half's — and only a 3-D range spells one out.
-    return ref2 ? `[${start}:${odsSheetLocator(sheet2)}.${ref2}]` : `[${start}]`
-  })
-  return dropIllegalXmlChars(`of:=${converted}`)
-}
-
 // ── Cell Serialization ──────────────────────────────────────────────
 
 export interface CellContext {
@@ -318,10 +297,11 @@ export function cellToOds(
     attrs["table:number-rows-spanned"] = String(ctx.rowSpan)
   }
 
-  // Formula
   const formula = ctx?.cellOverride?.formula
   if (formula) {
-    attrs["table:formula"] = excelFormulaToOds(formula)
+    const translated = excelFormulaToOds(formula)
+    if (translated === undefined) value ??= ctx.cellOverride!.formulaResult ?? null
+    else attrs["table:formula"] = translated
   }
 
   // Hyperlink
@@ -641,7 +621,7 @@ function writeContentXml(options: WriteOptions): string {
 
   const styleCollector = createStyleCollector()
   const validations = createValidationWriter(
-    (formula) => excelFormulaToOds(formula).slice("of:=".length),
+    (formula) => excelFormulaToOds(formula)?.slice("of:=".length),
     odsEscape,
   )
   const tableElements: string[] = []

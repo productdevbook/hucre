@@ -31,10 +31,10 @@ import {
   formatOdsDateValue,
   formatOdsTime,
   formatNumberDisplay,
-  excelFormulaToOds,
   odsEscape,
 } from "./writer"
 import { lengthFromChars } from "./units"
+import { excelFormulaToOds } from "./formula-writer"
 
 const encoder = /* @__PURE__ */ new TextEncoder()
 
@@ -216,7 +216,8 @@ function serializeRow(row: OdsWriteRow): string {
  * garbage and which used to make a corrupt file (#364).
  */
 function serializeCell(value: CellValue, formula?: string): string {
-  const attrs = formula ? ` table:formula="${xmlEscapeAttr(excelFormulaToOds(formula))}"` : ""
+  const translated = formula ? excelFormulaToOds(formula) : undefined
+  const attrs = translated ? ` table:formula="${xmlEscapeAttr(translated)}"` : ""
 
   if (value === null || value === undefined) {
     return attrs ? `<table:table-cell${attrs}/>` : "<table:table-cell/>"

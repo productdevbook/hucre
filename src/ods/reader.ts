@@ -23,6 +23,7 @@ import { decodePart } from "../_decode"
 import { parseXml, type XmlElement } from "../xml/parser"
 import { parseRangeFilter } from "../_cell-ref"
 import { clampRepeat, decodeOdsCell, parseOdsDateTime } from "./cell-decoder"
+import { odsFormulaToExcel } from "./formula"
 import { MAX_COL_INDEX, MAX_ROW_INDEX, MAX_TOTAL_CELLS } from "../limits"
 import {
   isHidden,
@@ -153,74 +154,6 @@ function collectText(
     if (text.length > before) result.segments?.push([text.slice(before), font])
   }
   return text
-}
-
-// ── Formula Parsing ─────────────────────────────────────────────────
-
-/** A cell, whole-column or whole-row address, as it appears after the dot. */
-const ODS_ADDRESS = /^\$?(?:[A-Za-z]{1,3}(?:\$?\d+)?|\d+)$/
-
-/**
- * Convert one side of an OpenFormula reference — everything between the
- * brackets, or between the brackets and the `:` — to its Excel spelling.
- * Returns `undefined` when the text is not an address, which is the signal
- * to leave the reference alone rather than mangle it.
- */
-function odsAddressToExcel(part: string): string | undefined {
-  // The separator is the *last* dot: a sheet name may contain one
-  // (`['Q1.2024'.A1]`), an address never does.
-  const dot = part.lastIndexOf(".")
-  if (dot < 0) return undefined
-  const address = part.slice(dot + 1)
-  if (!ODS_ADDRESS.test(address)) return undefined
-
-  let sheet = part.slice(0, dot)
-  // An external reference (`['budget.ods'#$Sheet1.A1]`) has no Excel
-  // spelling this reader can produce — leave the whole thing verbatim.
-  if (sheet.includes("#")) return undefined
-  // `$Sheet1` marks the sheet absolute; Excel has no notation for that, and
-  // a cross-sheet reference never shifts on copy anyway.
-  if (sheet.startsWith("$")) sheet = sheet.slice(1)
-
-  return sheet ? `${sheet}!${address}` : address
-}
-
-/**
- * Convert an ODS formula to Excel-style formula.
- * ODS: "of:=SUM([.A1:.A10])" → "SUM(A1:A10)"
- */
-function odsFormulaToExcel(formula: string): string {
-  // Strip "of:=" or "oooc:=" prefix
-  let f = formula
-  if (f.startsWith("of:=")) f = f.slice(4)
-  else if (f.startsWith("oooc:=")) f = f.slice(6)
-  else if (f.startsWith("=")) f = f.slice(1)
-
-  // Convert [.A1:.B2] → A1:B2, [.A1] → A1, and the cross-sheet forms
-  // LibreOffice writes — [$Sheet2.A1] / [Sheet2.A1] → Sheet2!A1,
-  // [$Sheet2.A1:.B2] → Sheet2!A1:B2. Matching on a literal `[.` (as this
-  // did) decoded only the local forms and left every cross-sheet reference
-  // in the file as raw ODF text. See #405.
-  //
-  // Split on string literals first, as the writer does, so a bracketed
-  // token inside one is left as the text it is.
-  const parts = f.split(/("(?:[^"]|"")*")/)
-  for (let i = 0; i < parts.length; i++) {
-    if (i % 2 === 1) continue
-    parts[i] = parts[i]!.replace(/\[([^\]]*)\]/g, (match, body: string) => {
-      // A sheet name cannot contain `:`, so this only ever splits a range.
-      const halves = body.split(":")
-      if (halves.length > 2) return match
-      const first = odsAddressToExcel(halves[0]!)
-      if (first === undefined) return match
-      if (halves.length === 1) return first
-      const second = odsAddressToExcel(halves[1]!)
-      if (second === undefined) return match
-      return `${first}:${second}`
-    })
-  }
-
-  return parts.join("")
 }
 
 // ── Content XML Parsing ─────────────────────────────────────────────
