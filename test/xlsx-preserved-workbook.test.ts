@@ -317,7 +317,7 @@ describe("saving keeps what belongs to a cell format or a row", () => {
       zip.add(
         path,
         new TextEncoder().encode(
-          path === styles ? xml.replace(/(<cellXfs.*)xfId="1"/s, '$1xfId="99"') : xml,
+          path === styles ? xml.replace(/(<cellXfs.*?)xfId="1"/s, '$1xfId="99"') : xml,
         ),
       )
     const xf = cellXf(await saved(await zip.build()), "A1")
