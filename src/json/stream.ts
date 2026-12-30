@@ -205,19 +205,21 @@ export async function* streamNdjsonRows<
   try {
     while (true) {
       const { value, done } = await reader.read()
-      if (value) {
-        buffer += decoder.decode(value, { stream: true })
-      }
+      // Search only the new text: rescanning a long unfinished line is quadratic.
+      const text = value ? decoder.decode(value, { stream: true }) : ""
+      let start = 0
       let newlineIdx: number
-      while ((newlineIdx = buffer.indexOf("\n")) !== -1) {
-        const line = buffer.slice(0, newlineIdx).replace(/\r$/, "")
-        buffer = buffer.slice(newlineIdx + 1)
+      while ((newlineIdx = text.indexOf("\n", start)) !== -1) {
+        const line = (buffer + text.slice(start, newlineIdx)).replace(/\r$/, "")
+        buffer = ""
+        start = newlineIdx + 1
         lineNumber++
         if (line.trim() === "") continue
         const parsed = tryParseLine(line, lineNumber, options?.onError)
         if (parsed === SKIP) continue
         yield emit(parsed)
       }
+      buffer += text.slice(start)
       if (done) {
         // Flush trailing partial line (no newline)
         buffer += decoder.decode()
