@@ -33,8 +33,9 @@ const style: CellStyle = {
   fill: { type: "pattern", pattern: "solid", fgColor: { rgb: "FFFF00" } },
   border: { top: { style: "thick" }, bottom: { style: "thin" } },
   alignment: { horizontal: "center", vertical: "top", wrapText: true, indent: 2 },
-  // documented as not carried:
   protection: { locked: false },
+  // documented as not carried:
+  quotePrefix: true,
 }
 
 const roundTrip = async (cell: unknown): Promise<CellStyle | undefined> => {
@@ -60,15 +61,20 @@ describe("the facets the README documents", () => {
       top: { style: "thick", color: { rgb: "000000" } },
       bottom: { style: "thin", color: { rgb: "000000" } },
     })
-    expect(back?.alignment).toEqual({ horizontal: "center", vertical: "top", wrapText: true })
+    expect(back?.alignment).toEqual({
+      horizontal: "center",
+      vertical: "top",
+      wrapText: true,
+      indent: 2,
+    })
+    expect(back?.protection).toEqual({ locked: false })
   })
 })
 
 describe("the facets the README says are not carried", () => {
   it("are still not carried — update the README before this test", async () => {
     const back = await roundTrip({ value: 1, style })
-    expect(back?.alignment?.indent).toBeUndefined()
-    expect(back?.protection).toBeUndefined()
+    expect(back?.quotePrefix).toBeUndefined()
   })
 
   it("leave a wholly-unsupported style with no reference at all", async () => {
@@ -76,7 +82,7 @@ describe("the facets the README says are not carried", () => {
     // comes back with nothing rather than with a blank definition. Worth
     // pinning because "the style is there but empty" and "there is no
     // style" behave differently for a caller checking `style !== undefined`.
-    const back = await roundTrip({ value: 1, style: { protection: { locked: false } } })
+    const back = await roundTrip({ value: 1, style: { quotePrefix: true } })
     expect(back).toBeUndefined()
   })
 
@@ -90,8 +96,8 @@ describe("the facets the README says are not carried", () => {
           name: "S",
           rows: [[1, 2]],
           cells: new Map([
-            ["0,0", { value: 1, style: { font: { bold: true }, protection: { locked: false } } }],
-            ["0,1", { value: 2, style: { font: { bold: true }, protection: { hidden: true } } }],
+            ["0,0", { value: 1, style: { font: { bold: true }, quotePrefix: true } }],
+            ["0,1", { value: 2, style: { font: { bold: true }, quotePrefix: false } }],
           ]),
         },
       ] as never,
@@ -99,8 +105,8 @@ describe("the facets the README says are not carried", () => {
     const cells = (await readOds(buf, { readStyles: true })).sheets[0].cells
     expect(cells?.get("0,0")?.style?.font?.bold).toBe(true)
     expect(cells?.get("0,1")?.style?.font?.bold).toBe(true)
-    expect(cells?.get("0,0")?.style?.protection).toBeUndefined()
-    expect(cells?.get("0,1")?.style?.protection).toBeUndefined()
+    expect(cells?.get("0,0")?.style?.quotePrefix).toBeUndefined()
+    expect(cells?.get("0,1")?.style?.quotePrefix).toBeUndefined()
   })
 })
 

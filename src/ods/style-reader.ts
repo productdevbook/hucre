@@ -5,6 +5,7 @@ import type { BorderSide, BorderLineStyle, CellStyle, Color, FontStyle, Sheet } 
 import { cloneFont } from "../_style"
 import type { XmlElement } from "../xml/parser"
 import { MAX_COL_INDEX, MAX_REPEAT_COUNT, MAX_ROW_INDEX } from "../limits"
+import { INDENT_POINTS } from "./style-writer"
 import { charsFromLength, pointsFromLength } from "./units"
 
 function findChild(el: XmlElement, localName: string): XmlElement | undefined {
@@ -45,6 +46,7 @@ const TEXT_ATTRS = [
   "style:text-underline-style",
   "style:text-underline-type",
   "style:text-line-through-style",
+  "style:text-position",
   "fo:color",
 ]
 const CELL_ATTRS = [
@@ -56,8 +58,12 @@ const CELL_ATTRS = [
   "style:text-align-source",
   "style:vertical-align",
   "fo:wrap-option",
+  "style:cell-protect",
+  "style:direction",
+  "style:rotation-angle",
+  "style:shrink-to-fit",
 ]
-const PARAGRAPH_ATTRS = ["fo:text-align"]
+const PARAGRAPH_ATTRS = ["fo:text-align", "fo:margin-left", "style:writing-mode"]
 
 // Only what `toCellStyle` reads is carried down, so a long chain of styles
 // with foreign attributes does not grow with its length.
@@ -141,7 +147,29 @@ function toFont(attrs: Attrs, faces: Map<string, string>): FontStyle | undefined
   const through = attrs["style:text-line-through-style"]
   if (through && through !== "none") font.strikethrough = true
   if (attrs["fo:color"]) font.color = color(attrs["fo:color"])
+  // "super", "sub" or a raise in percent of the font height, then a size.
+  const position = attrs["style:text-position"]?.split(" ")[0] ?? ""
+  if (position === "super" || parseFloat(position) > 0) font.vertAlign = "superscript"
+  else if (position === "sub" || parseFloat(position) < 0) font.vertAlign = "subscript"
   return Object.keys(font).length ? font : undefined
+}
+
+/** Excel's rotation, which has no form for text turned past the vertical. */
+function textRotation(cell: Attrs): number | undefined {
+  if (cell["style:direction"] === "ttb") return 255
+  const angle = Math.round(Number(cell["style:rotation-angle"] ?? 0)) % 360
+  if (angle > 0 && angle <= 90) return angle
+  if (angle >= 270) return 450 - angle
+}
+
+/** Only what differs from the default, a locked cell that shows its formula. */
+function cellProtection(value: string | undefined): CellStyle["protection"] {
+  if (value === undefined) return
+  const tokens = value.split(" ")
+  const hidden = tokens.includes("formula-hidden") || value === "hidden-and-protected"
+  const locked = tokens.includes("protected") || value === "hidden-and-protected"
+  if (locked && !hidden) return
+  return { ...(!locked && { locked }), ...(hidden && { hidden }) }
 }
 
 function toCellStyle(
@@ -184,7 +212,18 @@ function toCellStyle(
   if (vertical === "top" || vertical === "bottom") alignment.vertical = vertical
   else if (vertical === "middle") alignment.vertical = "center"
   if (cell["fo:wrap-option"] === "wrap") alignment.wrapText = true
+  if (cell["style:shrink-to-fit"] === "true") alignment.shrinkToFit = true
+  const rotation = textRotation(cell)
+  if (rotation) alignment.textRotation = rotation
+  const margin = pointsFromLength(paragraph["fo:margin-left"]) ?? 0
+  const indent = Math.min(250, Math.round(margin / INDENT_POINTS))
+  if (indent > 0) alignment.indent = indent
+  const mode = paragraph["style:writing-mode"]
+  if (mode === "lr-tb") alignment.readingOrder = "ltr"
+  else if (mode === "rl-tb") alignment.readingOrder = "rtl"
   if (Object.keys(alignment).length) style.alignment = alignment
+  const protection = cellProtection(cell["style:cell-protect"])
+  if (protection) style.protection = protection
 
   const numFmt = numberFormats.get(dataStyle!)
   if (numFmt) style.numFmt = numFmt
@@ -275,6 +314,7 @@ export function parseCellStyles(doc: XmlElement, stylesDoc: XmlElement | undefin
       if (attrs["fo:font-style"]) delete font.italic
       if (attrs["style:text-underline-style"]) delete font.underline
       if (attrs["style:text-line-through-style"]) delete font.strikethrough
+      if (attrs["style:text-position"]) delete font.vertAlign
       return Object.assign(font, toFont(attrs, faces))
     },
   }

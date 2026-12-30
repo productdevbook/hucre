@@ -946,7 +946,8 @@ references), merges, hyperlinks on any cell type,
 rich text runs (read only with `readStyles`), multi-section number formats, document properties (six fields), column
 widths, row heights, hidden rows, columns and sheets, and these cell style
 facets: font name, size, colour, bold, italic, underline, strikethrough,
-background colour, borders (diagonals included), horizontal and vertical
+superscript and subscript, indent, rotation, shrink to fit, reading direction,
+locked and hidden, background colour, borders (diagonals included), horizontal and vertical
 alignment, wrap and number format. Also frozen and split panes, tab colour,
 data validation, auto filter, page setup, headers and footers, pictures,
 conditional formatting and sheet protection.
@@ -954,8 +955,7 @@ conditional formatting and sheet protection.
 Not carried in **either** direction: row and column formats as such
 (`RowDef.style`, `ColumnDef.style`; the reader applies ODF column and row
 default styles to cells), default row height and column width, outline
-levels, auto width, superscript and subscript, indent, text rotation, shrink
-to fit, reading direction, cell protection, the other sheet view settings,
+levels, auto width, the other sheet view settings,
 tables, background and in-cell pictures and page breaks. The two streaming
 writers carry no panes, tab colour, validation, auto filter, page setup,
 pictures, conditional formatting or protection.
@@ -1035,8 +1035,19 @@ saves a legacy hash as its SHA-1, which reads as `algorithmName:
 "SHA-1(legacy-hash-excel)"`; hucre writes it back to ODS unchanged, but no XLSX
 reader can verify it. Of the allowed actions only selecting locked and unlocked
 cells and inserting and deleting rows and columns are carried, in Calc's
-`loext:table-protection`. Cell protection is not, so every cell of a protected
-sheet is locked.
+`loext:table-protection`. Cells are locked unless their style's
+`protection` says otherwise.
+
+### Cell style facets
+
+Indent (in steps of 10px, Calc's), text rotation, shrink to fit, reading
+direction, superscript and subscript, and locked and hidden cells are carried,
+with `readStyles`. ODF's default states are read as absent: `locked: true`,
+`hidden: false`, `readingOrder: "context"` and rotation 0. ODF text turned past
+the vertical (91° to 269°) has no Excel form and is dropped, and
+`hidden-and-protected`, which hides a cell's content as well as its formula,
+reads as `hidden`. Calc has no cell-wide superscript or subscript: LibreOffice
+drops it from a cell style and keeps it on a rich text run.
 
 ### Formulas
 

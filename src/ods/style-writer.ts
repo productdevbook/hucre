@@ -1,7 +1,14 @@
 // ODF automatic styles: cell and text formats, data styles, and the column,
 // row and table properties.
 
-import type { BorderLineStyle, BorderSide, CellStyle, Color, FontStyle } from "../_types"
+import type {
+  BorderLineStyle,
+  BorderSide,
+  CellProtection,
+  CellStyle,
+  Color,
+  FontStyle,
+} from "../_types"
 import {
   dropIllegalXmlChars,
   xmlElement,
@@ -603,6 +610,9 @@ function fontTextProps(font: FontStyle | undefined): Record<string, string> {
     props["style:text-underline-color"] = "font-color"
   }
   if (font.strikethrough) props["style:text-line-through-style"] = "solid"
+  if (font.vertAlign) {
+    props["style:text-position"] = font.vertAlign === "superscript" ? "super 58%" : "sub 58%"
+  }
   const color = odsColor(font.color)
   if (color) props["fo:color"] = color
   return props
@@ -618,13 +628,30 @@ const TEXT_ALIGN: Partial<Record<string, string>> = {
   distributed: "justify",
 }
 
+/** One Excel indent level as Calc measures it: 10px. */
+export const INDENT_POINTS = 7.5
+
+/** What differs from a cell that states nothing: locked and showing its formula. */
+function cellProtect({ locked = true, hidden = false }: CellProtection): string {
+  if (!hidden) return locked ? "protected" : "none"
+  return locked ? "protected formula-hidden" : "formula-hidden"
+}
+
 /** The property elements of a cell style, empty when nothing shows. */
 function cellStyleChildren(style: CellStyle): string[] {
   const cell: Record<string, string> = {}
   const background = style.fill?.type === "pattern" && odsColor(style.fill.fgColor)
   if (background) cell["fo:background-color"] = background
 
-  const { border, alignment } = style
+  const { border, alignment, protection } = style
+  if (protection) cell["style:cell-protect"] = cellProtect(protection)
+  if (alignment?.shrinkToFit) cell["style:shrink-to-fit"] = "true"
+  const rotation = alignment?.textRotation
+  // 255 is Excel's stacked text; above 90 it turns clockwise.
+  if (rotation === 255) cell["style:direction"] = "ttb"
+  else if (rotation && rotation > 0 && rotation <= 180) {
+    cell["style:rotation-angle"] = String(rotation <= 90 ? rotation : 450 - rotation)
+  }
   const line = (side: BorderSide) =>
     `${BORDER_LINES[side.style]} ${odsColor(side.color) ?? "#000000"}`
   for (const name of ["top", "right", "bottom", "left"] as const) {
@@ -653,8 +680,15 @@ function cellStyleChildren(style: CellStyle): string[] {
   if (Object.keys(cell).length > 0) {
     children.push(xmlSelfClose("style:table-cell-properties", cell))
   }
-  if (align) {
-    children.push(xmlSelfClose("style:paragraph-properties", { "fo:text-align": align }))
+  const paragraph: Record<string, string> = {}
+  if (align) paragraph["fo:text-align"] = align
+  const indent = alignment?.indent
+  if (indent && indent > 0) paragraph["fo:margin-left"] = `${indent * INDENT_POINTS}pt`
+  const order = alignment?.readingOrder
+  if (order === "ltr" || order === "rtl")
+    paragraph["style:writing-mode"] = order === "ltr" ? "lr-tb" : "rl-tb"
+  if (Object.keys(paragraph).length > 0) {
+    children.push(xmlSelfClose("style:paragraph-properties", paragraph))
   }
   const text = fontTextProps(style.font)
   if (Object.keys(text).length > 0) {
@@ -795,8 +829,8 @@ function getOrCreateDataStyleName(collector: StyleCollector, numFmt: string): st
 }
 
 export function getOrCreateStyleName(collector: StyleCollector, style: CellStyle): string {
-  const { font, fill, border, alignment, numFmt } = style
-  const key = JSON.stringify([font, fill, border, alignment, numFmt])
+  const { font, fill, border, alignment, protection, numFmt } = style
+  const key = JSON.stringify([font, fill, border, alignment, protection, numFmt])
 
   const existing = collector.styleMap.get(key)
   if (existing !== undefined) return existing

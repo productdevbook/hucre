@@ -132,6 +132,14 @@ async function documents() {
     cells.set(`${i + 1},0`, { value: 1234.5, style: { numFmt } })
   })
   cells.set(`${NUMBER_FORMATS.length + 1},0`, { value: 1, formula: "A2+1" })
+  const facets = [
+    { alignment: { indent: 2, textRotation: 135, shrinkToFit: true, readingOrder: "rtl" } },
+    { alignment: { textRotation: 255 }, font: { vertAlign: "superscript" } },
+    { protection: { locked: false } },
+    { protection: { locked: false, hidden: true } },
+    { protection: { hidden: true } },
+  ]
+  facets.forEach((style, i) => cells.set(`${i},1`, { value: i, style }))
   cells.set(`${NUMBER_FORMATS.length + 2},0`, {
     value: "link",
     hyperlink: { target: "https://example.test", tooltip: "t" },

@@ -237,6 +237,17 @@ async function checkOdsLayoutAndStyles() {
     })),
     ...["top", "center", "bottom"].map((vertical) => ({ alignment: { vertical } })),
     { alignment: { wrapText: true } },
+    { alignment: { horizontal: "left", indent: 2 } },
+    { alignment: { horizontal: "right", indent: 1 } },
+    { alignment: { textRotation: 45 } },
+    { alignment: { textRotation: 135 } },
+    { alignment: { textRotation: 255 } },
+    { alignment: { shrinkToFit: true } },
+    { alignment: { readingOrder: "rtl" } },
+    { alignment: { readingOrder: "ltr" } },
+    { protection: { locked: false } },
+    { protection: { hidden: true } },
+    { protection: { locked: false, hidden: true } },
   ]
   const original = await writeOds({
     sheets: [
@@ -307,6 +318,15 @@ async function checkOdsLayoutAndStyles() {
     }
     for (const side of ["top", "left", "diagonal"]) {
       deepStrictEqual(got.border?.[side]?.style, want.border?.[side]?.style)
+    }
+    for (const key of ["indent", "textRotation", "shrinkToFit", "readingOrder"]) {
+      if (want.alignment?.[key] !== undefined) {
+        deepStrictEqual(got.alignment?.[key], want.alignment[key], key)
+      }
+    }
+    if (want.protection) {
+      deepStrictEqual(got.protection?.locked ?? true, want.protection.locked ?? true)
+      deepStrictEqual(got.protection?.hidden ?? false, want.protection.hidden ?? false)
     }
     for (const [key, value] of Object.entries(want.alignment ?? {})) {
       deepStrictEqual(got.alignment[key], value)
