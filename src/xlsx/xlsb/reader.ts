@@ -15,8 +15,10 @@ import { dirname, parseRelationships, resolvePath } from "../relationships"
 import { matchesRelType } from "../relationships"
 import { densify } from "../../xls/reader"
 import { isBuiltinDateFormatId, isDateFormat, serialToDate } from "../../_date"
+import { parseRangeFilter, type RangeFilter } from "../../_cell-ref"
+import { selectSheets } from "../../_sheet-filter"
 import { Cursor, decodeRk, iterateRecords } from "./record"
-import { MAX_COL_INDEX, MAX_ROW_INDEX } from "../../limits"
+import { MAX_COL_INDEX, MAX_ROW_INDEX, MAX_TOTAL_CELLS } from "../../limits"
 
 // Record ids we care about (MS-XLSB §2.4).
 const BrtRowHdr = 0
@@ -116,7 +118,7 @@ export async function readXlsb(
   // hostile .bin can make the Cursor/DataView throw a raw RangeError. Wrap the
   // parse so malformed input surfaces as the library's ParseError.
   try {
-    return await parseXlsbParts(zip, workbookPath, workbookDir, options?.dateSystem, options?.dates)
+    return await parseXlsbParts(zip, workbookPath, workbookDir, options)
   } catch (err) {
     if (err instanceof ParseError || err instanceof EncryptedFileError || err instanceof ZipError) {
       throw err
@@ -131,9 +133,14 @@ async function parseXlsbParts(
   zip: ZipReader,
   workbookPath: string,
   workbookDir: string,
-  dateSystem: ReadOptions["dateSystem"],
-  dates: ReadOptions["dates"],
+  options: ReadOptions = {},
 ): Promise<Workbook> {
+  const { dateSystem, dates } = options
+  const limits: SheetLimits = {
+    range: options.range === undefined ? undefined : parseRangeFilter(options.range),
+    maxRows: options.maxRows && options.maxRows > 0 ? options.maxRows : Infinity,
+    cellLimit: options.maxTotalCells ?? MAX_TOTAL_CELLS,
+  }
   // Sheets (name + relId) and the workbook's own date system from the .bin.
   const { sheets: sheetEntries, file1904 } = parseWorkbookBin(await zip.extract(workbookPath))
 
@@ -170,15 +177,22 @@ async function parseXlsbParts(
   const dateXf = dates === "serial" ? [] : styleDateXf
 
   const sheets: Sheet[] = []
-  for (const entry of sheetEntries) {
+  const owners = new Map<string, SheetEntry>()
+  for (const entry of selectSheets(sheetEntries, options.sheets)) {
     const path = entry.relId ? relMap.get(entry.relId) : undefined
     const sheet: Sheet = { name: entry.name, rows: [] }
     if (path && zip.has(path)) {
+      // One part per sheet, or a small file could be decoded any number of times.
+      if ((owners.get(path) ?? entry) !== entry) {
+        throw new ParseError(`Invalid XLSB: two sheets share the part ${path}`)
+      }
+      owners.set(path, entry)
       const { rows, merges } = parseWorksheetBin(
         await zip.extract(path),
         sharedStrings,
         dateXf,
         date1904,
+        limits,
       )
       sheet.rows = rows
       if (merges.length > 0) sheet.merges = merges
@@ -270,33 +284,42 @@ function parseStylesBin(bin: Uint8Array): boolean[] {
 
 // ── worksheet.bin ────────────────────────────────────────────────────
 
+interface SheetLimits {
+  range: RangeFilter | undefined
+  maxRows: number
+  cellLimit: number
+}
+
 function parseWorksheetBin(
   bin: Uint8Array,
   sst: string[],
   dateXf: boolean[],
   date1904: boolean,
+  { range, maxRows, cellLimit }: SheetLimits,
 ): { rows: CellValue[][]; merges: MergeRange[] } {
   const rows: CellValue[][] = []
   const merges: MergeRange[] = []
   let row = 0
+  let rowCount = 0
 
   let widestCol = 0
   const setCell = (col: number, value: CellValue): void => {
-    // Reject out-of-range column indices from untrusted u32 fields, which
-    // would otherwise grow a row to billions of null slots and OOM.
-    if (col < 0 || col > MAX_COL_INDEX) {
+    if (col >= widestCol) widestCol = col + 1
+    // `rows` is dense, so its cost is the bounding box rather than the cell count.
+    const boundingBox = Math.max(rows.length, row + 1) * widestCol
+    if (boundingBox > cellLimit) {
       throw new ParseError(
-        `Cell column ${col} is outside the supported sheet bounds (max ${MAX_COL_INDEX + 1})`,
+        `Sheet spans ${boundingBox} cells, over the ${cellLimit} limit. ` +
+          "Raise `maxTotalCells` if the sheet really is this large.",
       )
     }
-    if (col >= widestCol) widestCol = col + 1
     let r = rows[row]
     if (!r) r = rows[row] = []
     while (r.length < col) r.push(null)
     r[col] = value
   }
   /**
-   * The column and style a cell record starts with.
+   * The column a cell record starts with, leaving `c` past its style.
    *
    * [MS-XLSB] §2.5.10 Cell has a four-byte column index followed
    * by four bytes containing a 24-bit style reference and flags.
@@ -310,100 +333,95 @@ function parseWorksheetBin(
    * cell of a row at column 0.
    */
   let lastCol = -1
-  const cellHeader = (c: Cursor, isShort: boolean): { col: number; styleRef: number } => {
-    const col = isShort ? lastCol + 1 : c.u32()
-    const styleRef = c.u32() & 0xffffff
-    lastCol = col
-    return { col, styleRef }
-  }
-
-  const numericCell = (col: number, styleRef: number, num: number): void => {
-    setCell(col, dateXf[styleRef] ? serialToDate(num, date1904) : num)
+  let styleRef = 0
+  const cellHeader = (c: Cursor, isShort: boolean): number => {
+    lastCol = isShort ? lastCol + 1 : c.u32()
+    styleRef = c.u32() & 0xffffff
+    return lastCol
   }
 
   for (const rec of iterateRecords(bin)) {
-    switch (rec.id) {
-      case BrtRowHdr: {
-        row = new Cursor(rec.data).u32()
-        lastCol = -1
-        if (row < 0 || row > MAX_ROW_INDEX) {
-          throw new ParseError(
-            `Cell row ${row} is outside the supported sheet bounds (max ${MAX_ROW_INDEX + 1})`,
-          )
-        }
-        break
+    const { id } = rec
+    if (id === BrtRowHdr) {
+      row = new Cursor(rec.data).u32()
+      rowCount++
+      lastCol = -1
+      if (row < 0 || row > MAX_ROW_INDEX) {
+        throw new ParseError(
+          `Cell row ${row} is outside the supported sheet bounds (max ${MAX_ROW_INDEX + 1})`,
+        )
       }
-      case BrtCellBlank:
-      case BrtShortBlank: {
-        // No value, but it still occupies a column — and the short forms
-        // after it count from there.
-        cellHeader(new Cursor(rec.data), rec.id === BrtShortBlank)
-        break
+      continue
+    }
+    if (id === BrtMergeCell) {
+      // BrtMergeCell (record 176, MS-XLSB §2.4) carries one UncheckedRfX
+      // (§2.5): rwFirst, rwLast, colFirst, colLast as four u32s — one
+      // record per merged range, unlike BIFF8's MERGECELLS, which packs
+      // a count and the whole list into a single record.
+      const c = new Cursor(rec.data)
+      const merge = { startRow: c.u32(), endRow: c.u32(), startCol: c.u32(), endCol: c.u32() }
+      if (merge.endRow > MAX_ROW_INDEX || merge.endCol > MAX_COL_INDEX) {
+        throw new ParseError("Merged range is outside the supported sheet bounds")
       }
+      merges.push(merge)
+      continue
+    }
+    if (id < BrtCellBlank || id > BrtShortIsst) continue
+
+    const c = new Cursor(rec.data)
+    const isShort = id >= BrtShortBlank
+    const col = cellHeader(c, isShort)
+    // A blank has no value, but it still occupies a column — and the short
+    // forms after it count from there.
+    if (id === BrtCellBlank || id === BrtShortBlank || rowCount > maxRows) continue
+    if (
+      range &&
+      (row < range.startRow || row > range.endRow || col < range.startCol || col > range.endCol)
+    ) {
+      continue
+    }
+    // Reject out-of-range column indices from untrusted u32 fields, which
+    // would otherwise grow a row to billions of null slots and OOM.
+    if (col > MAX_COL_INDEX) {
+      throw new ParseError(
+        `Cell column ${col} is outside the supported sheet bounds (max ${MAX_COL_INDEX + 1})`,
+      )
+    }
+
+    switch (id) {
       case BrtCellRk:
-      case BrtShortRk: {
-        const c = new Cursor(rec.data)
-        const { col, styleRef } = cellHeader(c, rec.id === BrtShortRk)
-        numericCell(col, styleRef, decodeRk(c.u32()))
+      case BrtShortRk:
+        setCell(col, number(decodeRk(c.u32())))
         break
-      }
       case BrtCellReal:
       case BrtShortReal:
-      case BrtFmlaNum: {
-        const c = new Cursor(rec.data)
-        const { col, styleRef } = cellHeader(c, rec.id === BrtShortReal)
-        numericCell(col, styleRef, c.f64())
+      case BrtFmlaNum:
+        setCell(col, number(c.f64()))
         break
-      }
       case BrtCellBool:
       case BrtShortBool:
-      case BrtFmlaBool: {
-        const c = new Cursor(rec.data)
-        const { col } = cellHeader(c, rec.id === BrtShortBool)
+      case BrtFmlaBool:
         setCell(col, c.u8() !== 0)
         break
-      }
       case BrtCellError:
       case BrtShortError:
-      case BrtFmlaError: {
-        const c = new Cursor(rec.data)
-        const { col } = cellHeader(c, rec.id === BrtShortError)
+      case BrtFmlaError:
         setCell(col, ERROR_TEXT[c.u8()] ?? "#ERR!")
         break
-      }
       case BrtCellSt:
       case BrtShortSt:
-      case BrtFmlaString: {
-        const c = new Cursor(rec.data)
-        const { col } = cellHeader(c, rec.id === BrtShortSt)
+      case BrtFmlaString:
         setCell(col, c.wideString())
         break
-      }
       case BrtCellIsst:
-      case BrtShortIsst: {
-        const c = new Cursor(rec.data)
-        const { col } = cellHeader(c, rec.id === BrtShortIsst)
-        const idx = c.u32()
-        setCell(col, sst[idx] ?? "")
-        break
-      }
-      case BrtMergeCell: {
-        // BrtMergeCell (record 176, MS-XLSB §2.4) carries one UncheckedRfX
-        // (§2.5): rwFirst, rwLast, colFirst, colLast as four u32s — one
-        // record per merged range, unlike BIFF8's MERGECELLS, which packs
-        // a count and the whole list into a single record.
-        const c = new Cursor(rec.data)
-        merges.push({
-          startRow: c.u32(),
-          endRow: c.u32(),
-          startCol: c.u32(),
-          endCol: c.u32(),
-        })
-        break
-      }
-      default:
+      case BrtShortIsst:
+        setCell(col, sst[c.u32()] ?? "")
         break
     }
+  }
+
+  function number(num: number): CellValue {
+    return dateXf[styleRef] ? serialToDate(num, date1904) : num
   }
 
   // Same shape as the XLS reader: rows are built only where cells landed,

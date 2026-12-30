@@ -4,6 +4,8 @@
 //   + `size` bytes of payload.
 // See [MS-XLSB] §2.1.4.
 
+import { ParseError } from "../../errors"
+
 export interface XlsbRecord {
   id: number
   data: Uint8Array
@@ -24,6 +26,7 @@ export function* iterateRecords(bin: Uint8Array): Generator<XlsbRecord> {
       size |= (b & 0x7f) << (7 * k)
       if ((b & 0x80) === 0) break
     }
+    if (pos + size > len) throw new ParseError("Invalid XLSB: record runs past the end of its part")
     yield { id, data: bin.subarray(pos, pos + size) }
     pos += size
   }
@@ -39,7 +42,7 @@ export class Cursor {
   }
 
   u8(): number {
-    return this.buf[this.pos++]
+    return this.view.getUint8(this.pos++)
   }
 
   u16(): number {

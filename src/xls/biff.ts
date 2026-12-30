@@ -125,7 +125,7 @@ export class Reader {
   }
 
   u8(): number {
-    return this.buf[this.pos++]
+    return this.view.getUint8(this.pos++)
   }
   u16(): number {
     const v = this.view.getUint16(this.pos, true)
@@ -310,6 +310,14 @@ export function parseSst(blocks: Uint8Array[]): string[] {
   return out
 }
 
+/**
+ * A BIFF8 string that continues across CONTINUE records, such as a long
+ * formula result: an SST entry's layout without its count header.
+ */
+export function readContinuedString(blocks: Uint8Array[]): string {
+  return readSstString(new BlockStream(blocks))
+}
+
 function readSstString(s: BlockStream): string {
   const cch = s.u16()
   let grbit = s.u8()
@@ -327,6 +335,10 @@ function readSstString(s: BlockStream): string {
       // Continue into the next block: it restarts with an option flag for
       // the remaining characters.
       s.nextBlock()
+      // A block holding no character would repeat this for every one claimed.
+      if (s.remainingInBlock() < 2) {
+        throw new ParseError("Invalid XLS: string continues into an empty CONTINUE record")
+      }
       grbit = s.u8()
       compressed = (grbit & 0x01) === 0
     }

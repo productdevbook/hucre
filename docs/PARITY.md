@@ -1128,22 +1128,28 @@ _wrong_.
 | option                 | `readXlsx` | `readOds` | `readXlsb` | `readXls` |
 | ---------------------- | :--------: | :-------: | :--------: | :-------: |
 | `maxInputBytes`        |    yes     |    yes    |    yes     |    yes    |
-| `maxTotalCells`        |    yes     |    yes    |     —      |    yes    |
+| `maxTotalCells`        |    yes     |    yes    |    yes     |    yes    |
 | `maxDecompressedBytes` |    yes     |    yes    |    yes     |    n/a    |
 | `maxSpinCount`         |    yes     |    n/a    |    yes     |    n/a    |
-| `sheets`               |    yes     |    yes    |     —      |     —     |
+| `sheets`               |    yes     |    yes    |    yes     |    yes    |
 | `readStyles`           |    yes     |    yes    |    n/a     |    n/a    |
 | `dateSystem`           |    yes     |    n/a    |    yes     |    yes    |
 | `dates`                |    yes     |    n/a    |    yes     |    yes    |
 | `password`             |    yes     |     —     |    yes     |     —     |
-| `maxRows`              |    yes     |    yes    |     —      |     —     |
-| `range`                |    yes     |    yes    |     —      |     —     |
+| `maxRows`              |    yes     |    yes    |    yes     |    yes    |
+| `range`                |    yes     |    yes    |    yes     |    yes    |
 | `columnRanges`         |    yes     |    n/a    |    n/a     |    n/a    |
 
 `n/a` means the option cannot apply: ODS stores ISO date strings, so
 there is no 1900/1904 system to pick and no serial to return, neither
 legacy reader surfaces styles at all, `.xls` is a CFB container rather
 than a ZIP, and ODS encryption is not implemented (#156). A `—` is a gap, not a decision.
+
+`readXlsb` and `readXls` take `sheets`, `maxRows`, `range` and
+`maxTotalCells` to mean what they mean for `readXlsx`: `maxRows` counts
+the rows the file holds, not row numbers, and an unselected sheet is not
+decoded. A truncated record, a sheet with no end record, or two sheets
+sharing one body is a `ParseError`.
 
 ### Resource limits
 

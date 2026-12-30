@@ -762,6 +762,9 @@ merged cells. Read-only.
 For a sheet too large to hold as a workbook, `streamXlsRows` yields the
 same values a row at a time — see [Streaming](#streaming).
 
+`sheets`, `maxRows`, `range` and `maxTotalCells` work as they do for
+`readXlsx`.
+
 Both legacy readers surface sheet names, sheet visibility, cell values,
 and merges — and nothing else. Formulas arrive as their **cached value**,
 never as formula text; styles, column widths, row heights, named ranges
