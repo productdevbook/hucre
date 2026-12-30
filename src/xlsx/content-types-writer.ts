@@ -76,6 +76,10 @@ export interface ContentTypesOptions {
   hasMacros?: boolean
   hasFeaturePropertyBag?: boolean
   hasMetadata?: boolean
+  extraDefaults?: [string, string][]
+  extraOverrides?: [string, string][]
+  rootLinks?: { type: string; path: string }[]
+  workbookLinks?: { type: string; path: string }[]
 }
 
 export function writeContentTypes(
@@ -87,10 +91,13 @@ export function writeContentTypes(
       ? { sheetCount: sheetCountOrOptions, hasSharedStrings }
       : sheetCountOrOptions
   const children: string[] = []
+  const declared = new Set<string>()
   function defaultType(Extension: string, ContentType: string) {
+    declared.add(Extension.toLowerCase())
     children.push(xmlSelfClose("Default", { Extension, ContentType }))
   }
   function override(path: string, ContentType: string) {
+    declared.add("/" + path.toLowerCase())
     children.push(xmlSelfClose("Override", { PartName: "/" + path, ContentType }))
   }
   function numbered(indices: number[] | undefined, path: (n: number) => string, type: string) {
@@ -142,5 +149,9 @@ export function writeContentTypes(
     override(part.APP, "application/vnd.openxmlformats-officedocument.extended-properties+xml")
   if (opts.hasCustomProps)
     override(part.CUSTOM, "application/vnd.openxmlformats-officedocument.custom-properties+xml")
+  for (const [extension, type] of opts.extraDefaults ?? [])
+    if (!declared.has(extension.toLowerCase())) defaultType(extension, type)
+  for (const [path, type] of opts.extraOverrides ?? [])
+    if (!declared.has("/" + path.toLowerCase())) override(path, type)
   return xmlDocument("Types", { xmlns: NS_CONTENT_TYPES }, children)
 }

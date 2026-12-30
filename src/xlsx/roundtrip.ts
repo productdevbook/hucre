@@ -298,6 +298,6 @@ export async function saveXlsx(
   const pkg = preparePackage(options, styles, savedWorkbook(workbook, state))
   const preserved = restoreParts(pkg, sheets, state)
   prepareSheetParts(pkg)
-  copyPreserved(pkg, rawEntries, preserved)
+  copyPreserved(pkg, state, preserved)
   return writePackage(pkg)
 }

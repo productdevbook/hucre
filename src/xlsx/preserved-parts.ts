@@ -25,6 +25,7 @@ const regenerated = [
   part.CORE.toLowerCase(),
   part.APP.toLowerCase(),
   "xl/drawings/vmldrawing",
+  "xl/drawings/_rels/vmldrawing",
   "xl/comments",
   "xl/tables/table",
 ]
@@ -216,11 +217,39 @@ export function restoreParts(pkg: XlsxPackage, source: Sheet[], state: Roundtrip
   return preserved
 }
 
+// Rebuilt, or invalid once the package changes; everything else copied keeps its link.
+const unlinked =
+  /\/(?:officeDocument|worksheet|chartsheet|dialogsheet|styles|sharedStrings|theme|calcChain|sheetMetadata|vbaProject|core-properties|extended-properties|custom-properties)$|\/digital-signature\//
+
+function originalLinks(entries: Entries, source: string, copied: Set<string>) {
+  const bytes = entries.get(relsPathFor(source))
+  if (!bytes) return []
+  return parseRelationships(new TextDecoder().decode(bytes)).flatMap(({ type, target }) => {
+    const path = resolvePath(dirname(source), target)
+    return copied.has(path) && !unlinked.test(type) ? [{ type, path }] : []
+  })
+}
+
+function keepDeclarations(types: ContentTypesOptions, xml: string, copied: Set<string>): void {
+  const extensions = new Set([...copied].map((path) => path.slice(path.lastIndexOf(".") + 1)))
+  const defaults: [string, string][] = (types.extraDefaults = [])
+  const overrides: [string, string][] = (types.extraOverrides = [])
+  parseSax(xml, {
+    onOpenTag(tag, { Extension, PartName, ContentType }) {
+      const local = tag.slice(tag.indexOf(":") + 1)
+      if (local === "Default" && extensions.has(Extension)) defaults.push([Extension, ContentType])
+      if (local === "Override" && copied.has(PartName.slice(1)))
+        overrides.push([PartName.slice(1), ContentType])
+    },
+  })
+}
+
 export function copyPreserved(
-  { zip, saved }: XlsxPackage,
-  entries: Entries,
+  { zip, saved, types }: XlsxPackage,
+  { rawEntries: entries, contentTypes }: RoundtripState,
   { keep, drop }: Preserved,
 ): void {
+  const copied = new Set<string>()
   for (const [path, data] of entries) {
     if (drop.has(path)) continue
     const lower = path.toLowerCase()
@@ -235,7 +264,11 @@ export function copyPreserved(
     if (!keep.has(path) && /^xl\/(?:drawings\/(?:_rels\/)?drawing|media\/image)/.test(lower))
       continue
     zip.add(path, data, { compress: false })
+    copied.add(path)
   }
+  keepDeclarations(types, contentTypes, copied)
+  types.rootLinks = originalLinks(entries, "", copied)
+  types.workbookLinks = originalLinks(entries, part.WORKBOOK, copied)
 }
 
 function hasChartReference(data: Uint8Array): boolean {

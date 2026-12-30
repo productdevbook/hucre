@@ -1,5 +1,5 @@
 import type { WriteSheet, NamedRange, WriteOptions } from "../_types"
-import { xmlDocument, xmlElement, xmlSelfClose, xmlEscape } from "../xml/writer"
+import { xmlDocument, xmlElement, xmlSelfClose, xmlEscape, xmlEscapeAttr } from "../xml/writer"
 import type { WorkbookPreferences } from "./workbook-reader"
 import { writePasswordDigest } from "./password"
 import { METADATA_REL_TYPE, METADATA_PART_PATH } from "./metadata"
@@ -270,7 +270,21 @@ function allocateLinks(
   const timelines = timelineTargets.map(({ target }) =>
     add("http://schemas.microsoft.com/office/2011/relationships/timelineCache", target),
   )
+  addExtraLinks(children, types.workbookLinks, "xl/")
   return { xml: relationshipsXml(children), external, pivots, slicers, timelines }
+}
+
+function addExtraLinks(
+  children: string[],
+  links: ContentTypesOptions["rootLinks"],
+  base = "",
+): void {
+  const linked = children.join("")
+  for (const [i, { type, path }] of (links ?? []).entries()) {
+    const target = path.startsWith(base) ? path.slice(base.length) : "/" + path
+    if (!linked.includes(`Target="${xmlEscapeAttr(target)}"`))
+      children.push(relationship(`rIdKept${i + 1}`, type, target))
+  }
 }
 
 export function writeWorkbookRels(
@@ -304,6 +318,7 @@ export function writeWorkbookRels(
 }
 
 export function writeRootRels(options?: {
+  rootLinks?: ContentTypesOptions["rootLinks"]
   hasCoreProps?: boolean
   hasAppProps?: boolean
   hasCustomProps?: boolean
@@ -315,5 +330,6 @@ export function writeRootRels(options?: {
   if (options?.hasCoreProps) add(PACKAGE_RELS + "/metadata/core-properties", part.CORE)
   if (options?.hasAppProps) add(OFFICE_RELS + "/extended-properties", part.APP)
   if (options?.hasCustomProps) add(OFFICE_RELS + "/custom-properties", part.CUSTOM)
+  addExtraLinks(children, options?.rootLinks)
   return relationshipsXml(children)
 }
