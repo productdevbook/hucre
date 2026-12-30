@@ -77,6 +77,7 @@ export class ZipStreamReader {
   private readonly inputLimit: number
   /** Raw chunks pulled from the source, retained for {@link drainToBuffer}. */
   private fallbackLog: Uint8Array[] | null = []
+  private borrowed: Uint8Array | null = null
   /** Bytes of the current entry's body still to be consumed. */
   private pendingBody = 0
   private bodyConsumed = true
@@ -93,6 +94,7 @@ export class ZipStreamReader {
 
   /** Pull one more chunk from the source, logging it for fallback. */
   private async pull(): Promise<Uint8Array | null> {
+    this.own()
     const { value, done } = await this.reader.read()
     if (done || !value) {
       return null
@@ -102,7 +104,23 @@ export class ZipStreamReader {
       checkInputLimit(this.buffered, this.inputLimit)
       this.fallbackLog.push(value)
     }
+    this.borrowed = value
     return value
+  }
+
+  // The producer may reuse its buffer on the next pull, so whatever still
+  // refers to the last chunk has to move to a copy before then.
+  private own(): void {
+    const source = this.borrowed
+    this.borrowed = null
+    const log = this.fallbackLog
+    if (!source || !log) return
+    const copy = new Uint8Array(source)
+    if (log.at(-1) === source) log[log.length - 1] = copy
+    if (this.leftover.length) {
+      const at = this.leftover.byteOffset - source.byteOffset
+      this.leftover = copy.subarray(at, at + this.leftover.length)
+    }
   }
 
   /** Read exactly `n` bytes, or return null if the source ends first. */
@@ -115,7 +133,8 @@ export class ZipStreamReader {
     while (this.leftover.length < n) {
       if (this.leftover.length) {
         parts ??= []
-        parts.push(this.leftover)
+        this.own()
+        parts.push(this.fallbackLog ? this.leftover : new Uint8Array(this.leftover))
         n -= this.leftover.length
       }
       const chunk = await this.pull()
@@ -194,6 +213,7 @@ export class ZipStreamReader {
         this.leftover = chunk
       }
       const n = Math.min(remaining, ENTRY_PULL_BYTES, this.leftover.length)
+      if (chunks) this.own() // deferred views outlive later pulls
       chunks?.push(this.leftover.subarray(0, n))
       this.leftover = this.leftover.subarray(n)
       remaining -= n
@@ -219,7 +239,7 @@ export class ZipStreamReader {
   }
 
   /**
-   * Keep views of compressed bytes until relationships identify which part
+   * Keep compressed bytes until relationships identify which part
    * to decode. Metadata can arrive before the relationships or before an
    * entry that forces fallback, so the raw archive log must stay alive.
    */
@@ -251,6 +271,8 @@ export class ZipStreamReader {
     if (this.bodyConsumed) throw new ZipError("ZipStreamReader: entry body already consumed")
     this.fallbackLog = null // committed to streaming — stop retaining bytes
     let remaining = this.pendingBody
+    // Queued chunks must be copies only if this entry needs another pull.
+    const owned = this.leftover.length < remaining
     const raw = new ReadableStream<Uint8Array>({
       pull: async (controller) => {
         if (remaining <= 0) {
@@ -258,7 +280,7 @@ export class ZipStreamReader {
           controller.close()
           return
         }
-        const take = await this.readExact(Math.min(remaining, ENTRY_PULL_BYTES))
+        const take = await this.readExact(Math.min(remaining, ENTRY_PULL_BYTES), owned)
         if (!take) {
           this.bodyConsumed = true
           controller.error(new ZipError("ZipStreamReader: truncated entry body"))
@@ -342,6 +364,7 @@ export class ZipStreamReader {
     }
     const cap = Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : MAX_INPUT_BYTES
     const chunks = this.fallbackLog
+    this.own()
     this.fallbackLog = null
     let total = this.buffered
     try {
@@ -352,7 +375,7 @@ export class ZipStreamReader {
         const { value, done } = await this.reader.read()
         if (done) break
         total += value.length
-        chunks.push(value)
+        chunks.push(new Uint8Array(value))
       }
       return concat(chunks)
     } finally {
