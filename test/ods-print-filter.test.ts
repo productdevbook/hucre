@@ -64,7 +64,7 @@ describe("ODS auto filter", () => {
       },
     ],
   ])("keeps %s", async (_, autoFilter) => {
-    const [sheet] = await roundTrip([{ name: "It's a.b", rows, autoFilter }])
+    const [sheet] = await roundTrip([{ name: "It's a.b & <c>", rows, autoFilter }])
     expect(sheet!.autoFilter).toEqual(autoFilter)
   })
 
@@ -114,7 +114,7 @@ describe("ODS page setup", () => {
   }
 
   it("keeps the setup, the repeated titles and the header fields", async () => {
-    const [sheet] = await roundTrip([{ name: "My S", rows, pageSetup, headerFooter }])
+    const [sheet] = await roundTrip([{ name: "My & S", rows, pageSetup, headerFooter }])
     expect(sheet!.pageSetup).toEqual(pageSetup)
     expect(sheet!.headerFooter).toEqual(headerFooter)
     expect(sheet!.rows).toHaveLength(4)

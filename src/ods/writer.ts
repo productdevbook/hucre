@@ -650,7 +650,7 @@ function printRanges(sheet: WriteSheet): string | undefined {
     ?.split(",")
     .map((area) => excelRangeToOdsAddress(area, locator)?.address)
     .filter(Boolean)
-  return areas?.length ? odsEscape(areas.join(" ")) : undefined
+  return areas?.length ? areas.join(" ") : undefined
 }
 
 /** The table style a sheet needs for being hidden or having a tab colour. */

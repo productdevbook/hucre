@@ -4,7 +4,6 @@ import type { AutoFilter, AutoFilterColumn, Sheet, WriteSheet } from "../_types"
 import { xmlElement, xmlSelfClose } from "../xml/writer"
 import type { XmlElement } from "../xml/parser"
 import { splitAddress } from "./address"
-import { odsEscape } from "./style-writer"
 
 type Operator = NonNullable<AutoFilterColumn["custom"]>["conditions"][number]["operator"]
 
@@ -102,7 +101,7 @@ export function databaseRanges(
         {
           // Calc's name for the one filter a sheet has of its own.
           "table:name": `__Anonymous_Sheet_DB__${index}`,
-          "table:target-range-address": odsEscape(target),
+          "table:target-range-address": target,
           "table:display-filter-buttons": "true",
         },
         filterElement(autoFilter.columns ?? []),

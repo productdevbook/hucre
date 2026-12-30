@@ -50,7 +50,7 @@ export function sheetFrames(
       "svg:height": length(image.height || 480),
     }
     if (to) {
-      attrs["table:end-cell-address"] = odsEscape(cellName(to.row, to.col))
+      attrs["table:end-cell-address"] = cellName(to.row, to.col)
       attrs["table:end-x"] = length(to.colOff ?? 0)
       attrs["table:end-y"] = length(to.rowOff ?? 0)
     }

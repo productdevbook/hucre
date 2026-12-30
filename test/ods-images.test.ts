@@ -28,7 +28,7 @@ const roundTrip = async (sheet: WriteSheet) => {
 
 describe("ODS images", () => {
   it("keeps pictures, their anchors and their texts", async () => {
-    const { sheet } = await roundTrip({ name: "It's S", rows: [["a"]], images })
+    const { sheet } = await roundTrip({ name: "It's & S", rows: [["a"]], images })
     expect(sheet.images).toEqual(images)
     expect(sheet.rows).toEqual([["a"]])
   })
