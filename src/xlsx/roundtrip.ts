@@ -13,6 +13,7 @@ import { recordOpenedSheets } from "../_opened-values"
 import { MACROS, STYLES } from "./package-parts"
 import { preparePackage, writePackage, type SavedWorkbook } from "./package-writer"
 import { prepareSheetParts } from "./sheet-parts"
+import { openedSheet } from "./sheet-capture"
 import { restoreParts, copyPreserved } from "./preserved-parts"
 
 /** @internal */
@@ -73,6 +74,7 @@ export async function openXlsx(
     { ...options, readStyles: options?.readStyles ?? true },
     consumed,
     sheetViews,
+    openedSheet,
   )
   const strings = parts.workbookRels.find((rel) => matchesRelType(rel.type, "sharedStrings"))
   if (strings) consumed.add(resolvePath(parts.workbookDir, strings.target))

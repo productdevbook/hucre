@@ -1,6 +1,5 @@
-import type { Chart, Sheet, SheetChart } from "../_types"
+import type { Sheet } from "../_types"
 import { parseSax } from "../xml/parser"
-import { cloneChart } from "./chart-clone"
 import { FEATURE_PROPERTY_BAG_PART_PATH } from "./feature-property-bag"
 import { METADATA_PART_PATH } from "./metadata"
 import { dirname, findRIdAttr, parseRelationships, relsPathFor, resolvePath } from "./relationships"
@@ -10,6 +9,13 @@ import { sameValue } from "../_opened-values"
 import { parseCustomProperties } from "./doc-props-reader"
 import type { RoundtripState } from "./roundtrip"
 import type { SheetParts } from "./sheet-parts"
+import {
+  finishSheets,
+  planDrawing,
+  planSheet,
+  toWriteCharts,
+  type SheetPlan,
+} from "./preserved-sheet"
 import * as part from "./package-parts"
 
 type Entries = ReadonlyMap<string, Uint8Array>
@@ -28,6 +34,7 @@ const regenerated = [
   "xl/drawings/_rels/vmldrawing",
   "xl/comments",
   "xl/tables/table",
+  "xl/tables/_rels/",
 ]
 
 function numberedParts(entries: Entries, types: ContentTypesOptions, drop: Set<string>): void {
@@ -60,11 +67,6 @@ function numberedParts(entries: Entries, types: ContentTypesOptions, drop: Set<s
   types.hasCellImages = entries.has(part.CELL_IMAGES)
 }
 
-interface Preserved {
-  keep: Set<string>
-  drop: Set<string>
-}
-
 function includeDependencies(entries: Entries, paths: Set<string>): void {
   const decoder = new TextDecoder()
   for (const path of paths) {
@@ -83,9 +85,18 @@ function restoreSheetParts(
   { sheets, types }: XlsxPackage,
   source: Sheet[],
   { rawEntries: entries, originalSheetIndexes, originalSheetPaths }: RoundtripState,
-): Preserved {
+  sheetViews: RoundtripState["sheetViews"],
+): SheetPlan {
   const keep = new Set<string>()
   const drop = new Set<string>()
+  const plan: SheetPlan = {
+    entries,
+    keep,
+    drop,
+    later: [],
+    blocks: new Set(),
+    merged: new Set(),
+  }
   const owners = new Map<number, SheetParts>()
   const drawings = new Set<number>()
   let last = 0
@@ -101,6 +112,8 @@ function restoreSheetParts(
     if (!path) continue
     const entry = owners.get(index)
     const links = entry?.saved
+    const opened = entry && sheetViews.get(source[entry.number - 1])?.opened
+    if (opened) planSheet(plan, entry, opened, path)
     const bytes = entries.get(relsPathFor(path))
     if (!bytes) continue
     const dir = dirname(path)
@@ -114,12 +127,16 @@ function restoreSheetParts(
         const n = Number(/^xl\/drawings\/drawing(\d+)\.xml$/i.exec(resolved)?.[1])
         if (n) last = Math.max(last, n)
         if (links) links.hadDrawing = true
+        if (opened && planDrawing(plan, entry, opened, resolved, source[entry.number - 1])) {
+          drop.add(resolved)
+          continue
+        }
         if (
           !n ||
           !links ||
           entry?.result.drawingRId ||
           links.drawingTarget ||
-          !hasChartReference(entries.get(resolved)!)
+          (!links.preserveDrawing && !hasChartReference(entries.get(resolved)!))
         ) {
           drop.add(resolved)
           continue
@@ -160,6 +177,11 @@ function restoreSheetParts(
   }
   for (const entry of sheets) {
     if (entry.result.drawingRId && drawings.has(entry.number)) entry.drawingNumber = ++last
+    if (entry.saved?.planned) {
+      if (entry.saved.composed || (!entry.result.drawingRId && entry.charts?.length))
+        entry.drawingNumber = ++last
+      continue
+    }
     const charts = source[entry.number - 1].charts
     if (!charts?.length || (!entry.result.drawingRId && entry.saved?.hadDrawing)) continue
     entry.charts = toWriteCharts(charts)
@@ -167,7 +189,7 @@ function restoreSheetParts(
   }
   types.drawingIndices = [...drawings]
   for (const path of keep) drop.delete(path)
-  return { keep, drop }
+  return plan
 }
 
 function reserveMedia({ sheets, types, saved }: XlsxPackage, keep: Set<string>): void {
@@ -191,10 +213,10 @@ function reserveMedia({ sheets, types, saved }: XlsxPackage, keep: Set<string>):
   }
 }
 
-export function restoreParts(pkg: XlsxPackage, source: Sheet[], state: RoundtripState): Preserved {
+export function restoreParts(pkg: XlsxPackage, source: Sheet[], state: RoundtripState): SheetPlan {
   const { types } = pkg
   const entries = state.rawEntries
-  const preserved = restoreSheetParts(pkg, source, state)
+  const preserved = restoreSheetParts(pkg, source, state, state.sheetViews)
   numberedParts(entries, types, preserved.drop)
   reserveMedia(pkg, preserved.keep)
   types.hasTheme = entries.has(part.THEME)
@@ -245,10 +267,12 @@ function keepDeclarations(types: ContentTypesOptions, xml: string, copied: Set<s
 }
 
 export function copyPreserved(
-  { zip, saved, types }: XlsxPackage,
+  pkg: XlsxPackage,
   { rawEntries: entries, contentTypes }: RoundtripState,
-  { keep, drop }: Preserved,
+  plan: SheetPlan,
 ): void {
+  const { zip, saved, types } = pkg
+  const { keep, drop } = plan
   const copied = new Set<string>()
   for (const [path, data] of entries) {
     if (drop.has(path)) continue
@@ -269,6 +293,7 @@ export function copyPreserved(
   keepDeclarations(types, contentTypes, copied)
   types.rootLinks = originalLinks(entries, "", copied)
   types.workbookLinks = originalLinks(entries, part.WORKBOOK, copied)
+  finishSheets(plan, pkg)
 }
 
 function hasChartReference(data: Uint8Array): boolean {
@@ -327,24 +352,4 @@ function collectWorkbookPivotCaches(rawEntries: ReadonlyMap<string, Uint8Array>)
     },
   })
   return caches
-}
-
-function toWriteCharts(charts: Array<Chart | SheetChart>): SheetChart[] {
-  const out: SheetChart[] = []
-  for (const c of charts) {
-    if (!c || typeof c !== "object") continue
-    if ("type" in c && c.type) {
-      out.push(c.anchor ? c : { ...c, anchor: { from: { row: 0, col: 0 } } })
-      continue
-    }
-    try {
-      out.push(
-        cloneChart(c as Chart, { anchor: (c as Chart).anchor ?? { from: { row: 0, col: 0 } } }),
-      )
-    } catch {
-      // Some parsed chart kinds and literal series have no authoring representation.
-      continue
-    }
-  }
-  return out
 }

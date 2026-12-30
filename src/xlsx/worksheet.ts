@@ -125,6 +125,7 @@ export interface WorksheetContext {
   /** Return date-formatted numbers as serials; see ReadOptions.dates. Default `"date"`. */
   dates?: "date" | "serial"
   /** Worksheet-level relationships (from xl/worksheets/_rels/sheetN.xml.rels) */
+  capture?: (handlers: SaxHandlers) => SaxHandlers
   worksheetRels?: Relationship[]
   /** Maximum number of data rows to parse. Default: unlimited */
   maxRows?: number
@@ -1713,7 +1714,7 @@ function worksheetParser(
  */
 export function parseWorksheet(xml: string, name: string, ctx: WorksheetContext): Sheet {
   const { handlers, finish } = worksheetParser(name, ctx)
-  parseSax(xml, handlers)
+  parseSax(xml, ctx.capture?.(handlers) ?? handlers)
   return finish()
 }
 
@@ -1740,7 +1741,7 @@ export async function parseWorksheetStream(
   // `strict` so a truncated part is an error here, as it is for the
   // buffered driver. See `endOfInput` in the parser for why it is not
   // the default.
-  await parseSaxStream(stream, handlers, { strict: true })
+  await parseSaxStream(stream, ctx.capture?.(handlers) ?? handlers, { strict: true })
   return finish()
 }
 

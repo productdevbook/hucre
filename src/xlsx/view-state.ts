@@ -1,3 +1,4 @@
+import type { OpenedSheet } from "./sheet-capture"
 import type { Sheet } from "../_types"
 import { xmlElement, xmlSelfClose } from "../xml/writer"
 
@@ -6,6 +7,7 @@ type Attributes = Record<string, string>
 export interface SavedSheetViews {
   windows: Map<number, SavedSheetView>
   baseColWidth?: number
+  opened?: OpenedSheet
 }
 
 export interface SavedSheetView {

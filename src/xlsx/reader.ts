@@ -41,6 +41,7 @@ import {
 } from "./relationships"
 import { parseWorksheet, parseWorksheetStream } from "./worksheet"
 import type { SavedSheetViews } from "./view-state"
+import type { OpenedSheet } from "./sheet-capture"
 import type { WorksheetContext } from "./worksheet"
 import { parseDynamicArrayCellMetadata } from "./metadata"
 import {
@@ -113,6 +114,7 @@ export async function readWorkbookParts(
   options?: ReadOptions,
   consumed?: Set<string>,
   views?: WeakMap<Sheet, SavedSheetViews>,
+  capture?: () => OpenedSheet,
 ): Promise<Workbook> {
   const {
     zip,
@@ -340,8 +342,10 @@ export async function readWorkbookParts(
       worksheetRels = parseRelationships(wsRelsXml)
     }
 
+    const opened = capture?.()
     const worksheetCtx: WorksheetContext = {
-      views: views ? { windows: new Map() } : undefined,
+      views: views ? { windows: new Map(), opened } : undefined,
+      capture: opened?.worksheet,
       sharedStrings,
       styles: parsedStyles,
       readStyles,
@@ -377,6 +381,7 @@ export async function readWorkbookParts(
         if (drawing.textBoxes.length > 0) {
           sheet.textBoxes = drawing.textBoxes
         }
+        if (opened) opened.modeledDrawing = !!(sheet.images || sheet.textBoxes)
         // Resolve chart parts referenced from the drawing. Each
         // graphicFrame's chart rel was resolved against the drawing's
         // package directory in extractSheetDrawing; here we simply
@@ -393,6 +398,7 @@ export async function readWorkbookParts(
             if (chartRef.altText) chart.altText = chartRef.altText
             if (chartRef.frameTitle) chart.frameTitle = chartRef.frameTitle
             charts.push(chart)
+            opened?.charts.push({ chart, path: chartRef.path, snapshot: JSON.stringify(chart) })
           }
           if (charts.length > 0) sheet.charts = charts
         }
@@ -449,6 +455,7 @@ export async function readWorkbookParts(
     if (worksheetRels) {
       const tables = await readRelated(worksheetRels, wsDir, "table", parseTableXml)
       if (tables.length) sheet.tables = tables
+      for (const table of tables) opened?.tables.set(table.name, JSON.stringify(table))
 
       // Extract background image (picture relationship) if present
       const pictureRel = worksheetRels.find((r) => matchesRelType(r.type, "image"))

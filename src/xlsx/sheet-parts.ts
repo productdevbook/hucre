@@ -22,6 +22,11 @@ export interface SavedSheetLinks {
   printer?: string
   hadDrawing?: boolean
   drawingTarget?: string
+  preserveDrawing?: boolean
+  planned?: boolean
+  composed?: boolean
+  tableXml?: string[]
+  splice?: (tail: string, links: string[]) => { tail: string; declarations: string }
 }
 
 interface DrawingParts {
@@ -142,19 +147,26 @@ function restoreSheetLinks(
   }
   if (saved.threaded)
     add("http://schemas.microsoft.com/office/2017/10/relationships/threadedComment", saved.threaded)
-  // The writer ends a piece at the drawing slot; `<pageSetup>` is in the one before it.
+  // The writer ends a piece at the drawing slot, so what follows the rows is in
+  // the last two, and the rows never become a string again.
+  const decoder = new TextDecoder()
+  let tail = decoder.decode(xmlParts.at(-2))
   if (saved.printer) {
     const id = add(OFFICE_RELS + "/printerSettings", saved.printer)
-    const xml = new TextDecoder().decode(xmlParts.at(-2))
+    tail = tail.replace("<pageSetup ", `<pageSetup r:id="${id}" `)
+  }
+  if (drawingId) tail += `<drawing r:id="${drawingId}"/>`
+  tail += decoder.decode(xmlParts.at(-1))
+  for (const target of saved.pivots) add(OFFICE_RELS + "/pivotTable", target)
+  const spliced = saved.splice?.(tail, links)
+  if (spliced?.declarations) {
+    const head = decoder.decode(xmlParts[0])
     xmlParts = xmlParts.with(
-      -2,
-      encoder.encode(xml.replace("<pageSetup ", `<pageSetup r:id="${id}" `)),
+      0,
+      encoder.encode(head.replace("<worksheet", () => "<worksheet" + spliced.declarations)),
     )
   }
-  if (drawingId)
-    xmlParts = xmlParts.toSpliced(-1, 0, encoder.encode(`<drawing r:id="${drawingId}"/>`))
-  for (const target of saved.pivots) add(OFFICE_RELS + "/pivotTable", target)
-  return xmlParts
+  return xmlParts.toSpliced(-2, 2, encoder.encode(spliced?.tail ?? tail))
 }
 
 function addDrawing(zip: ZipWriter, { path, body, charts }: DrawingParts): void {
@@ -189,6 +201,10 @@ export function addSheetParts(zip: ZipWriter, entry: SheetParts): void {
     const table = sheet.tables![i]
     const n = result.tables[i].globalTableIndex
     const range = table.range || computeTableRange(table, sheet)
-    addXml(zip, part.tablePath(n), writeTable({ ...table, range }, n, n).tableXml)
+    addXml(
+      zip,
+      part.tablePath(n),
+      saved?.tableXml?.[i] ?? writeTable({ ...table, range }, n, n).tableXml,
+    )
   }
 }

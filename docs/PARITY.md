@@ -133,12 +133,29 @@ keeps the original XML when the values are unchanged. Editing
 `properties.custom` rebuilds that part from the supported strings,
 numbers, booleans and dates. Clearing it removes the part and its link.
 
-Preserved pivot tables, slicers, timelines, threaded comments, chart
-drawings and printer settings follow the original sheet object through
-insertions and moves. Removing the sheet drops its private parts.
-`cloneSheet` copies model data. It does not take ownership of the original
-package parts. A clone can get its own drawing for charts the writer
-can express.
+Preserved pivot tables, slicers, timelines, threaded comments, drawings
+and printer settings follow the original sheet object through insertions
+and moves. So do the things a worksheet links to and hucre does not model:
+query tables, OLE objects, form and ActiveX controls with their
+`mc:AlternateContent` wrappers, sheet custom properties, header and footer
+pictures, web publish items, and worksheet `extLst` entries. Comment shapes
+are merged into the drawing that holds form controls. Removing the sheet
+drops its private parts. `cloneSheet` copies model data. It does not take
+ownership of the original package parts. A clone can get its own drawing
+for charts the writer can express.
+
+What an edited save still loses:
+
+- Anchors inside preserved XML do not move when rows or columns are
+  inserted or deleted: OLE objects, controls, header pictures, preserved
+  shapes and untouched charts stay where the file put them.
+- A query table stays linked only while its `Sheet.tables` entry is
+  unchanged. Editing the table rewrites it as an ordinary table.
+- `x14:conditionalFormattings` in the worksheet `extLst`.
+- Worksheet elements that are neither modeled nor linked:
+  `protectedRanges`, `scenarios`, `sortState`, `dataConsolidate`,
+  `customSheetViews`, `phoneticPr`, `sheetCalcPr`, `cellWatches`,
+  `ignoredErrors` outside `extLst`, and `smartTags`.
 
 ### Editing a workbook with multiple windows
 
@@ -610,14 +627,13 @@ column, line, pie, scatter, area, doughnut). `bar3D`, `line3D`, `pie3D`,
 `area3D`, `bubble`, `radar`, `surface`, `surface3D`, `stock` and `ofPie`
 read and survive `saveXlsx`, but `SheetChart` cannot express them.
 
-That last sentence has one exception, and it follows from the format: a
-worksheet carries exactly one `<drawing>` element, so images and charts on
-a sheet have to share one drawing part. When a sheet has hucre-managed
-images, hucre regenerates that part — and can only put back the charts it
-can author. So on **a sheet that also has images**, a chart of one of the
-nine unauthorable kinds is dropped; the seven authorable kinds survive
-with their anchors. A chart on a sheet hucre leaves alone is preserved as
-raw bytes regardless of kind, which is the common case. See #465.
+On an opened sheet `sheet.charts` is authoritative. An untouched chart
+keeps its original bytes and anchor, whatever its kind and even when
+pictures on the same sheet force the drawing to be rebuilt. A removed chart
+is removed. An edited chart of an authorable kind is written again, which
+drops formatting `SheetChart` cannot express. Edits to a chart of an
+unauthorable kind are ignored and the original is kept; it can only be
+removed. A new chart object of such a kind is dropped. See #465.
 
 `cloneChart` carries the cap and compound style of an axis title border.
 As with other title formatting, omit the override to inherit it or pass
