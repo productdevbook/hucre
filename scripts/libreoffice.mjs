@@ -456,6 +456,28 @@ async function checkOdsSheetFormats() {
   console.log("  ok   Calc ODS row and column formats and default sizes")
 }
 
+async function checkOdsTables() {
+  const columns = [{ name: "Item" }, { name: "Qty" }]
+  const tables = [{ name: "Sales", range: "A1:B3", columns, showAutoFilter: true }]
+  const ods = await writeOds({
+    sheets: [
+      {
+        name: "S",
+        rows: [
+          ["Item", "Qty"],
+          ["a", 1],
+          ["b", 2],
+        ],
+        tables,
+      },
+    ],
+  })
+  const [sheet] = (await readOds(resaveOds("tables.ods", ods))).sheets
+  deepStrictEqual(sheet.tables, tables)
+  deepStrictEqual(sheet.autoFilter, undefined)
+  console.log("  ok   Calc ODS tables as database ranges")
+}
+
 async function checkOdsFormulas() {
   const cells = new Map()
   const rows = [
@@ -871,6 +893,7 @@ try {
   await checkOdsConditionalAndProtection()
   await checkOdsOutlineAndBreaks()
   await checkOdsSheetFormats()
+  await checkOdsTables()
   await checkOdsFormulas()
   await checkOdsFormulaEdit()
   await checkRelativeOdsNames()

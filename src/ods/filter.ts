@@ -1,6 +1,9 @@
-// Auto filters, which ODF keeps as database ranges behind the tables.
+// Auto filters and tables, which ODF keeps as database ranges behind the sheets.
 
-import type { AutoFilter, AutoFilterColumn, Sheet, WriteSheet } from "../_types"
+import type { AutoFilter, AutoFilterColumn, Sheet, TableDefinition, WriteSheet } from "../_types"
+import { parseCellRef } from "../_cell-ref"
+import { MAX_COL_INDEX, MAX_ROW_INDEX } from "../limits"
+import { computeTableRange } from "../xlsx/derived-ranges"
 import { xmlElement, xmlSelfClose } from "../xml/writer"
 import type { XmlElement } from "../xml/parser"
 import { splitAddress } from "./address"
@@ -86,6 +89,9 @@ function filterElement(columns: AutoFilterColumn[]): string {
   return xmlElement("table:filter", undefined, xmlElement("table:filter-and", undefined, all))
 }
 
+const withoutLastRow = (range: string): string =>
+  range.replace(/(\d+)$/, (row) => String(Math.max(1, Number(row) - 1)))
+
 /** `<table:database-ranges>`; `address` turns a sheet's A1 range into ODF's form. */
 export function databaseRanges(
   sheets: WriteSheet[],
@@ -93,6 +99,20 @@ export function databaseRanges(
 ): string {
   const ranges: string[] = []
   sheets.forEach((sheet, index) => {
+    for (const table of sheet.tables ?? []) {
+      let range = table.range || computeTableRange(table, sheet)
+      // A database range has no total row, and sorting would move one into the data.
+      if (table.showTotalRow) range = withoutLastRow(range)
+      const target = address(range, sheet.name)
+      if (!target) continue
+      ranges.push(
+        xmlSelfClose("table:database-range", {
+          "table:name": table.name,
+          "table:target-range-address": target,
+          "table:display-filter-buttons": String(table.showAutoFilter !== false),
+        }),
+      )
+    }
     const { autoFilter } = sheet
     const target = autoFilter && address(autoFilter.range, sheet.name)
     if (!target) return
@@ -191,19 +211,63 @@ function readColumns(filter: XmlElement): AutoFilterColumn[] | undefined {
   return columns.length ? columns : undefined
 }
 
-export function readAutoFilters(spreadsheet: XmlElement, sheets: Sheet[]): void {
+/** Columns that the tables of one workbook may name between them. */
+const MAX_TABLE_COLUMNS = 65_536
+
+function toTable(
+  name: string,
+  sheet: Sheet,
+  cells: string[],
+  budget: number,
+): TableDefinition | undefined {
+  const from = parseCellRef(cells[0]!.replaceAll("$", ""))
+  const to = parseCellRef((cells[1] ?? cells[0]!).replaceAll("$", ""))
+  const valid = from.row >= 0 && from.col >= 0 && to.row >= from.row && to.col >= from.col
+  if (!valid || to.row > MAX_ROW_INDEX || to.col > MAX_COL_INDEX) return
+  // Checked before the columns are made, as a file repeats wide ranges cheaply.
+  if (to.col - from.col >= budget) return
+  const header = sheet.rows[from.row]
+  const columns = Array.from({ length: to.col - from.col + 1 }, (_, i) => {
+    const value = header?.[from.col + i]
+    if (value instanceof Date) return { name: value.toISOString() }
+    return { name: value === null || value === undefined ? `Column${i + 1}` : String(value) }
+  })
+  return { name, range: cells.join(":"), columns }
+}
+
+/** Set `autoFilter` and `tables` from the database ranges of a spreadsheet. */
+export function readDatabaseRanges(spreadsheet: XmlElement, sheets: Sheet[]): void {
   const block = elements(spreadsheet).find((c) => c.local === "database-ranges")
   if (!block) return
   const byName = new Map(sheets.map((sheet) => [sheet.name, sheet]))
+  const tableNames = new Set<string>()
+  let budget = MAX_TABLE_COLUMNS
   for (const range of elements(block)) {
-    // A database range without the buttons is a named data area, not a filter.
-    if (range.attrs["table:display-filter-buttons"] !== "true") continue
-    const { sheet: name, cells } = splitAddress(range.attrs["table:target-range-address"] ?? "")
-    const sheet = byName.get(name)
-    if (!sheet || sheet.autoFilter) continue
-    const autoFilter: AutoFilter = { range: cells.join(":") }
+    const { sheet: sheetName, cells } = splitAddress(
+      range.attrs["table:target-range-address"] ?? "",
+    )
+    const sheet = byName.get(sheetName)
+    if (!sheet) continue
+    const buttons = range.attrs["table:display-filter-buttons"] === "true"
     const filter = elements(range).find((c) => c.local === "filter")
     const columns = filter && readColumns(filter)
+    const name = range.attrs["table:name"]
+    // A named range is a table, unless it filters, which a table cannot say here.
+    if (name && !name.startsWith("__Anonymous") && !columns) {
+      const headed =
+        range.attrs["table:contains-header"] !== "false" &&
+        range.attrs["table:orientation"] !== "column"
+      const table =
+        headed && !tableNames.has(name) ? toTable(name, sheet, cells, budget) : undefined
+      if (!table) continue
+      budget -= table.columns.length
+      tableNames.add(name)
+      ;(sheet.tables ??= []).push({ ...table, showAutoFilter: buttons })
+      continue
+    }
+    // A database range without the buttons is a named data area, not a filter.
+    if (!buttons || sheet.autoFilter) continue
+    const autoFilter: AutoFilter = { range: cells.join(":") }
     if (columns) autoFilter.columns = columns
     sheet.autoFilter = autoFilter
   }

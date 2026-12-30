@@ -50,7 +50,7 @@ import {
   type RowRun,
 } from "./style-reader"
 import { readViews } from "./settings"
-import { readAutoFilters } from "./filter"
+import { readDatabaseRanges } from "./filter"
 import { readFrames, type Frame } from "./images"
 import { readConditionalRules } from "./conditional"
 import { readProtection } from "./protection"
@@ -763,7 +763,7 @@ export async function readOds(input: ReadInput, options?: ReadOptions): Promise<
   readPrintSettings(doc, stylesDoc, sheets)
   const body = findChild(doc, "body")
   const spreadsheet = body && findChild(body, "spreadsheet")
-  if (spreadsheet) readAutoFilters(spreadsheet, sheets)
+  if (spreadsheet) readDatabaseRanges(spreadsheet, sheets)
 
   if (zip.has("settings.xml")) {
     const settings = parseOptionalXml(await extract("settings.xml"))

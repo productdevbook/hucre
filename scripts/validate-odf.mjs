@@ -174,6 +174,7 @@ async function documents() {
           },
           protection: { sheet: true, password: "secret", insertRows: true },
           rowBreaks: [2],
+          tables: [{ name: "T", range: "A1:B3", columns: [{ name: "Name" }, { name: "Qty" }] }],
           defaultRowHeight: 18,
           defaultColWidth: 12,
           colBreaks: [1],

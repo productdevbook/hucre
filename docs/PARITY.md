@@ -958,10 +958,22 @@ data validation, auto filter, page setup, headers and footers, pictures,
 conditional formatting, sheet protection, outline groups, page breaks, row and
 column formats, default sizes and view settings.
 
-Not carried in **either** direction: auto width, tables, and background and
+Not carried in **either** direction: auto width, and background and
 in-cell pictures. The two streaming writers carry no panes, view settings, tab
 colour, validation, auto filter, page setup, pictures, conditional formatting,
-protection, outline groups, page breaks, row or column formats or default sizes.
+protection, outline groups, page breaks, row or column formats, default sizes or
+tables.
+
+### Tables
+
+A table is a Calc database range, which LibreOffice exports to XLSX as a table.
+Carried: name, range, the header row and filter buttons; column names are read
+from the header cells. **Lost on write**: `displayName`, the table style and
+stripes, and the total row with its functions and labels: its cells stay, outside
+the range. A range without a header row or oriented by column has no table form
+and is not read. A named range that carries filter criteria is read as the
+sheet's `autoFilter`, as a table holds none. At most 65,536 table columns are
+read per workbook.
 
 ### Row and column formats, default sizes and view settings
 
