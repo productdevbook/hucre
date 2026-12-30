@@ -58,7 +58,8 @@ function criterion(column: AutoFilterColumn): Criterion | undefined {
       if (operator === "notEqual" && val === " ") {
         conditions.push(condition(colIndex, "!empty", ""))
       } else {
-        const sign = OPERATORS.find(([, name]) => name === operator)![0]
+        const sign = OPERATORS.find(([, name]) => name === operator)?.[0]
+        if (!sign) return undefined
         conditions.push(condition(colIndex, sign, val))
       }
     }

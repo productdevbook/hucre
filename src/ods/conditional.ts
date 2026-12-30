@@ -2,11 +2,10 @@
 // rows of a table. Their formats are named cell styles of styles.xml.
 
 import type { CellStyle, ConditionalRule, Sheet, WriteSheet } from "../_types"
-import { colToLetter } from "../_cell-address"
 import { parseCellRef } from "../_cell-ref"
 import { xmlElement, xmlSelfClose } from "../xml/writer"
 import type { XmlElement } from "../xml/parser"
-import { addressList, splitAddress } from "./address"
+import { addressList, fullRange, splitAddress } from "./address"
 import { odsFormulaToExcel } from "./formula"
 import { createStyleCollector, getOrCreateStyleName } from "./style-writer"
 import { splitArguments } from "./validation"
@@ -99,13 +98,18 @@ export function createConditionalWriter(
     return SIMPLE[type as keyof typeof SIMPLE]
   }
 
-  function entry(tag: string, { type, value }: Cfvo, attrs: Record<string, string> = {}): string {
-    let kind = CFVO.find(([name]) => name === type)![1]
-    let written = value ?? "0"
-    if (value !== undefined && !Number.isFinite(Number(value))) {
-      written = translate(value) ?? value
+  /** A threshold, or undefined when its type or formula has no ODF form. */
+  function entry(tag: string, { type, value }: Cfvo, attrs: Record<string, string> = {}) {
+    // OOXML also types a threshold "formula", which the model does not name.
+    const isFormula =
+      (type as string) === "formula" || (value !== undefined && !Number.isFinite(Number(value)))
+    let kind = CFVO.find(([name]) => name === type)?.[1]
+    let written: string | undefined = value ?? "0"
+    if (isFormula) {
+      written = value === undefined ? undefined : translate(value)
       kind = "formula"
     }
+    if (kind === undefined || written === undefined) return undefined
     return xmlSelfClose(tag, {
       ...attrs,
       "calcext:value": written,
@@ -113,24 +117,26 @@ export function createConditionalWriter(
     })
   }
 
-  const color = (argb: string) => `#${argb.slice(-6).toLowerCase()}`
+  const color = (argb = "000000") => `#${argb.slice(-6).toLowerCase()}`
+  const complete = (entries: Array<string | undefined>): entries is string[] =>
+    !entries.includes(undefined)
 
   /** The element of a rule that paints by value. */
   function scale({ colorScale, dataBar, iconSet }: ConditionalRule): string | undefined {
     if (colorScale) {
       const entries = colorScale.cfvo.map((cfvo, i) =>
         entry("calcext:color-scale-entry", cfvo, {
-          "calcext:color": color(colorScale.colors[i] ?? "000000"),
+          "calcext:color": color(colorScale.colors[i]),
         }),
       )
+      if (!complete(entries)) return undefined
       return xmlElement("calcext:color-scale", undefined, entries)
     }
     if (dataBar) {
-      return xmlElement(
-        "calcext:data-bar",
-        { "calcext:positive-color": color(dataBar.color) },
-        dataBar.cfvo.map((cfvo) => entry("calcext:formatting-entry", cfvo)),
-      )
+      const bars = dataBar.cfvo.map((cfvo) => entry("calcext:formatting-entry", cfvo))
+      if (!complete(bars)) return undefined
+      const attrs = { "calcext:positive-color": color(dataBar.color) }
+      return xmlElement("calcext:data-bar", attrs, bars)
     }
     // Calc's file format has no reversed icon set.
     if (!iconSet || iconSet.reverse) return undefined
@@ -141,28 +147,30 @@ export function createConditionalWriter(
         i === 0 && iconSet.showValue === false ? { "calcext:show-value": "false" } : {},
       ),
     )
+    if (!complete(entries)) return undefined
     return xmlElement("calcext:icon-set", { "calcext:icon-set-type": iconSet.iconSet }, entries)
   }
 
   return {
     sheet(sheet) {
-      const byRange = new Map<string, ConditionalRule[]>()
-      for (const rule of sheet.conditionalRules ?? []) {
-        const rules = byRange.get(rule.range)
-        if (rules) rules.push(rule)
-        else byRange.set(rule.range, [rule])
+      // Calc lets the format listed first win, so formats go in priority order
+      // and a range is listed again when another one ranks between its rules.
+      const runs: Array<[string, ConditionalRule[]]> = []
+      const ordered = [...(sheet.conditionalRules ?? [])].sort((a, b) => a.priority - b.priority)
+      for (const rule of ordered) {
+        const last = runs[runs.length - 1]
+        if (last?.[0] === rule.range) last[1].push(rule)
+        else runs.push([rule.range, [rule]])
       }
       const formats: string[] = []
-      for (const [range, rules] of byRange) {
-        const targets = range
-          .split(/[ ,]+/)
-          .map((part) => address(part, sheet.name))
-          .filter(Boolean)
+      for (const [range, rules] of runs) {
+        const parts = range.split(/[ ,]+/).map(fullRange)
+        const targets = parts.map((part) => address(part, sheet.name)).filter(Boolean)
         if (!targets.length) continue
         const base = targets[0]!.split(":")[0]!
-        const cell = range.split(/[ ,:]/)[0]!.replaceAll("$", "")
+        const cell = parts[0]!.split(":")[0]!.replaceAll("$", "")
         const conditions: string[] = []
-        for (const rule of rules.sort((a, b) => a.priority - b.priority)) {
+        for (const rule of rules) {
           const painted = scale(rule)
           if (painted !== undefined) {
             conditions.push(painted)
@@ -283,7 +291,9 @@ function readRule(
   // expects to be the first cell of the range.
   const from = parseCellRef(base.replaceAll("$", ""))
   const to = parseCellRef(cell)
-  const shift = { rows: to.row - from.row, cols: to.col - from.col }
+  // Without a base cell there is nothing to move the references from.
+  const based = from.row >= 0 && from.col >= 0
+  const shift = based ? { rows: to.row - from.row, cols: to.col - from.col } : { rows: 0, cols: 0 }
   const rule = readCondition(el.attrs["calcext:value"] ?? "", cell, (formula) =>
     odsFormulaToExcel(`of:=${formula}`, shift.rows || shift.cols ? shift : undefined),
   )

@@ -989,6 +989,10 @@ the formula Excel stores beside it. Dropped: `top10` (the model holds no rank),
 time periods, below average, reversed icon sets, error rules, and a rule whose
 formula has no translation. `stopIfTrue` is not kept: Calc stops at the first
 true condition of one range anyway. Priorities are renumbered in the order read.
+Formats are written in priority order, a range again where another ranks between
+its rules, and whole columns and rows as the cells they cover (also for filters,
+print areas and validations). A threshold typed `formula` is written as a formula
+and reads back as `num`.
 Colours lose their alpha. These are Calc's `calcext` elements, which make the
 document an extended rather than a strict ODF one.
 
@@ -998,7 +1002,9 @@ A password, or the legacy 16-bit digest of an XLSX file, is written as ODF's
 legacy Excel hash. **A salted digest (`algorithmName`, `hashValue`,
 `saltValue`) cannot be converted**: the sheet stays protected under a key that no
 password satisfies, rather than opening without one. The salt and spin count are
-lost, and LibreOffice 25.8 discards a SHA-512 key when it saves. LibreOffice
+lost, and LibreOffice 25.8 discards every salted key except SHA-1 when it saves.
+A password with characters outside ASCII does not open through the legacy hash.
+LibreOffice
 saves a legacy hash as its SHA-1, which reads as `algorithmName:
 "SHA-1(legacy-hash-excel)"`; hucre writes it back to ODS unchanged, but no XLSX
 reader can verify it. Of the allowed actions only selecting locked and unlocked

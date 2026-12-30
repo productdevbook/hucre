@@ -47,6 +47,7 @@ import { viewSettings } from "./settings"
 import { excelFormulaToOds } from "./formula-writer"
 import { createValidationWriter, type SheetValidations } from "./validation"
 import { colToLetter } from "../_cell-address"
+import { fullRange } from "./address"
 import { databaseRanges } from "./filter"
 import { createConditionalWriter, type ConditionalWriter } from "./conditional"
 import { protectionAttributes, protectionElement } from "./protection"
@@ -652,7 +653,7 @@ function printRanges(sheet: WriteSheet): string | undefined {
   const locator = rangeLocator(sheet.name)
   const areas = sheet.pageSetup?.printArea
     ?.split(",")
-    .map((area) => excelRangeToOdsAddress(area, locator)?.address)
+    .map((area) => excelRangeToOdsAddress(fullRange(area.trim()), locator)?.address)
     .filter(Boolean)
   return areas?.length ? areas.join(" ") : undefined
 }
@@ -680,7 +681,7 @@ const definedNames = (options: WriteOptions): ReadonlySet<string> =>
   new Set(options.namedRanges?.map((named) => named.name.toLowerCase()))
 
 const sheetAddress = (range: string, sheet: string) =>
-  excelRangeToOdsAddress(range, rangeLocator(sheet))?.address
+  excelRangeToOdsAddress(fullRange(range), rangeLocator(sheet))?.address
 
 /** content.xml in encoded pieces, so a large sheet is never one string. */
 function writeContentXml(

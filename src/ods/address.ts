@@ -3,6 +3,12 @@
 /** The addresses of a space-separated list, whose quoted sheet names may hold spaces. */
 export const addressList = (list: string): string[] => list.match(/(?:'[^']*'|[^ '])+/g) ?? []
 
+/** `B:C` and `2:3` as the cells they cover, which is all an address can name. */
+export const fullRange = (range: string): string =>
+  range
+    .replace(/^(\$?)([A-Z]{1,3}):(\$?)([A-Z]{1,3})$/, "$1$2$11:$3$4$31048576")
+    .replace(/^(\$?)(\d+):(\$?)(\d+)$/, "$1A$1$2:$3XFD$3$4")
+
 /** The sheet an address is on and its range in A1 form, without the sheet. */
 export function splitAddress(address: string): { sheet: string; cells: string[] } {
   const halves = address.match(/(?:'[^']*'|[^':])+/g) ?? [""]
