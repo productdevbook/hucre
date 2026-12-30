@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
+import { openedValues } from "../src/_opened-values"
 import { readXlsx } from "../src/xlsx/reader"
 import * as worksheetWriter from "../src/xlsx/worksheet-writer"
 import { writeXlsx } from "../src/xlsx/writer"
@@ -125,6 +126,26 @@ describe("openXlsx -> edit -> saveXlsx on styled cells", () => {
     const back = await readXlsx(await saveXlsx(wb))
 
     expect(back.sheets[1].rows[0][0]).toBe("Edited clone")
+  })
+
+  it("shares the detached snapshot of repeated dates while keeping edits independent", async () => {
+    const day = new Date(Date.UTC(2025, 0, 1))
+    const input = await writeXlsx({ sheets: [{ name: "S", rows: [[day, day, day]] }] })
+    const wb = await openXlsx(input)
+    const sheet = wb.sheets[0]
+    const first = sheet.cells!.get("0,0")!
+    const second = sheet.cells!.get("0,1")!
+    const snapshot = openedValues(first)![1]
+    expect(openedValues(second)![1]).toBe(snapshot)
+    ;(first.value as Date).setUTCFullYear(2026)
+    sheet.rows[0][1] = new Date(Date.UTC(2030, 0, 1))
+    expect(snapshot).toEqual(day)
+    const back = await readXlsx(await saveXlsx(wb))
+    expect(back.sheets[0].rows[0]).toEqual([
+      new Date(Date.UTC(2026, 0, 1)),
+      new Date(Date.UTC(2030, 0, 1)),
+      day,
+    ])
   })
 
   it("compares a date by its time, so an entry's date changed in place still wins", async () => {

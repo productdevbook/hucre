@@ -1,12 +1,9 @@
-// ── Content Types Writer ──────────────────────────────────────────────
-// Generates [Content_Types].xml for an XLSX package.
-
 import { xmlDocument, xmlSelfClose } from "../xml/writer"
 import { METADATA_CONTENT_TYPE, METADATA_PART_PATH } from "./metadata"
 import { FPB_CONTENT_TYPE, FPB_PART_PATH } from "./feature-property-bag"
+import * as part from "./package-parts"
 
 const NS_CONTENT_TYPES = "http://schemas.openxmlformats.org/package/2006/content-types"
-
 const CT_RELS = "application/vnd.openxmlformats-package.relationships+xml"
 const CT_XML = "application/xml"
 const CT_WORKBOOK = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
@@ -26,8 +23,6 @@ const CT_THREADED_COMMENTS = "application/vnd.ms-excel.threadedcomments+xml"
 const CT_PERSON = "application/vnd.ms-excel.person+xml"
 const CT_EXTERNAL_LINK =
   "application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml"
-// WPS-style cell-embedded images. Excel and WPS both declare this part
-// with the generic drawing content type.
 const CT_CELL_IMAGES = "application/vnd.openxmlformats-officedocument.drawing+xml"
 const CT_PIVOT_TABLE = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml"
 const CT_PIVOT_CACHE_DEFINITION =
@@ -41,7 +36,6 @@ const CT_TIMELINE_CACHE = "application/vnd.ms-excel.timelineCache+xml"
 const CT_CHART_STYLE = "application/vnd.ms-office.chartstyle+xml"
 const CT_CHART_COLORS = "application/vnd.ms-office.chartcolorstyle+xml"
 
-/** Image extension → content type mapping */
 const IMAGE_CONTENT_TYPES: Record<string, string> = {
   png: "image/png",
   jpeg: "image/jpeg",
@@ -53,457 +47,95 @@ const IMAGE_CONTENT_TYPES: Record<string, string> = {
 export interface ContentTypesOptions {
   sheetCount: number
   hasSharedStrings: boolean
-  /** 1-based indices of drawings (e.g. [1, 3] means drawing1.xml and drawing3.xml exist) */
   drawingIndices?: number[]
-  /**
-   * 1-based indices of native chart parts (e.g. [1, 2] for chart1.xml
-   * and chart2.xml). One Override per chart is required so Excel can
-   * locate the part by content type.
-   */
   chartIndices?: number[]
-  /** Set of image extensions used (e.g. new Set(["png", "jpeg"])) */
   imageExtensions?: Set<string>
-  /** 1-based indices of comments (e.g. [1, 2] means comments1.xml and comments2.xml exist) */
   commentIndices?: number[]
-  /** 1-based indices of tables (e.g. [1, 2, 3] means table1.xml, table2.xml, table3.xml exist) */
   tableIndices?: number[]
-  /**
-   * 1-based indices of sheets that have a threadedComments part. Each
-   * entry adds an `Override` for `/xl/threadedComments/threadedCommentN.xml`.
-   */
   threadedCommentSheetIndices?: number[]
-  /** Whether `xl/persons/person.xml` is present. */
   hasPersons?: boolean
-  /**
-   * 1-based indices of external link parts. Each entry adds an
-   * `Override` for `/xl/externalLinks/externalLinkN.xml`.
-   */
   externalLinkIndices?: number[]
-  /**
-   * Whether `xl/cellimages.xml` (WPS DISPIMG cell-embedded image
-   * registry) is present and should be re-declared as an Override.
-   */
   hasCellImages?: boolean
-  /**
-   * 1-based indices of pivot table parts. Each entry adds an
-   * `Override` for `/xl/pivotTables/pivotTableN.xml`.
-   */
   pivotTableIndices?: number[]
-  /**
-   * 1-based indices of pivot cache definitions. Each entry adds an
-   * `Override` for `/xl/pivotCache/pivotCacheDefinitionN.xml`.
-   */
   pivotCacheDefinitionIndices?: number[]
-  /**
-   * 1-based indices of pivot cache records. Each entry adds an
-   * `Override` for `/xl/pivotCache/pivotCacheRecordsN.xml`.
-   */
   pivotCacheRecordIndices?: number[]
-  /**
-   * Package-absolute paths of preserved pivot cache definitions stored
-   * outside `xl/pivotCache/pivotCacheDefinitionN.xml`. Each entry adds an
-   * `Override` for that exact part.
-   */
   pivotCacheDefinitionPaths?: string[]
-  /** Same as `pivotCacheDefinitionPaths`, for pivot cache records parts. */
   pivotCacheRecordPaths?: string[]
-  /**
-   * 1-based indices of per-sheet slicer parts. Each entry adds an
-   * `Override` for `/xl/slicers/slicerN.xml`.
-   */
   slicerIndices?: number[]
-  /**
-   * 1-based indices of workbook-level slicer cache parts. Each entry
-   * adds an `Override` for `/xl/slicerCaches/slicerCacheN.xml`.
-   */
   slicerCacheIndices?: number[]
-  /**
-   * 1-based indices of per-sheet timeline parts. Each entry adds an
-   * `Override` for `/xl/timelines/timelineN.xml`.
-   */
   timelineIndices?: number[]
-  /**
-   * 1-based indices of workbook-level timeline cache parts. Each entry
-   * adds an `Override` for `/xl/timelineCaches/timelineCacheN.xml`.
-   */
   timelineCacheIndices?: number[]
-  /**
-   * 1-based indices of chart style parts (`/xl/charts/styleN.xml`).
-   * Excel 2013+ writes one style file per chart. Older charts omit it.
-   */
   chartStyleIndices?: number[]
-  /**
-   * 1-based indices of chart color parts (`/xl/charts/colorsN.xml`).
-   * Excel 2013+ writes one colors file per chart. Older charts omit it.
-   */
   chartColorsIndices?: number[]
-  /** Whether docProps/core.xml is present */
   hasCoreProps?: boolean
-  /** Whether docProps/app.xml is present */
   hasAppProps?: boolean
-  /** Whether docProps/custom.xml is present */
   hasCustomProps?: boolean
-  /** Whether VBA macros are present (xl/vbaProject.bin). Uses XLSM content types. */
   hasMacros?: boolean
-  /** Whether Excel 2024 checkbox FeaturePropertyBag is present. */
   hasFeaturePropertyBag?: boolean
-  /** Whether `xl/metadata.xml` (dynamic-array cell metadata) is present. */
   hasMetadata?: boolean
 }
 
-/** Generate [Content_Types].xml for XLSX */
 export function writeContentTypes(
   sheetCountOrOptions: number | ContentTypesOptions,
-  hasSharedStrings?: boolean,
+  hasSharedStrings = false,
 ): string {
-  // Support both old and new call signatures
-  let opts: ContentTypesOptions
-  if (typeof sheetCountOrOptions === "number") {
-    opts = {
-      sheetCount: sheetCountOrOptions,
-      hasSharedStrings: hasSharedStrings ?? false,
-    }
-  } else {
-    opts = sheetCountOrOptions
-  }
-
+  const opts =
+    typeof sheetCountOrOptions === "number"
+      ? { sheetCount: sheetCountOrOptions, hasSharedStrings }
+      : sheetCountOrOptions
   const children: string[] = []
-
-  // Default extension mappings
-  children.push(xmlSelfClose("Default", { Extension: "rels", ContentType: CT_RELS }))
-  children.push(xmlSelfClose("Default", { Extension: "xml", ContentType: CT_XML }))
-
-  // Default extension for VBA binary (needed for macro-enabled workbooks)
-  if (opts.hasMacros) {
-    children.push(xmlSelfClose("Default", { Extension: "bin", ContentType: CT_VBA_PROJECT }))
+  function defaultType(Extension: string, ContentType: string) {
+    children.push(xmlSelfClose("Default", { Extension, ContentType }))
+  }
+  function override(path: string, ContentType: string) {
+    children.push(xmlSelfClose("Override", { PartName: "/" + path, ContentType }))
+  }
+  function numbered(indices: number[] | undefined, path: (n: number) => string, type: string) {
+    if (indices) for (const n of indices) override(path(n), type)
   }
 
-  // Default extensions for image types
+  defaultType("rels", CT_RELS)
+  defaultType("xml", CT_XML)
+  if (opts.hasMacros) defaultType("bin", CT_VBA_PROJECT)
   if (opts.imageExtensions) {
     for (const ext of opts.imageExtensions) {
-      const ct = IMAGE_CONTENT_TYPES[ext]
-      if (ct) {
-        children.push(xmlSelfClose("Default", { Extension: ext, ContentType: ct }))
-      }
+      const type = IMAGE_CONTENT_TYPES[ext]
+      if (type) defaultType(ext, type)
     }
   }
 
-  // Override for workbook (use macro-enabled content type when VBA present)
-  children.push(
-    xmlSelfClose("Override", {
-      PartName: "/xl/workbook.xml",
-      ContentType: opts.hasMacros ? CT_WORKBOOK_MACRO : CT_WORKBOOK,
-    }),
-  )
-
-  // Override for each worksheet
-  for (let i = 1; i <= opts.sheetCount; i++) {
-    children.push(
-      xmlSelfClose("Override", {
-        PartName: `/xl/worksheets/sheet${i}.xml`,
-        ContentType: CT_WORKSHEET,
-      }),
-    )
-  }
-
-  // Override for styles
-  children.push(
-    xmlSelfClose("Override", {
-      PartName: "/xl/styles.xml",
-      ContentType: CT_STYLES,
-    }),
-  )
-
-  // Override for theme
-  children.push(
-    xmlSelfClose("Override", {
-      PartName: "/xl/theme/theme1.xml",
-      ContentType: CT_THEME,
-    }),
-  )
-
-  // Override for shared strings (if present)
-  if (opts.hasSharedStrings) {
-    children.push(
-      xmlSelfClose("Override", {
-        PartName: "/xl/sharedStrings.xml",
-        ContentType: CT_SHARED_STRINGS,
-      }),
-    )
-  }
-
-  // Override for each drawing
-  if (opts.drawingIndices) {
-    for (const idx of opts.drawingIndices) {
-      children.push(
-        xmlSelfClose("Override", {
-          PartName: `/xl/drawings/drawing${idx}.xml`,
-          ContentType: CT_DRAWING,
-        }),
-      )
-    }
-  }
-
-  // Override for each native chart part
-  if (opts.chartIndices) {
-    for (const idx of opts.chartIndices) {
-      children.push(
-        xmlSelfClose("Override", {
-          PartName: `/xl/charts/chart${idx}.xml`,
-          ContentType: CT_CHART,
-        }),
-      )
-    }
-  }
-
-  // Default extension for VML (needed for comment shapes)
-  if (opts.commentIndices && opts.commentIndices.length > 0) {
-    children.push(xmlSelfClose("Default", { Extension: "vml", ContentType: CT_VML }))
-  }
-
-  // Override for each comments file
-  if (opts.commentIndices) {
-    for (const idx of opts.commentIndices) {
-      children.push(
-        xmlSelfClose("Override", {
-          PartName: `/xl/comments${idx}.xml`,
-          ContentType: CT_COMMENTS,
-        }),
-      )
-    }
-  }
-
-  // Override for each table
-  if (opts.tableIndices) {
-    for (const idx of opts.tableIndices) {
-      children.push(
-        xmlSelfClose("Override", {
-          PartName: `/xl/tables/table${idx}.xml`,
-          ContentType: CT_TABLE,
-        }),
-      )
-    }
-  }
-
-  // Override for each threadedComments part (Excel 365)
-  if (opts.threadedCommentSheetIndices) {
-    for (const idx of opts.threadedCommentSheetIndices) {
-      children.push(
-        xmlSelfClose("Override", {
-          PartName: `/xl/threadedComments/threadedComment${idx}.xml`,
-          ContentType: CT_THREADED_COMMENTS,
-        }),
-      )
-    }
-  }
-
-  // Override for the workbook-wide persons directory
-  if (opts.hasPersons) {
-    children.push(
-      xmlSelfClose("Override", {
-        PartName: "/xl/persons/person.xml",
-        ContentType: CT_PERSON,
-      }),
-    )
-  }
-
-  // Override for each external link
-  if (opts.externalLinkIndices) {
-    for (const idx of opts.externalLinkIndices) {
-      children.push(
-        xmlSelfClose("Override", {
-          PartName: `/xl/externalLinks/externalLink${idx}.xml`,
-          ContentType: CT_EXTERNAL_LINK,
-        }),
-      )
-    }
-  }
-
-  // Override for the WPS-style cell-images registry, when preserved.
-  if (opts.hasCellImages) {
-    children.push(
-      xmlSelfClose("Override", {
-        PartName: "/xl/cellimages.xml",
-        ContentType: CT_CELL_IMAGES,
-      }),
-    )
-  }
-
-  // Override for each pivot table
-  if (opts.pivotTableIndices) {
-    for (const idx of opts.pivotTableIndices) {
-      children.push(
-        xmlSelfClose("Override", {
-          PartName: `/xl/pivotTables/pivotTable${idx}.xml`,
-          ContentType: CT_PIVOT_TABLE,
-        }),
-      )
-    }
-  }
-
-  // Override for each pivot cache definition
-  if (opts.pivotCacheDefinitionIndices) {
-    for (const idx of opts.pivotCacheDefinitionIndices) {
-      children.push(
-        xmlSelfClose("Override", {
-          PartName: `/xl/pivotCache/pivotCacheDefinition${idx}.xml`,
-          ContentType: CT_PIVOT_CACHE_DEFINITION,
-        }),
-      )
-    }
-  }
-
-  // Override for each pivot cache records part
-  if (opts.pivotCacheRecordIndices) {
-    for (const idx of opts.pivotCacheRecordIndices) {
-      children.push(
-        xmlSelfClose("Override", {
-          PartName: `/xl/pivotCache/pivotCacheRecords${idx}.xml`,
-          ContentType: CT_PIVOT_CACHE_RECORDS,
-        }),
-      )
-    }
-  }
-
-  if (opts.pivotCacheDefinitionPaths) {
-    for (const path of opts.pivotCacheDefinitionPaths) {
-      children.push(
-        xmlSelfClose("Override", {
-          PartName: `/${path}`,
-          ContentType: CT_PIVOT_CACHE_DEFINITION,
-        }),
-      )
-    }
-  }
-
-  if (opts.pivotCacheRecordPaths) {
-    for (const path of opts.pivotCacheRecordPaths) {
-      children.push(
-        xmlSelfClose("Override", {
-          PartName: `/${path}`,
-          ContentType: CT_PIVOT_CACHE_RECORDS,
-        }),
-      )
-    }
-  }
-
-  // Override for each slicer
-  if (opts.slicerIndices) {
-    for (const idx of opts.slicerIndices) {
-      children.push(
-        xmlSelfClose("Override", {
-          PartName: `/xl/slicers/slicer${idx}.xml`,
-          ContentType: CT_SLICER,
-        }),
-      )
-    }
-  }
-
-  // Override for each slicer cache
-  if (opts.slicerCacheIndices) {
-    for (const idx of opts.slicerCacheIndices) {
-      children.push(
-        xmlSelfClose("Override", {
-          PartName: `/xl/slicerCaches/slicerCache${idx}.xml`,
-          ContentType: CT_SLICER_CACHE,
-        }),
-      )
-    }
-  }
-
-  // Override for each timeline
-  if (opts.timelineIndices) {
-    for (const idx of opts.timelineIndices) {
-      children.push(
-        xmlSelfClose("Override", {
-          PartName: `/xl/timelines/timeline${idx}.xml`,
-          ContentType: CT_TIMELINE,
-        }),
-      )
-    }
-  }
-
-  // Override for each timeline cache
-  if (opts.timelineCacheIndices) {
-    for (const idx of opts.timelineCacheIndices) {
-      children.push(
-        xmlSelfClose("Override", {
-          PartName: `/xl/timelineCaches/timelineCache${idx}.xml`,
-          ContentType: CT_TIMELINE_CACHE,
-        }),
-      )
-    }
-  }
-
-  // Override for each chart style (Excel 2013+)
-  if (opts.chartStyleIndices) {
-    for (const idx of opts.chartStyleIndices) {
-      children.push(
-        xmlSelfClose("Override", {
-          PartName: `/xl/charts/style${idx}.xml`,
-          ContentType: CT_CHART_STYLE,
-        }),
-      )
-    }
-  }
-
-  // Override for each chart colors part (Excel 2013+)
-  if (opts.chartColorsIndices) {
-    for (const idx of opts.chartColorsIndices) {
-      children.push(
-        xmlSelfClose("Override", {
-          PartName: `/xl/charts/colors${idx}.xml`,
-          ContentType: CT_CHART_COLORS,
-        }),
-      )
-    }
-  }
-
-  // Override for the cell-metadata part (dynamic arrays)
-  if (opts.hasMetadata) {
-    children.push(
-      xmlSelfClose("Override", {
-        PartName: `/${METADATA_PART_PATH}`,
-        ContentType: METADATA_CONTENT_TYPE,
-      }),
-    )
-  }
-
-  // Override for FeaturePropertyBag (Excel 2024 checkboxes)
-  if (opts.hasFeaturePropertyBag) {
-    children.push(
-      xmlSelfClose("Override", {
-        PartName: `/${FPB_PART_PATH}`,
-        ContentType: FPB_CONTENT_TYPE,
-      }),
-    )
-  }
-
-  // Override for docProps
-  if (opts.hasCoreProps) {
-    children.push(
-      xmlSelfClose("Override", {
-        PartName: "/docProps/core.xml",
-        ContentType: "application/vnd.openxmlformats-package.core-properties+xml",
-      }),
-    )
-  }
-  if (opts.hasAppProps) {
-    children.push(
-      xmlSelfClose("Override", {
-        PartName: "/docProps/app.xml",
-        ContentType: "application/vnd.openxmlformats-officedocument.extended-properties+xml",
-      }),
-    )
-  }
-  if (opts.hasCustomProps) {
-    children.push(
-      xmlSelfClose("Override", {
-        PartName: "/docProps/custom.xml",
-        ContentType: "application/vnd.openxmlformats-officedocument.custom-properties+xml",
-      }),
-    )
-  }
-
+  override(part.WORKBOOK, opts.hasMacros ? CT_WORKBOOK_MACRO : CT_WORKBOOK)
+  for (let i = 1; i <= opts.sheetCount; i++) override(part.worksheetPath(i), CT_WORKSHEET)
+  override(part.STYLES, CT_STYLES)
+  override(part.THEME, CT_THEME)
+  if (opts.hasSharedStrings) override(part.STRINGS, CT_SHARED_STRINGS)
+  numbered(opts.drawingIndices, part.drawingPath, CT_DRAWING)
+  numbered(opts.chartIndices, part.chartPath, CT_CHART)
+  if (opts.commentIndices?.length) defaultType("vml", CT_VML)
+  numbered(opts.commentIndices, part.commentsPath, CT_COMMENTS)
+  numbered(opts.tableIndices, part.tablePath, CT_TABLE)
+  numbered(opts.threadedCommentSheetIndices, part.threadedPath, CT_THREADED_COMMENTS)
+  if (opts.hasPersons) override(part.PERSONS, CT_PERSON)
+  numbered(opts.externalLinkIndices, part.externalPath, CT_EXTERNAL_LINK)
+  if (opts.hasCellImages) override(part.CELL_IMAGES, CT_CELL_IMAGES)
+  numbered(opts.pivotTableIndices, part.pivotPath, CT_PIVOT_TABLE)
+  numbered(opts.pivotCacheDefinitionIndices, part.definitionPath, CT_PIVOT_CACHE_DEFINITION)
+  numbered(opts.pivotCacheRecordIndices, part.recordsPath, CT_PIVOT_CACHE_RECORDS)
+  for (const path of opts.pivotCacheDefinitionPaths ?? []) override(path, CT_PIVOT_CACHE_DEFINITION)
+  for (const path of opts.pivotCacheRecordPaths ?? []) override(path, CT_PIVOT_CACHE_RECORDS)
+  numbered(opts.slicerIndices, (n) => `xl/slicers/slicer${n}.xml`, CT_SLICER)
+  numbered(opts.slicerCacheIndices, part.slicerCachePath, CT_SLICER_CACHE)
+  numbered(opts.timelineIndices, (n) => `xl/timelines/timeline${n}.xml`, CT_TIMELINE)
+  numbered(opts.timelineCacheIndices, part.timelineCachePath, CT_TIMELINE_CACHE)
+  numbered(opts.chartStyleIndices, (n) => `xl/charts/style${n}.xml`, CT_CHART_STYLE)
+  numbered(opts.chartColorsIndices, (n) => `xl/charts/colors${n}.xml`, CT_CHART_COLORS)
+  if (opts.hasMetadata) override(METADATA_PART_PATH, METADATA_CONTENT_TYPE)
+  if (opts.hasFeaturePropertyBag) override(FPB_PART_PATH, FPB_CONTENT_TYPE)
+  if (opts.hasCoreProps)
+    override(part.CORE, "application/vnd.openxmlformats-package.core-properties+xml")
+  if (opts.hasAppProps)
+    override(part.APP, "application/vnd.openxmlformats-officedocument.extended-properties+xml")
+  if (opts.hasCustomProps)
+    override(part.CUSTOM, "application/vnd.openxmlformats-officedocument.custom-properties+xml")
   return xmlDocument("Types", { xmlns: NS_CONTENT_TYPES }, children)
 }
