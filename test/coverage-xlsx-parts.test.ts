@@ -643,6 +643,7 @@ describe("parseComments", () => {
     expect(parseComments(xml).get("A1")).toEqual({
       author: "Ada Lovelace",
       text: "Ada Lovelace: check this",
+      richText: [{ text: "Ada Lovelace:", font: { bold: true } }, { text: " check this" }],
     })
   })
 

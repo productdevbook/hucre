@@ -95,8 +95,12 @@ it.each(fixtures.filter((name) => name.endsWith(".xlsx")))(
         expect(zip.has(path)).toBe(n !== 0)
         if (!n) return
         const decoder = new TextDecoder()
-        const sheet = decoder.decode(await zip.extract(`xl/worksheets/sheet${n}.xml`))
-        const rels = decoder.decode(await zip.extract(`xl/worksheets/_rels/sheet${n}.xml.rels`))
+        const [dir, file] = printer ? ["worksheets", `sheet${n}`] : ["chartsheets", "sheet1"]
+        const sheet = decoder.decode(await zip.extract(`xl/${dir}/${file}.xml`))
+        const rels = decoder.decode(await zip.extract(`xl/${dir}/_rels/${file}.xml.rels`))
+        const links = decoder.decode(await zip.extract("xl/_rels/workbook.xml.rels"))
+        expect(links).toContain(`${dir}/${file}.xml`)
+        expect(zip.has(`xl/worksheets/sheet${n}.xml`)).toBe(printer)
         expect(rels).toContain(path.slice(3))
         expect(sheet).toMatch(printer ? /<pageSetup [^>]*r:id=/ : /<drawing r:id=/)
       }
