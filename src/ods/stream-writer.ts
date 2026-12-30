@@ -17,6 +17,7 @@
 
 import type { CellValue, WorkbookProperties } from "../_types"
 import { zipStream, type ZipStreamEntry } from "../zip/stream-writer"
+import { XmlChunker } from "../xml/chunker"
 import { xmlEscapeAttr } from "../xml/writer"
 import { validateSheetNames } from "../_validate"
 import { dateToSerial } from "../_date"
@@ -120,18 +121,10 @@ async function* contentChunks(
   name: string,
   columns?: Array<{ header?: string; width?: number }>,
 ): AsyncGenerator<Uint8Array> {
-  const CHUNK_BYTES = 64 * 1024
-  let pending: string[] = []
-  let pendingBytes = 0
-
+  const chunker = new XmlChunker()
   const push = function* (text: string): Generator<Uint8Array> {
-    pending.push(text)
-    pendingBytes += text.length
-    if (pendingBytes >= CHUNK_BYTES) {
-      yield encoder.encode(pending.join(""))
-      pending = []
-      pendingBytes = 0
-    }
+    const chunk = chunker.push(text)
+    if (chunk) yield chunk
   }
 
   yield* push(CONTENT_HEAD)
@@ -159,13 +152,15 @@ async function* contentChunks(
   for await (const row of rows) {
     if (empty && !colCount) yield* push("<table:table-column/>")
     empty = false
-    yield* push(serializeRow(row))
+    const chunk = chunker.push(serializeRow(row))
+    if (chunk) yield chunk
   }
   if (empty && colCount) yield* push(serializeRow([]))
 
   yield* push("</table:table></office:spreadsheet></office:body></office:document-content>")
 
-  if (pending.length > 0) yield encoder.encode(pending.join(""))
+  const rest = chunker.flush()
+  if (rest) yield rest
 }
 
 /**
@@ -193,18 +188,17 @@ function automaticStyles(columns?: Array<{ header?: string; width?: number }>): 
 
 /** One `<table:table-row>`, values only. */
 function serializeRow(row: OdsWriteRow): string {
-  const cells: string[] = []
+  let cells = ""
   for (const cell of row) {
-    cells.push(
+    cells +=
       cell !== null && typeof cell === "object" && !(cell instanceof Date) && !Array.isArray(cell)
         ? serializeCell(
             (cell as { value?: CellValue }).value ?? null,
             (cell as { formula?: string }).formula,
           )
-        : serializeCell(cell as CellValue),
-    )
+        : serializeCell(cell as CellValue)
   }
-  return `<table:table-row>${cells.join("") || "<table:table-cell/>"}</table:table-row>`
+  return `<table:table-row>${cells || "<table:table-cell/>"}</table:table-row>`
 }
 
 /**
