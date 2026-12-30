@@ -115,43 +115,53 @@ export function recordStarts(stream: Uint8Array, offsets: Iterable<number>): Set
   return found
 }
 
-/** Little-endian cursor over a record body. */
+const SCRATCH = /* @__PURE__ */ new Uint8Array(8)
+const SCRATCH_VIEW = /* @__PURE__ */ new DataView(SCRATCH.buffer)
+
+function f64At(buf: Uint8Array, at: number): number {
+  for (let i = 0; i < 8; i++) SCRATCH[i] = buf[at + i]!
+  return SCRATCH_VIEW.getFloat64(0, true)
+}
+
+/**
+ * Little-endian cursor over a record body. No `DataView` of its own: one per
+ * record was the largest cost of reading a sheet.
+ */
 export class Reader {
   pos = 0
-  private view: DataView
+  /** Where the record ends; reading past it throws a RangeError. */
+  end: number
 
   constructor(public buf: Uint8Array) {
-    this.view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
+    this.end = buf.length
+  }
+
+  /** Claim `n` bytes and return where they start. */
+  private take(n: number): number {
+    const at = this.pos
+    if (at + n > this.end) throw new RangeError("Read past the end of the record")
+    this.pos = at + n
+    return at
   }
 
   u8(): number {
-    return this.view.getUint8(this.pos++)
+    return this.buf[this.take(1)]!
   }
   u16(): number {
-    const v = this.view.getUint16(this.pos, true)
-    this.pos += 2
-    return v
-  }
-  i16(): number {
-    const v = this.view.getInt16(this.pos, true)
-    this.pos += 2
-    return v
+    const at = this.take(2)
+    return this.buf[at]! | (this.buf[at + 1]! << 8)
   }
   u32(): number {
-    const v = this.view.getUint32(this.pos, true)
-    this.pos += 4
-    return v
+    return (this.u16() | (this.u16() << 16)) >>> 0
   }
   f64(): number {
-    const v = this.view.getFloat64(this.pos, true)
-    this.pos += 8
-    return v
+    return f64At(this.buf, this.take(8))
   }
   skip(n: number): void {
     this.pos += n
   }
   remaining(): number {
-    return this.buf.length - this.pos
+    return this.end - this.pos
   }
 }
 
@@ -178,12 +188,17 @@ export function decodeChars(
   compressed: boolean,
 ): string {
   const units = compressed ? buf.subarray(start, start + count) : utf16Units(buf, start, count)
-  if (units.length <= CHARS_PER_CALL) return String.fromCharCode(...units)
+  if (units.length <= CHARS_PER_CALL) return charsOf(units)
   const parts: string[] = []
   for (let i = 0; i < units.length; i += CHARS_PER_CALL) {
-    parts.push(String.fromCharCode(...units.subarray(i, i + CHARS_PER_CALL)))
+    parts.push(charsOf(units.subarray(i, i + CHARS_PER_CALL)))
   }
   return parts.join("")
+}
+
+/** `apply` reads the array directly; spreading it walks an iterator, per string. */
+function charsOf(units: Uint8Array | Uint16Array): string {
+  return String.fromCharCode.apply(null, units as unknown as number[])
 }
 
 function utf16Units(buf: Uint8Array, start: number, count: number): Uint16Array {
@@ -200,10 +215,9 @@ export function decodeRk(rk: number): number {
   if (fInt) {
     value = (rk | 0) >> 2
   } else {
-    const buf = new ArrayBuffer(8)
-    const dv = new DataView(buf)
-    dv.setUint32(4, rk & 0xfffffffc, true)
-    value = dv.getFloat64(0, true)
+    SCRATCH_VIEW.setUint32(0, 0, true)
+    SCRATCH_VIEW.setUint32(4, rk & 0xfffffffc, true)
+    value = SCRATCH_VIEW.getFloat64(0, true)
   }
   return fX100 ? value / 100 : value
 }

@@ -71,6 +71,10 @@ the scenarios `parseCsv`, `streamCsvRows`, `writeCsv`, `writeCsvStream`,
 `streamNdjsonRows` and `writeNdjsonStream`. The `quoted` fixture puts commas,
 quotes and a newline in every text field.
 
+`binary.mjs` — `readXls`, `streamXlsRows` (60,000 rows) and `readXlsb`
+(100,000 rows) on generated records, 12 columns of shared strings, numbers and
+dates. `node bench/binary.mjs <scenario> [rows]`.
+
 `read.mjs` — the same sheet read back in several modes, against **two** fixtures
 that differ in one line:
 

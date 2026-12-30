@@ -533,8 +533,7 @@ export function decodeCells(
         }
         // kind === 3 → blank/empty
       } else {
-        const num = new DataView(b.buffer, b.byteOffset, 8).getFloat64(0, true)
-        numeric(row, col, ixfe, num)
+        numeric(row, col, ixfe, r.f64())
       }
       break
     }

@@ -17,7 +17,8 @@ import { densify } from "../../xls/reader"
 import { isBuiltinDateFormatId, isDateFormat, serialToDate } from "../../_date"
 import { parseRangeFilter, type RangeFilter } from "../../_cell-ref"
 import { selectSheets } from "../../_sheet-filter"
-import { Cursor, decodeRk, iterateRecords } from "./record"
+import { decodeRk } from "../../xls/biff"
+import { RecordReader } from "./record"
 import { MAX_COL_INDEX, MAX_ROW_INDEX, MAX_TOTAL_CELLS } from "../../limits"
 
 // Record ids we care about (MS-XLSB §2.4).
@@ -115,7 +116,7 @@ export async function readXlsb(
   const workbookDir = dirname(workbookPath)
 
   // Binary record parsing reads many length-prefixed fields; a truncated or
-  // hostile .bin can make the Cursor/DataView throw a raw RangeError. Wrap the
+  // hostile .bin can make a read throw a raw RangeError. Wrap the
   // parse so malformed input surfaces as the library's ParseError.
   try {
     return await parseXlsbParts(zip, workbookPath, workbookDir, options)
@@ -217,19 +218,19 @@ interface SheetEntry {
 function parseWorkbookBin(bin: Uint8Array): { sheets: SheetEntry[]; file1904: boolean } {
   const out: SheetEntry[] = []
   let file1904 = false
-  for (const rec of iterateRecords(bin)) {
-    if (rec.id === BrtWbProp) {
+  const r = new RecordReader(bin)
+  while (r.next()) {
+    if (r.id === BrtWbProp) {
       // BrtWbProp (record 153, MS-XLSB §2.4): a 32-bit flag word, then
       // dwThemeVersion, then strName. Bit 0 of the flag word is f1904 —
       // the 1904 date system, XLSB's equivalent of workbookPr/@date1904 in
       // XLSX and the DATEMODE record in BIFF8. No record means 1900.
-      file1904 = (new Cursor(rec.data).u32() & 0x01) !== 0
-    } else if (rec.id === BrtBundleSh) {
-      const c = new Cursor(rec.data)
-      const hsState = c.u32()
-      c.u32() // iTabID
-      const relId = c.nullableWideString()
-      const name = c.wideString()
+      file1904 = (r.u32() & 0x01) !== 0
+    } else if (r.id === BrtBundleSh) {
+      const hsState = r.u32()
+      r.u32() // iTabID
+      const relId = r.nullableWideString()
+      const name = r.wideString()
       out.push({ name, relId, hsState })
     }
   }
@@ -240,11 +241,11 @@ function parseWorkbookBin(bin: Uint8Array): { sheets: SheetEntry[]; file1904: bo
 
 function parseSharedStringsBin(bin: Uint8Array): string[] {
   const out: string[] = []
-  for (const rec of iterateRecords(bin)) {
-    if (rec.id !== BrtSSTItem) continue
-    const c = new Cursor(rec.data)
-    c.u8() // flags (rich/phonetic) — we only need the plain text
-    out.push(c.wideString())
+  const r = new RecordReader(bin)
+  while (r.next()) {
+    if (r.id !== BrtSSTItem) continue
+    r.u8() // flags (rich/phonetic) — we only need the plain text
+    out.push(r.wideString())
   }
   return out
 }
@@ -255,19 +256,18 @@ function parseStylesBin(bin: Uint8Array): boolean[] {
   const numFmtCodes = new Map<number, string>()
   const cellXfFmtIds: number[] = []
   let inCellXfs = false
-  for (const rec of iterateRecords(bin)) {
-    if (rec.id === BrtFmt) {
-      const c = new Cursor(rec.data)
-      const ifmt = c.u16()
-      numFmtCodes.set(ifmt, c.wideString())
-    } else if (rec.id === BrtBeginCellXFs) {
+  const r = new RecordReader(bin)
+  while (r.next()) {
+    if (r.id === BrtFmt) {
+      const ifmt = r.u16()
+      numFmtCodes.set(ifmt, r.wideString())
+    } else if (r.id === BrtBeginCellXFs) {
       inCellXfs = true
-    } else if (rec.id === BrtEndCellXFs) {
+    } else if (r.id === BrtEndCellXFs) {
       inCellXfs = false
-    } else if (rec.id === BrtXF && inCellXfs) {
-      const c = new Cursor(rec.data)
-      c.u16() // ixfeParent
-      cellXfFmtIds.push(c.u16()) // iFmt
+    } else if (r.id === BrtXF && inCellXfs) {
+      r.u16() // ixfeParent
+      cellXfFmtIds.push(r.u16()) // iFmt
     }
   }
   // A BrtFmt record wins over the built-in id table — same precedence as
@@ -319,7 +319,7 @@ function parseWorksheetBin(
     r[col] = value
   }
   /**
-   * The column a cell record starts with, leaving `c` past its style.
+   * The column a cell record starts with, leaving `r` past its style.
    *
    * [MS-XLSB] §2.5.10 Cell has a four-byte column index followed
    * by four bytes containing a 24-bit style reference and flags.
@@ -334,16 +334,17 @@ function parseWorksheetBin(
    */
   let lastCol = -1
   let styleRef = 0
-  const cellHeader = (c: Cursor, isShort: boolean): number => {
-    lastCol = isShort ? lastCol + 1 : c.u32()
-    styleRef = c.u32() & 0xffffff
+  const cellHeader = (isShort: boolean): number => {
+    lastCol = isShort ? lastCol + 1 : r.u32()
+    styleRef = r.u32() & 0xffffff
     return lastCol
   }
 
-  for (const rec of iterateRecords(bin)) {
-    const { id } = rec
+  const r = new RecordReader(bin)
+  while (r.next()) {
+    const { id } = r
     if (id === BrtRowHdr) {
-      row = new Cursor(rec.data).u32()
+      row = r.u32()
       rowCount++
       lastCol = -1
       if (row < 0 || row > MAX_ROW_INDEX) {
@@ -358,8 +359,7 @@ function parseWorksheetBin(
       // (§2.5): rwFirst, rwLast, colFirst, colLast as four u32s — one
       // record per merged range, unlike BIFF8's MERGECELLS, which packs
       // a count and the whole list into a single record.
-      const c = new Cursor(rec.data)
-      const merge = { startRow: c.u32(), endRow: c.u32(), startCol: c.u32(), endCol: c.u32() }
+      const merge = { startRow: r.u32(), endRow: r.u32(), startCol: r.u32(), endCol: r.u32() }
       if (merge.endRow > MAX_ROW_INDEX || merge.endCol > MAX_COL_INDEX) {
         throw new ParseError("Merged range is outside the supported sheet bounds")
       }
@@ -368,9 +368,7 @@ function parseWorksheetBin(
     }
     if (id < BrtCellBlank || id > BrtShortIsst) continue
 
-    const c = new Cursor(rec.data)
-    const isShort = id >= BrtShortBlank
-    const col = cellHeader(c, isShort)
+    const col = cellHeader(id >= BrtShortBlank)
     // A blank has no value, but it still occupies a column — and the short
     // forms after it count from there.
     if (id === BrtCellBlank || id === BrtShortBlank || rowCount > maxRows) continue
@@ -391,31 +389,31 @@ function parseWorksheetBin(
     switch (id) {
       case BrtCellRk:
       case BrtShortRk:
-        setCell(col, number(decodeRk(c.u32())))
+        setCell(col, number(decodeRk(r.u32())))
         break
       case BrtCellReal:
       case BrtShortReal:
       case BrtFmlaNum:
-        setCell(col, number(c.f64()))
+        setCell(col, number(r.f64()))
         break
       case BrtCellBool:
       case BrtShortBool:
       case BrtFmlaBool:
-        setCell(col, c.u8() !== 0)
+        setCell(col, r.u8() !== 0)
         break
       case BrtCellError:
       case BrtShortError:
       case BrtFmlaError:
-        setCell(col, ERROR_TEXT[c.u8()] ?? "#ERR!")
+        setCell(col, ERROR_TEXT[r.u8()] ?? "#ERR!")
         break
       case BrtCellSt:
       case BrtShortSt:
       case BrtFmlaString:
-        setCell(col, c.wideString())
+        setCell(col, r.wideString())
         break
       case BrtCellIsst:
       case BrtShortIsst:
-        setCell(col, sst[c.u32()] ?? "")
+        setCell(col, sst[r.u32()] ?? "")
         break
     }
   }
