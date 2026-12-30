@@ -1,3 +1,4 @@
+import { IMAGE_MIME } from "../_media"
 import { xmlDocument, xmlSelfClose } from "../xml/writer"
 import { METADATA_CONTENT_TYPE, METADATA_PART_PATH } from "./metadata"
 import { FPB_CONTENT_TYPE, FPB_PART_PATH } from "./feature-property-bag"
@@ -36,14 +37,7 @@ const CT_TIMELINE_CACHE = "application/vnd.ms-excel.timelineCache+xml"
 const CT_CHART_STYLE = "application/vnd.ms-office.chartstyle+xml"
 const CT_CHART_COLORS = "application/vnd.ms-office.chartcolorstyle+xml"
 
-const IMAGE_CONTENT_TYPES: Record<string, string> = {
-  png: "image/png",
-  jpeg: "image/jpeg",
-  jpg: "image/jpeg",
-  gif: "image/gif",
-  svg: "image/svg+xml",
-  webp: "image/webp",
-}
+const IMAGE_CONTENT_TYPES: Record<string, string> = { ...IMAGE_MIME, jpg: IMAGE_MIME.jpeg }
 
 export interface ContentTypesOptions {
   sheetCount: number

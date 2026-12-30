@@ -46,7 +46,9 @@ import { lengthFromChars } from "./units"
 import { viewSettings } from "./settings"
 import { excelFormulaToOds } from "./formula-writer"
 import { createValidationWriter, type SheetValidations } from "./validation"
+import { colToLetter } from "../_cell-address"
 import { databaseRanges } from "./filter"
+import { createPictures, sheetFrames, withFrames, type Pictures } from "./images"
 import { masterPageName, printStyles, titleSpan } from "./print"
 
 export { odsEscape }
@@ -65,6 +67,7 @@ const NS_SVG = "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
 const NS_META = "urn:oasis:names:tc:opendocument:xmlns:meta:1.0"
 const NS_DC = "http://purl.org/dc/elements/1.1/"
 const NS_XLINK = "http://www.w3.org/1999/xlink"
+const NS_DRAW = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
 const NS_OF = "urn:oasis:names:tc:opendocument:xmlns:of:1.2"
 
 export const MIMETYPE = "application/vnd.oasis.opendocument.spreadsheet"
@@ -513,6 +516,7 @@ function rowToOds(
   attrs: Record<string, string> | undefined,
   areas: ReturnType<SheetValidations["row"]> = [],
   styleNames: Map<CellStyle, string>,
+  frames?: Map<number, string>,
 ): string {
   let cells = ""
   const merged = mergeMap.starts.size > 0
@@ -534,6 +538,8 @@ function rowToOds(
       const name = validationAt(areas, i)
       let count = 1
       while (
+        !frames?.has(i) &&
+        !frames?.has(i + count) &&
         i + count <= lastMeaningful &&
         mergeMap.covered.has(`${rowIndex},${i + count}`) &&
         validationAt(areas, i + count) === name
@@ -543,7 +549,9 @@ function rowToOds(
       const covered: Record<string, string> = {}
       if (name) covered["table:content-validation-name"] = name
       if (count > 1) covered["table:number-columns-repeated"] = String(count)
-      cells += xmlSelfClose("table:covered-table-cell", covered)
+      const element = xmlSelfClose("table:covered-table-cell", covered)
+      const pictures = frames?.get(i)
+      cells += pictures ? withFrames(element, pictures) : element
       i += count
       continue
     }
@@ -586,7 +594,7 @@ function rowToOds(
     }
 
     if (cell === null || cell === undefined) {
-      if (!ctx) {
+      if (!ctx && !frames?.has(i)) {
         // Plain empty cell — count consecutive empties
         let count = 1
         // A run of blanks ends where the validation over it changes.
@@ -600,7 +608,8 @@ function rowToOds(
           (i + count >= row.length || row[i + count] === null || row[i + count] === undefined) &&
           !(merged && mergeMap.covered.has(`${rowIndex},${i + count}`)) &&
           !(merged && mergeMap.starts.has(`${rowIndex},${i + count}`)) &&
-          !sheet.cells?.has(`${rowIndex},${i + count}`)
+          !sheet.cells?.has(`${rowIndex},${i + count}`) &&
+          !frames?.has(i + count)
         ) {
           count++
         }
@@ -614,7 +623,9 @@ function rowToOds(
     }
 
     if (validation) (ctx ??= {}).validation = validation
-    cells += cellToOds(cell, ctx, styleCollector)
+    const written = cellToOds(cell, ctx, styleCollector)
+    const pictures = frames?.get(i)
+    cells += pictures ? withFrames(written, pictures) : written
     i++
   }
 
@@ -659,7 +670,7 @@ function tableStyleName(
 }
 
 /** content.xml in encoded pieces, so a large sheet is never one string. */
-function writeContentXml(options: WriteOptions): Uint8Array[] {
+function writeContentXml(options: WriteOptions, pictures: Pictures): Uint8Array[] {
   const { sheets } = options
 
   const styleCollector = createStyleCollector()
@@ -728,6 +739,19 @@ function writeContentXml(options: WriteOptions): Uint8Array[] {
     const valid = validations.sheet(sheet.name, sheet.dataValidations)
     rowCount = Math.max(rowCount, valid.rowCount)
     colCount = Math.max(colCount, valid.colCount)
+    const locator = rangeLocator(sheet.name)
+    const frames = sheetFrames(
+      pictures,
+      sheet,
+      (row, col) => `${locator}.${colToLetter(col)}${row + 1}`,
+    )
+    for (const [r, cols] of frames) {
+      rowCount = Math.max(rowCount, r + 1)
+      for (const c of cols.keys()) {
+        colCount = Math.max(colCount, c + 1)
+        if (c > (lastCols.get(r) ?? -1)) lastCols.set(r, c)
+      }
+    }
 
     const titleRows = titleSpan(sheet.pageSetup?.printTitlesRow)
     const titleColumns = titleSpan(sheet.pageSetup?.printTitlesColumn)
@@ -794,7 +818,21 @@ function writeContentXml(options: WriteOptions): Uint8Array[] {
       }
       const row = rows[r] ?? emptyRow
       const last = lastCols.get(r) ?? -1
-      emit(rowToOds(row, r, sheet, mergeMap, styleCollector, last, attrs, valid.row(r), styleNames))
+      const areas = valid.row(r)
+      emit(
+        rowToOds(
+          row,
+          r,
+          sheet,
+          mergeMap,
+          styleCollector,
+          last,
+          attrs,
+          areas,
+          styleNames,
+          frames.get(r),
+        ),
+      )
     }
 
     if (titleRows?.[1] === rowCount - 1) emit("</table:table-header-rows>")
@@ -870,6 +908,7 @@ function writeContentXml(options: WriteOptions): Uint8Array[] {
     "xmlns:svg": NS_SVG,
     "xmlns:xlink": NS_XLINK,
     "xmlns:of": NS_OF,
+    "xmlns:draw": NS_DRAW,
     "office:version": "1.3",
   }).slice(0, -2)
   // Sections in ODS spec order: scripts, font-face-decls, automatic-styles, body.
@@ -991,7 +1030,7 @@ export function writeSettingsXml(sheets: WriteSheet[] = []): string {
 
 // ── manifest.xml ────────────────────────────────────────────────────
 
-export function writeManifestXml(): string {
+export function writeManifestXml(parts: Iterable<{ path: string; type: string }> = []): string {
   const NS_MANIFEST = "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"
 
   const entries: string[] = []
@@ -1027,6 +1066,15 @@ export function writeManifestXml(): string {
     }),
   )
 
+  for (const { path, type } of parts) {
+    entries.push(
+      xmlSelfClose("manifest:file-entry", {
+        "manifest:full-path": path,
+        "manifest:media-type": type,
+      }),
+    )
+  }
+
   return xmlDocument(
     "manifest:manifest",
     {
@@ -1059,10 +1107,12 @@ export async function writeOds(options: WriteOptions): Promise<WriteOutput> {
   zip.add("mimetype", encoder.encode(MIMETYPE), { compress: false })
 
   // META-INF/manifest.xml
-  zip.add("META-INF/manifest.xml", encoder.encode(writeManifestXml()))
-
   // content.xml — main spreadsheet data
-  zip.add("content.xml", writeContentXml(options))
+  const pictures = createPictures()
+  const content = writeContentXml(options, pictures)
+  zip.add("META-INF/manifest.xml", encoder.encode(writeManifestXml(pictures.parts.values())))
+  zip.add("content.xml", content)
+  for (const [data, { path }] of pictures.parts) zip.add(path, data)
 
   // meta.xml — document metadata
   zip.add("meta.xml", encoder.encode(writeMetaXml(options.properties)))

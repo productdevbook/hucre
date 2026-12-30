@@ -922,16 +922,16 @@ widths, row heights, hidden rows, columns and sheets, and these cell style
 facets: font name, size, colour, bold, italic, underline, strikethrough,
 background colour, borders (diagonals included), horizontal and vertical
 alignment, wrap and number format. Also frozen and split panes, tab colour,
-data validation, auto filter, page setup and headers and footers.
+data validation, auto filter, page setup, headers and footers and pictures.
 
 Not carried in **either** direction: row and column formats as such
 (`RowDef.style`, `ColumnDef.style`; the reader applies ODF column and row
 default styles to cells), default row height and column width, outline
 levels, auto width, superscript and subscript, indent, text rotation, shrink
 to fit, reading direction, cell protection, the other sheet view settings,
-conditional formatting, tables, images, page breaks and sheet protection. The
-two streaming writers carry no panes, tab colour, validation, auto filter or
-page setup.
+conditional formatting, tables, background and in-cell pictures, page breaks and
+sheet protection. The two streaming writers carry no panes, tab colour,
+validation, auto filter, page setup or pictures.
 
 Panes are Calc's view state in `settings.xml`. A split position is stored in
 whole pixels, so twips come back as a multiple of 15, and a sheet with both a
@@ -968,6 +968,16 @@ where the sheet gives none, and letter paper for a landscape sheet of no size,
 so these read back. Header and footer margins survive only beside a header or
 footer. A file LibreOffice saved gives every sheet the setup it would print,
 its default "sheet name" header and "page" footer included.
+
+### Pictures
+
+PNG, JPEG, GIF, SVG and WebP frames anchored in cells, with offsets, size, alt
+text and title. `width`/`height` are stated even for a two-cell anchor, 640×480
+when the sheet gives none. Frames anchored to the page, grouped, linked to a
+file outside the package or holding inline data are dropped, as are rotation,
+cropping and every other drawing style. LibreOffice writes a zero end offset as
+the far edge of the previous cell, and its XLSX export anchors every picture to
+two cells and drops the title.
 
 ### Formulas
 

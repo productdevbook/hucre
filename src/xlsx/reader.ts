@@ -1,6 +1,7 @@
 // ── XLSX Reader ──────────────────────────────────────────────────────
 // Reads Office Open XML (.xlsx) spreadsheet files.
 
+import { imageTypeOfPath } from "../_media"
 import { recordOpenedSheets } from "../_opened-values"
 import { findChild, isOn, readChildText, useRelationshipsPrefix } from "../xml/tree"
 import { openWorkbook, readPart, type SheetInfo } from "./workbook-reader"
@@ -193,8 +194,7 @@ export async function readWorkbookParts(
           if (!matchesRelType(rel.type, "image")) continue
           const mediaPath = resolvePath(ciDir, rel.target)
           if (!zip.has(mediaPath)) continue
-          const ext = mediaPath.split(".").pop()?.toLowerCase() ?? ""
-          const type = EXT_TO_IMAGE_TYPE[ext]
+          const type = imageTypeOfPath(mediaPath)
           if (!type) continue
           media.set(rel.id, { data: await zip.extract(mediaPath), type })
         }
@@ -689,7 +689,7 @@ async function readInCellPictures(
     const mediaPath = mediaOfRel.get(relIds[relIndex] ?? "")
     if (mediaPath === undefined || !zip.has(mediaPath)) continue
     if (!images.has(mediaPath)) {
-      const type = EXT_TO_IMAGE_TYPE[mediaPath.split(".").pop()?.toLowerCase() ?? ""]
+      const type = imageTypeOfPath(mediaPath)
       if (!type) continue
       images.set(mediaPath, { id: mediaPath, data: await zip.extract(mediaPath), type })
     }
@@ -700,15 +700,6 @@ async function readInCellPictures(
 }
 
 /** Extension → SheetImage type mapping */
-const EXT_TO_IMAGE_TYPE: Record<string, SheetImage["type"]> = {
-  png: "png",
-  jpg: "jpeg",
-  jpeg: "jpeg",
-  gif: "gif",
-  svg: "svg",
-  webp: "webp",
-}
-
 /**
  * Pairing of a chart part path with the cell anchor that pins the
  * chart to its host sheet. The anchor mirrors the drawing-layer
@@ -938,8 +929,7 @@ function parseImageAnchor(
   if (!mediaPath) return null
 
   // Determine image type from file extension
-  const ext = mediaPath.split(".").pop()?.toLowerCase() ?? ""
-  const imageType = EXT_TO_IMAGE_TYPE[ext] ?? "png"
+  const imageType = imageTypeOfPath(mediaPath) ?? "png"
 
   const result: {
     mediaPath: string

@@ -19,6 +19,7 @@ import { spawnSync } from "node:child_process"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
+import { crc32, deflateSync } from "node:zlib"
 import {
   readOds,
   streamOdsRows,
@@ -496,6 +497,77 @@ async function checkOdsFilterAndPrint() {
   console.log("  ok   Calc ODS auto filter and page setup")
 }
 
+async function checkOdsImages() {
+  const chunk = (type, data) => {
+    const out = Buffer.alloc(12 + data.length)
+    out.writeUInt32BE(data.length)
+    out.write(type, 4)
+    data.copy(out, 8)
+    out.writeUInt32BE(crc32(out.subarray(4, 8 + data.length)), 8 + data.length)
+    return out
+  }
+  // A 2x2 red RGB picture.
+  const header = Buffer.from([0, 0, 0, 2, 0, 0, 0, 2, 8, 2, 0, 0, 0])
+  const png = new Uint8Array(
+    Buffer.concat([
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+      chunk("IHDR", header),
+      chunk("IDAT", deflateSync(Buffer.from([0, 255, 0, 0, 255, 0, 0, 0, 255, 0, 0, 255, 0, 0]))),
+      chunk("IEND", Buffer.alloc(0)),
+    ]),
+  )
+  const images = [
+    {
+      data: png,
+      type: "png",
+      // Calc states a zero end offset as the far edge of the cell before.
+      anchor: {
+        from: { row: 1, col: 1, colOff: 5, rowOff: 3 },
+        to: { row: 4, col: 3, colOff: 7, rowOff: 2 },
+      },
+      altText: "alt",
+      title: "ti",
+    },
+    {
+      data: png,
+      type: "png",
+      anchor: { from: { row: 6, col: 2, colOff: 5 } },
+      width: 50,
+      height: 40,
+    },
+  ]
+  const sheets = [{ name: "My S", rows: [["a"], ["b"]], images }]
+  // Calc stores lengths in hundredths of a millimetre.
+  const near = (got, want, label) => {
+    deepStrictEqual(Math.abs((got ?? 0) - (want ?? 0)) <= 1, true, `${label}: ${got} for ${want}`)
+  }
+  const check = (label, [sheet]) => {
+    deepStrictEqual(sheet.images.length, 2, label)
+    for (const [i, image] of sheet.images.entries()) {
+      const want = images[i]
+      deepStrictEqual(new Uint8Array(image.data), png, label)
+      // Calc's XLSX export anchors every picture to two cells.
+      for (const end of want.anchor.to || label !== "to XLSX" ? ["from", "to"] : ["from"]) {
+        deepStrictEqual(Boolean(image.anchor[end]), Boolean(want.anchor[end]), `${label} ${end}`)
+        for (const key of ["row", "col", "colOff", "rowOff"]) {
+          near(image.anchor[end]?.[key], want.anchor[end]?.[key], `${label} ${i} ${end}.${key}`)
+        }
+      }
+      deepStrictEqual(image.altText, want.altText, label)
+      // Calc's XLSX export drops the title.
+      if (label !== "to XLSX") deepStrictEqual(image.title, want.title, label)
+    }
+    near(sheet.images[1].width, 50, label)
+    near(sheet.images[1].height, 40, label)
+  }
+  const written = await writeOds({ sheets })
+  check("resaved", (await readOds(convert("images.ods", written, "ods"))).sheets)
+  check("to XLSX", (await readXlsx(convert("images-t.ods", written, "xlsx"))).sheets)
+  const xlsx = await writeXlsx({ sheets })
+  check("from XLSX", (await readOds(convert("images-x.xlsx", xlsx, "ods"))).sheets)
+  console.log("  ok   Calc ODS pictures and their anchors")
+}
+
 async function checkOdsViewsAndContent() {
   const validations = [
     { type: "list", values: ["a", "b"], allowBlank: true, range: "A3:A10" },
@@ -644,6 +716,7 @@ try {
   await checkOdsLayoutAndStyles()
   await checkOdsViewsAndContent()
   await checkOdsFilterAndPrint()
+  await checkOdsImages()
   await checkOdsFormulas()
   await checkOdsFormulaEdit()
   await checkRelativeOdsNames()

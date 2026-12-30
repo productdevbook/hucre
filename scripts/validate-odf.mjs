@@ -155,6 +155,20 @@ async function documents() {
           columns: [{ width: 20 }, { width: 10, hidden: true }],
           freezePane: { rows: 1, columns: 1 },
           view: { tabColor: { rgb: "FF8800" } },
+          images: [
+            {
+              data: new Uint8Array([137, 80, 78, 71]),
+              type: "png",
+              anchor: { from: { row: 1, col: 1, colOff: 3 }, to: { row: 4, col: 3 } },
+              title: "t",
+              altText: "d",
+            },
+            {
+              data: new Uint8Array([137, 80, 78, 71]),
+              type: "png",
+              anchor: { from: { row: 0, col: 30 } },
+            },
+          ],
           autoFilter: {
             range: "A1:C3",
             columns: [

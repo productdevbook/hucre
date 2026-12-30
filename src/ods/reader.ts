@@ -49,6 +49,7 @@ import {
 } from "./style-reader"
 import { readPanes } from "./settings"
 import { readAutoFilters } from "./filter"
+import { readFrames, type Frame } from "./images"
 import { masterPagesOfTables, readPrintSettings } from "./print"
 import { createValidationReader, type TableValidations } from "./validation"
 
@@ -151,6 +152,7 @@ interface SheetRows {
   /** Rows seen so far, kept or not. */
   seenRows: number
   titles?: [number, number]
+  frames: Frame[]
   maxWidth: number
   validations?: TableValidations
 }
@@ -161,7 +163,7 @@ interface ContentReader {
   finish: (
     root: XmlElement,
     layouts: LayoutStyles,
-  ) => { sheets: Sheet[]; namedRanges?: NamedRange[] }
+  ) => { sheets: Sheet[]; namedRanges?: NamedRange[]; frames: Array<[Sheet, Frame[]]> }
 }
 
 function createContentReader(
@@ -229,6 +231,7 @@ function createContentReader(
               rowRuns: [],
               pendingEmptyRows: 0,
               seenRows: 0,
+              frames: [],
               maxWidth: 0,
               validations: validationReader?.(),
             }
@@ -258,6 +261,7 @@ function createContentReader(
     // Validations cover rows that `maxRows` and trimming drop.
     sheet.validations?.add(tableRow, rowRepeat)
     if (header) sheet.titles = [sheet.titles?.[0] ?? sheet.seenRows, sheet.seenRows + rowRepeat - 1]
+    readFrames(tableRow, sheet.seenRows, sheet.frames)
     sheet.seenRows += rowRepeat
 
     const { rows, merges, cells, defaults, rowRuns } = sheet
@@ -465,11 +469,12 @@ function createContentReader(
   function finish(
     root: XmlElement,
     layouts: LayoutStyles,
-  ): { sheets: Sheet[]; namedRanges?: NamedRange[] } {
+  ): { sheets: Sheet[]; namedRanges?: NamedRange[]; frames: Array<[Sheet, Frame[]]> } {
     const sheets: Sheet[] = []
+    const frames: Array<[Sheet, Frame[]]> = []
     const body = findChild(root, "body")
     const spreadsheet = body && findChild(body, "spreadsheet")
-    if (!spreadsheet) return { sheets }
+    if (!spreadsheet) return { sheets, frames }
     begin(root, spreadsheet)
 
     const budget = layoutBudget()
@@ -507,9 +512,10 @@ function createContentReader(
       if (merges.length > 0) sheet.merges = merges
       if (cells.size > 0) sheet.cells = cells
       sheets.push(sheet)
+      if (collected.frames.length) frames.push([sheet, collected.frames])
     }
 
-    return namedRanges.length ? { sheets, namedRanges } : { sheets }
+    return namedRanges.length ? { sheets, namedRanges, frames } : { sheets, frames }
   }
 
   /** Whether a table, column or row names a layout style `layouts` lacks. */
@@ -557,6 +563,21 @@ function parseMetaXml(xml: string): Partial<WorkbookProperties> {
   }
 
   return props
+}
+
+/** Give each sheet the pictures whose parts the package holds. */
+async function readPictures(zip: ZipReader, frames: Array<[Sheet, Frame[]]>): Promise<void> {
+  const parts = new Map<string, Uint8Array>()
+  for (const [sheet, list] of frames) {
+    for (const { path, image } of list) {
+      // A frame may also link to a file outside the package.
+      if (!zip.has(path)) continue
+      let data = parts.get(path)
+      if (!data) parts.set(path, (data = await zip.extract(path)))
+      sheet.images ??= []
+      sheet.images.push({ ...image, data })
+    }
+  }
 }
 
 // ── Main Reader ─────────────────────────────────────────────────────
@@ -637,7 +658,8 @@ export async function readOds(input: ReadInput, options?: ReadOptions): Promise<
     stylesDoc ??= await parseStylesXml()
     if (stylesDoc) parseLayoutStyles(stylesDoc, "styles", layouts)
   }
-  const { sheets, namedRanges } = content.finish(doc, layouts)
+  const { sheets, namedRanges, frames } = content.finish(doc, layouts)
+  await readPictures(zip, frames)
   if (masterPagesOfTables(doc).size && zip.has("styles.xml")) {
     stylesDoc ??= parseOptionalXml(await extract("styles.xml"))
   }
