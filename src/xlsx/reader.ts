@@ -1,6 +1,7 @@
 // ── XLSX Reader ──────────────────────────────────────────────────────
 // Reads Office Open XML (.xlsx) spreadsheet files.
 
+import { recordOpenedSheets } from "../_opened-values"
 import { findChild, isOn, readChildText } from "../xml/tree"
 import { openWorkbook, readPart, type SheetInfo } from "./workbook-reader"
 import type {
@@ -100,7 +101,9 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
     }
   }
 
-  return readWorkbookParts(await openWorkbook(data, options), options)
+  const workbook = await readWorkbookParts(await openWorkbook(data, options), options)
+  if (options?.readStyles) recordOpenedSheets(workbook.sheets)
+  return workbook
 }
 
 /** The edit path also needs the archive after parsing. Track worksheets

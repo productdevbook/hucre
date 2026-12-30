@@ -1,7 +1,6 @@
 import type { WriteOptions } from "../_types"
 import { ZipWriter } from "../zip/writer"
 import type { StylesCollector } from "./styles-writer"
-import type { ReconcileCell } from "./row-resolution"
 import type { WorkbookPreferences } from "./workbook-reader"
 import type { PivotWriteResult } from "./pivot-writer"
 import { writeContentTypes, type ContentTypesOptions } from "./content-types-writer"
@@ -34,8 +33,7 @@ export interface SavedWorkbook {
   hasMacros?: boolean
   keepCustom?: boolean
   firstImage?: number
-  reconcile: ReconcileCell
-  sheetView: (index: number) => Parameters<typeof writeWorksheetXml>[8]
+  sheetView: (index: number) => Parameters<typeof writeWorksheetXml>[7]
 }
 
 export interface XlsxPackage {
@@ -67,7 +65,6 @@ export function preparePackage(
       nextTable,
       options.stringMode === "inline",
       nextPivot,
-      saved?.reconcile,
       saved?.sheetView(i),
       !saved,
     )

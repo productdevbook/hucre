@@ -1,5 +1,6 @@
+import { reconcileRowEdit } from "../_opened-values"
+import { EXCEL_ERRORS } from "./worksheet-codes"
 import type {
-  Cell,
   CellType,
   CellValue,
   CellStyle,
@@ -94,13 +95,6 @@ export function hasRowAttributes(rowDef?: RowDef): boolean {
   )
 }
 
-// Only saveXlsx reconciles changes against the original opened cells.
-export type ReconcileCell = (
-  source: Partial<Cell>,
-  row: CellValue | undefined,
-  target: ResolvedCell,
-) => void
-
 // ── Row Resolution ─────────────────────────────────────────────────
 
 /**
@@ -122,6 +116,13 @@ export function columnCellStyle(col: ColumnDef | undefined): CellStyle | undefin
   return col.style
 }
 
+function cellTypeOf(value: CellValue): CellType {
+  if (value === null) return "empty"
+  if (value instanceof Date) return "date"
+  if (typeof value === "string") return EXCEL_ERRORS.has(value) ? "error" : "string"
+  return typeof value === "number" ? "number" : "boolean"
+}
+
 interface ResolvedRow {
   index: number
   row?: Array<ResolvedCell | null>
@@ -129,7 +130,7 @@ interface ResolvedRow {
 
 /** Index only the exceptions to the row source. In particular a single
  * override in A1048576 must not allocate a million intermediate arrays. */
-export function* resolveRows(sheet: WriteSheet, reconcile?: ReconcileCell): Generator<ResolvedRow> {
+export function* resolveRows(sheet: WriteSheet): Generator<ResolvedRow> {
   const columnStyle = columnStyleLookup(sheet.columns, sheet.columnRanges)
   const columns = sheet.columns ?? []
   const data = sheet.columns && sheet.data
@@ -190,8 +191,9 @@ export function* resolveRows(sheet: WriteSheet, reconcile?: ReconcileCell): Gene
     }
 
     if (edits) {
-      for (const { col: c, cell: cellOverride } of edits) {
+      for (const { col: c, cell: source } of edits) {
         const existing = row[c]
+        const cellOverride = reconcileRowEdit(source, existing?.value)
         row[c] = {
           value: cellOverride.value ?? existing?.value ?? null,
           type: cellOverride.type ?? existing?.type,
@@ -208,7 +210,11 @@ export function* resolveRows(sheet: WriteSheet, reconcile?: ReconcileCell): Gene
           richText: cellOverride.richText ?? existing?.richText,
           hyperlink: cellOverride.hyperlink ?? existing?.hyperlink,
         }
-        reconcile?.(cellOverride, existing?.value, row[c])
+        if (cellOverride !== source) {
+          // An explicit clear must not fall back to the row's old value.
+          if (cellOverride.value === null) row[c].value = null
+          if (cellOverride.value !== source.value) row[c].type = cellTypeOf(cellOverride.value!)
+        }
       }
     }
     // A total formula must not replace a caller's value or a cached result

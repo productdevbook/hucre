@@ -1,4 +1,4 @@
-import type { Cell, CellType, CellValue, Sheet, Workbook, ReadOptions, WriteSheet } from "../_types"
+import type { Sheet, Workbook, ReadOptions, WriteSheet } from "../_types"
 import { restoreSheetViews, viewAttributes, type SavedSheetViews } from "./view-state"
 import { readWorkbookParts } from "./reader"
 import { openWorkbook, type WorkbookPreferences } from "./workbook-reader"
@@ -6,18 +6,10 @@ import { matchesRelType, resolvePath } from "./relationships"
 import { createStylesCollector } from "./styles-writer"
 import { parseStyles } from "./styles"
 import { BUILTIN_NUM_FMTS, BUILTIN_NUM_FMT_IDS } from "./builtin-num-fmts"
-import { EXCEL_ERRORS } from "./worksheet-codes"
-import type { ResolvedCell } from "./row-resolution"
 import { isOle2Container } from "../_input"
 import { EncryptedFileError, InvalidArgumentError } from "../errors"
 import { decryptAgile } from "./crypto/agile"
-import {
-  carryOpenedValues,
-  openedValues,
-  recordOpenedValues,
-  rowValueAt,
-  sameValue,
-} from "../_opened-values"
+import { recordOpenedSheets } from "../_opened-values"
 import { MACROS, STYLES } from "./package-parts"
 import { preparePackage, writePackage, type SavedWorkbook } from "./package-writer"
 import { prepareSheetParts } from "./sheet-parts"
@@ -122,7 +114,7 @@ export async function openXlsx(
     contentTypes,
     rootRels,
   }
-  recordOpened(workbook.sheets)
+  recordOpenedSheets(workbook.sheets)
   Object.defineProperty(rtWorkbook, ROUNDTRIP_STATE, {
     value: state,
     enumerable: false,
@@ -166,58 +158,6 @@ function remapWindowTabs(
   })
 }
 
-function recordOpened(sheets: Sheet[]): void {
-  for (const sheet of sheets) {
-    if (!sheet.cells) continue
-    let lastDate: Cell | undefined
-    for (const [key, cell] of sheet.cells) {
-      const row = rowValueAt(sheet.rows, key)
-      if (cell.value instanceof Date && sameValue(row, cell.value)) {
-        // Only the detached edit baseline can be shared across equal dates.
-        if (lastDate && sameValue(lastDate.value, cell.value)) {
-          carryOpenedValues(lastDate, row, cell)
-          continue
-        }
-        lastDate = cell
-      }
-      recordOpenedValues(cell, row)
-    }
-  }
-}
-
-function cellTypeOf(value: CellValue): CellType {
-  if (value === null) return "empty"
-  if (value instanceof Date) return "date"
-  if (typeof value === "string") return EXCEL_ERRORS.has(value) ? "error" : "string"
-  return typeof value === "number" ? "number" : "boolean"
-}
-
-// A row edit wins only while the cell still holds its opened value.
-function reconcileOpenedCell(
-  cell: Partial<Cell>,
-  row: CellValue | undefined,
-  target: ResolvedCell,
-): void {
-  if (cell.formula !== undefined && !cell.richText?.length) return
-  if (!cell.richText?.length && (row === undefined || sameValue(row, cell.value))) return
-  const at = openedValues(cell as Cell)
-  if (!at) return
-  const edited = !sameValue(cell.value, at[1])
-  const useRow =
-    cell.formula === undefined && !edited && row !== undefined && !sameValue(row, at[0])
-
-  if (edited && cell.value === null) target.value = null
-  if (cell.richText?.length) {
-    if (!edited && !useRow && cell.formula === undefined) return
-    if (cell.richText.map((run) => run.text).join("") !== at[1]) return
-    target.richText = undefined
-  }
-  if (useRow) {
-    target.value = row
-    target.type = cellTypeOf(row)
-  }
-}
-
 function writeSheet(sheet: Sheet): WriteSheet {
   // Read-model charts and pivots need their original package relationships.
   return {
@@ -259,7 +199,6 @@ function savedWorkbook(workbook: RoundtripWorkbook, state: RoundtripState): Save
     hasMacros,
     views: remapWindowTabs(workbookViews, sheets, originalSheetIndexes),
     properties: state.workbookPr,
-    reconcile: reconcileOpenedCell,
     sheetView(i) {
       const sheet = sheets[i]
       const saved = state.sheetViews.get(sheet)

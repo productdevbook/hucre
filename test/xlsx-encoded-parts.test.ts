@@ -29,7 +29,6 @@ it.each([0, 1, 3000])("encodes a worksheet of %i rows as the same document", (co
     undefined,
     undefined,
     undefined,
-    undefined,
     true,
   )
 

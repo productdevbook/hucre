@@ -3,13 +3,7 @@
 
 import { cellRef, rangeRef } from "../_cell-address"
 import { EXCEL_ERRORS, paperSizeCode } from "./worksheet-codes"
-import {
-  resolveRows,
-  columnCellStyle,
-  hasRowAttributes,
-  type ReconcileCell,
-  type ResolvedCell,
-} from "./row-resolution"
+import { resolveRows, columnCellStyle, hasRowAttributes, type ResolvedCell } from "./row-resolution"
 import { toRanges } from "../cell-utils"
 import type {
   AutoFilter,
@@ -479,7 +473,6 @@ export function writeWorksheetXml(
   globalTableStartIndex?: number,
   inlineStrings?: boolean,
   globalPivotStartIndex?: number,
-  reconcile?: ReconcileCell,
   saved?: {
     baseColWidth?: number
     restoreViews: (attrs: Record<string, string | number>, pane: string[]) => string[]
@@ -488,7 +481,7 @@ export function writeWorksheetXml(
 ): WorksheetResult {
   const is1904 = dateSystem === "1904"
 
-  const rows = resolveRows(sheet, reconcile)
+  const rows = resolveRows(sheet)
   let maxCols = sheet.columns?.length ?? 0
 
   const parts = [xmlDeclaration(), `<worksheet xmlns="${NS_SPREADSHEET}" xmlns:r="${NS_R}">`]

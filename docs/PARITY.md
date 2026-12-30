@@ -67,6 +67,18 @@ It drops exactly the fields listed below — `slicers`, `timelines`,
 that set from the types, so a new field with no counterpart fails until
 someone decides.
 
+### Editing `rows` when the cell also has a `cells` entry
+
+The writers let a `cells` entry win over `rows`. Entries returned by
+`openXlsx`, `readXlsx({ readStyles: true })` and
+`readOds({ readStyles: true })`, and copies made of them by `copyRange` and
+`cloneSheet`, remember what they held: an edit made only to `rows` is
+written, an edited entry wins, and a formula is left as it is. This holds for
+`saveXlsx`, `writeXlsx` and `writeOds`. Without `readStyles`, `readXlsx` and
+`readOds` remember nothing, so on a cell that has an entry anyway — a
+hyperlink, comment, formula or rich text — edit the entry. A copy made with
+`structuredClone`, a spread or a worker round trip is a new entry and wins.
+
 ## XLSX
 
 ### Read + write, at parity
