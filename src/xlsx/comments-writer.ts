@@ -86,13 +86,15 @@ function buildCommentsXml(
   const authorsXml = xmlElement("authors", undefined, authorElements)
 
   // Build <commentList> section
-  const commentElements: string[] = []
+  let commentElements = ""
   for (const entry of entries) {
     const authorId = authorMap.get(entry.author) ?? 0
-    const textXml = xmlElement("text", undefined, [
-      xmlElement("r", undefined, [xmlElement("t", undefined, xmlEscape(entry.text))]),
-    ])
-    commentElements.push(xmlElement("comment", { ref: entry.ref, authorId }, [textXml]))
+    const text = xmlEscape(entry.text)
+    // A cell reference needs no escaping.
+    commentElements +=
+      `<comment ref="${entry.ref}" authorId="${authorId}"><text><r>` +
+      (text ? `<t>${text}</t>` : "<t/>") +
+      "</r></text></comment>"
   }
   const commentListXml = xmlElement("commentList", undefined, commentElements)
 
@@ -148,25 +150,25 @@ function buildVmlDrawing(
     const marginTop = anchorRow * 15
 
     parts.push(
-      `<v:shape id="_x0000_s${shapeId}" type="#_x0000_t202"`,
-      ` style="position:absolute;margin-left:${marginLeft}pt;margin-top:${marginTop}pt;`,
-      `width:108pt;height:59.25pt;z-index:${i + 1};visibility:hidden"`,
-      ` fillcolor="#ffffe1" o:insetmode="auto">`,
-      '<v:fill color2="#ffffe1"/>',
-      '<v:shadow on="t" color="black" obscured="t"/>',
-      '<v:path o:connecttype="none"/>',
-      '<v:textbox style="mso-direction-alt:auto">',
-      '<div style="text-align:left"/>',
-      "</v:textbox>",
-      '<x:ClientData ObjectType="Note">',
-      "<x:MoveWithCells/>",
-      "<x:SizeWithCells/>",
-      `<x:Anchor>${anchorCol},15,${anchorRow},2,${rightCol},31,${bottomRow},4</x:Anchor>`,
-      "<x:AutoFill>False</x:AutoFill>",
-      `<x:Row>${entry.row}</x:Row>`,
-      `<x:Column>${entry.col}</x:Column>`,
-      "</x:ClientData>",
-      "</v:shape>",
+      `<v:shape id="_x0000_s${shapeId}" type="#_x0000_t202"` +
+        ` style="position:absolute;margin-left:${marginLeft}pt;margin-top:${marginTop}pt;` +
+        `width:108pt;height:59.25pt;z-index:${i + 1};visibility:hidden"` +
+        ` fillcolor="#ffffe1" o:insetmode="auto">` +
+        `<v:fill color2="#ffffe1"/>` +
+        `<v:shadow on="t" color="black" obscured="t"/>` +
+        `<v:path o:connecttype="none"/>` +
+        `<v:textbox style="mso-direction-alt:auto">` +
+        `<div style="text-align:left"/>` +
+        `</v:textbox>` +
+        `<x:ClientData ObjectType="Note">` +
+        `<x:MoveWithCells/>` +
+        `<x:SizeWithCells/>` +
+        `<x:Anchor>${anchorCol},15,${anchorRow},2,${rightCol},31,${bottomRow},4</x:Anchor>` +
+        `<x:AutoFill>False</x:AutoFill>` +
+        `<x:Row>${entry.row}</x:Row>` +
+        `<x:Column>${entry.col}</x:Column>` +
+        `</x:ClientData>` +
+        `</v:shape>`,
     )
   }
 
