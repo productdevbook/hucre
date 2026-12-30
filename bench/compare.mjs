@@ -23,6 +23,7 @@ const scenarios = [
   ["read", "openXlsx", "low-cardinality"],
   ["read", "editXlsx", "low-cardinality"],
   ["write", "writeXlsx"],
+  ["write", "writeOds"],
   ["write", "XlsxStreamWriter"],
   ["write", "writeXlsxStream"],
   ["read", "streamOdsRows", "low-cardinality"],
