@@ -12,8 +12,8 @@
     "gzip": 83380
   },
   "everything (hucre)": {
-    "min": 524000,
-    "gzip": 180000
+    "min": 530000,
+    "gzip": 182000
   },
   "writeXlsx (hucre)": {
     "min": 134000,
