@@ -70,3 +70,25 @@ export function parseIntSafe(s: string | undefined, fallback: number): number {
 export function isOn(value: string | undefined): boolean {
   return value === "1" || value === "true"
 }
+
+export function isRelationshipsNamespace(uri: string | undefined): boolean {
+  return /\/officeDocument\/(?:2006\/)?relationships$/.test(uri ?? "")
+}
+
+/** Rename relationship attributes to the `r` prefix, whichever prefix the producer chose. */
+export function useRelationshipsPrefix(el: XmlElement, scope: Record<string, string> = {}): void {
+  let declared = scope
+  for (const name in el.attrs)
+    if (name.startsWith("xmlns:")) declared = { ...declared, [name]: el.attrs[name] }
+  for (const name in el.attrs) {
+    const colon = name.indexOf(":")
+    if (colon < 0 || name.startsWith("r:") || name.startsWith("xmlns:")) continue
+    const uri = declared["xmlns:" + name.slice(0, colon)]
+    if (!isRelationshipsNamespace(uri)) continue
+    el.attrs["r" + name.slice(colon)] = el.attrs[name]
+    el.attrs["xmlns:r"] = uri
+    delete el.attrs[name]
+  }
+  for (const child of el.children)
+    if (typeof child !== "string") useRelationshipsPrefix(child, declared)
+}

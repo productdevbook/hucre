@@ -1,7 +1,8 @@
 // Carries what an opened worksheet links to, and hucre does not model, into the saved package.
 import type { Chart, Sheet, SheetChart } from "../_types"
-import { xmlEscapeAttr, xmlSelfClose } from "../xml/writer"
-import { parseXml } from "../xml/parser"
+import { xmlEscapeAttr } from "../xml/writer"
+import { parseSax, parseXml, type XmlElement } from "../xml/parser"
+import { childElements, useRelationshipsPrefix } from "../xml/tree"
 import { cloneChart } from "./chart-clone"
 import {
   dirname,
@@ -12,7 +13,7 @@ import {
 } from "./relationships"
 import type { XlsxPackage } from "./package-writer"
 import type { SheetParts } from "./sheet-parts"
-import type { OpenedSheet } from "./sheet-capture"
+import { writeXml, type Node, type OpenedSheet } from "./sheet-capture"
 import * as part from "./package-parts"
 import { addXml, OFFICE_RELS, relationship, relationshipsXml } from "./package-parts"
 
@@ -34,17 +35,12 @@ export function finishSheets(plan: SheetPlan, pkg: XlsxPackage): void {
     if (entry.comments && !plan.merged.has(entry))
       entry.comments = {
         ...entry.comments,
-        vmlXml: moveComments(plan, entry.comments.vmlXml, []),
+        vmlXml: writeXml(moveComments(plan, entry.comments.vmlXml, [])),
       }
 }
 
-interface Element {
-  name: string
-  start: number
-  end: number
-}
-
 const decoder = /* @__PURE__ */ new TextDecoder()
+const declaration = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
 
 const worksheetOrder = [
   "sheetCalcPr",
@@ -83,26 +79,31 @@ const worksheetOrder = [
 ]
 
 // Sparklines are modeled; x14 conditional formats pair with rule ids that are not kept.
-const rebuiltExtensions =
-  /\buri="\{(?:05C60535-1F16-4FD2-B633-F4F36F0B64E0|78C0D931-6437-407D-A8EE-F0AAD7539E65)\}"/i
+const rebuiltExtensions = new Set([
+  "{05C60535-1F16-4FD2-B633-F4F36F0B64E0}",
+  "{78C0D931-6437-407D-A8EE-F0AAD7539E65}",
+])
 
-/** Direct children of the element that is open at `depth` zero. */
-function children(xml: string, from = 0, depth = 0): Element[] {
-  const tags =
-    /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<(\/?)([^\s/>!?]+)(?:[^>"']|"[^"]*"|'[^']*')*?(\/?)>/g
-  tags.lastIndex = from
-  const found: Element[] = []
-  let start = 0
-  for (let match; (match = tags.exec(xml));) {
-    const [, closing, tag, empty] = match
-    if (!tag) continue
-    if (closing) depth--
-    else if (depth === 1) start = match.index
-    if (depth === 1 && (closing || empty))
-      found.push({ name: tag.slice(tag.indexOf(":") + 1), start, end: tags.lastIndex })
-    if (!closing && !empty) depth++
+/** The element and everything under it, in document order. */
+function all(root: Node): Node[] {
+  const found: Node[] = []
+  const pending = [root]
+  for (let el; (el = pending.pop());) {
+    found.push(el)
+    for (let i = el.children.length - 1; i >= 0; i--) {
+      const child = el.children[i]
+      if (typeof child !== "string") pending.push(child)
+    }
   }
   return found
+}
+
+const localName = (el: Node) => el.tag.slice(el.tag.indexOf(":") + 1)
+
+/** Replace every relationship id under the element, in place. */
+function relink(node: Node, id: (old: string) => string): void {
+  for (const el of all(node))
+    for (const name in el.attrs) if (name.startsWith("r:")) el.attrs[name] = id(el.attrs[name])
 }
 
 function targetOf(dir: string, rel: Relationship): string {
@@ -161,93 +162,89 @@ export function planDrawing(
   source: Sheet,
 ): boolean {
   const current = source.charts ?? []
+  const snapshots = current.map((chart) => JSON.stringify(chart))
   const modeled = !!entry.result.drawingRId
   const unchanged =
     current.length === opened.charts.length &&
-    current.every((chart, i) => JSON.stringify(chart) === opened.charts[i].snapshot)
+    snapshots.every((snapshot, i) => snapshot === opened.charts[i].snapshot)
   if (unchanged && !modeled && !opened.modeledDrawing) {
     entry.saved!.preserveDrawing = true
     return false
   }
   entry.saved!.planned = true
 
-  const unused = new Set<object>(current)
+  const equal = new Map<string, number[]>()
+  snapshots.forEach((snapshot, i) => {
+    const same = equal.get(snapshot)
+    if (same) same.push(i)
+    else equal.set(snapshot, [i])
+  })
+  const used = new Set<number>()
   const kept = new Set<string>()
   for (const original of opened.charts) {
-    const same =
-      current.find((c) => unused.has(c) && JSON.stringify(c) === original.snapshot) ??
-      current.find(
-        (c) => (c as object) === original.chart && unused.has(c) && !toWriteCharts([c]).length,
-      )
-    if (!same) continue
-    unused.delete(same)
+    let same = equal.get(original.snapshot)?.shift()
+    if (same === undefined) {
+      const i = current.indexOf(original.chart)
+      if (i >= 0 && !used.has(i) && !toWriteCharts([current[i]]).length) same = i
+    }
+    if (same === undefined) continue
+    used.add(same)
     kept.add(original.path)
   }
-  entry.charts = toWriteCharts(current.filter((c) => unused.has(c)))
+  entry.charts = toWriteCharts(current.filter((_, i) => !used.has(i)))
 
-  const xml = decoder.decode(plan.entries.get(path))
+  const drawing = parseXml(decoder.decode(plan.entries.get(path)))
+  useRelationshipsPrefix(drawing)
   const rels = new Map(relationshipsOf(plan.entries, path).map((rel) => [rel.id, rel]))
   const charts = new Set(opened.charts.map((c) => c.path))
-  const elements = children(xml)
-  const anchors: string[] = []
+  const anchors: Node[] = []
   const links: string[] = []
   const ids = new Map<string, string>()
   let lastId = 0
-  for (const element of elements) {
-    const anchor = xml.slice(element.start, element.end)
-    const inner = children(anchor)
+  for (const anchor of childElements(drawing)) {
     // The pictures and text boxes the reader models are written from the sheet.
-    const rewritten = inner.some((child) => {
-      const body = anchor.slice(child.start, child.end)
-      if (child.name === "pic") return /\br:embed=/.test(body)
-      return child.name === "sp" && /\btxBox="(?:1|true)"/.test(body)
+    const rewritten = childElements(anchor).some((child) => {
+      if (child.local === "pic") return all(child).some((el) => "r:embed" in el.attrs)
+      return child.local === "sp" && all(child).some((el) => /^(?:1|true)$/.test(el.attrs.txBox))
     })
-    if (rewritten && element.name !== "absoluteAnchor") continue
-    const chart = /<(?:[\w-]+:)?chart\b[^>]*?\s[\w-]+:id="([^"]*)"/.exec(anchor)
-    const rel = chart && rels.get(chart[1])
+    if (rewritten && anchor.local !== "absoluteAnchor") continue
+    const elements = all(anchor)
+    const chart = elements.find((el) => localName(el) === "chart" && el.attrs["r:id"])
+    const rel = chart && rels.get(chart.attrs["r:id"])
     if (rel) {
       const target = resolvePath(dirname(path), rel.target)
       if (charts.has(target) && !kept.has(target)) continue
     }
-    for (const [, id] of anchor.matchAll(/\bcNvPr\s+id="(\d+)"/g))
-      lastId = Math.max(lastId, Number(id))
-    anchors.push(
-      anchor.replace(/\b(r:(?:id|embed|link|pict|dm|lo|qs|cs))="([^"]*)"/g, (all, name, id) => {
-        const found = rels.get(id)
-        if (!found) return all
-        let next = ids.get(id)
-        if (!next) {
-          ids.set(id, (next = `rIdKept${ids.size + 1}`))
-          links.push(relationshipFor(found, next, dirname(path)))
-          if (found.targetMode !== "External")
-            plan.keep.add(resolvePath(dirname(path), found.target))
-        }
-        return `${name}="${next}"`
-      }),
-    )
+    for (const el of elements)
+      if (localName(el) === "cNvPr") lastId = Math.max(lastId, Number(el.attrs.id) || 0)
+    relink(anchor, (id) => {
+      const found = rels.get(id)
+      if (!found) return id
+      let next = ids.get(id)
+      if (!next) {
+        ids.set(id, (next = `rIdKept${ids.size + 1}`))
+        links.push(relationshipFor(found, next, dirname(path)))
+        if (found.targetMode !== "External") plan.keep.add(resolvePath(dirname(path), found.target))
+      }
+      return next
+    })
+    anchors.push(anchor)
   }
   if (!anchors.length) return true
 
-  const root = xml.slice(0, elements[0].start)
-  const close = xml.slice(elements.at(-1)!.end)
   plan.later.push(({ types }) => {
     const generated = entry.drawing
-    let added: string[] = []
+    let added: XmlElement[] = []
     let generatedLinks: string[] = []
     if (generated) {
-      const body = generated.body.drawingXml
-      const namespaces = [...body.slice(0, 1000).matchAll(/\sxmlns:(\w+)="[^"]*"/g)]
-      added = children(body).map((element) => {
-        const anchor = body
-          .slice(element.start, element.end)
-          .replace(/(\bcNvPr id=")(\d+)"/g, (_, head, id) => `${head}${lastId + Number(id)}"`)
-        const declarations = namespaces
-          .filter(([, prefix]) => !anchor.includes(`xmlns:${prefix}=`))
-          .map(([declaration]) => declaration)
-          .join("")
-        const end = anchor.search(/[\s/>]/)
-        return anchor.slice(0, end) + declarations + anchor.slice(end)
-      })
+      const body = parseXml(generated.body.drawingXml)
+      const namespaces = Object.entries(body.attrs).filter(([name]) => name.startsWith("xmlns:"))
+      added = childElements(body)
+      for (const anchor of added) {
+        Object.assign(anchor.attrs, Object.fromEntries(namespaces))
+        for (const el of all(anchor))
+          if (localName(el) === "cNvPr") el.attrs.id = String(lastId + Number(el.attrs.id))
+      }
       generatedLinks = parseRelationships(generated.body.drawingRels).map((rel) =>
         relationship(rel.id, rel.type, rel.target, rel.targetMode === "External"),
       )
@@ -258,7 +255,7 @@ export function planDrawing(
       path: part.drawingPath(n),
       body: {
         ...(generated?.body ?? { images: [], charts: [] }),
-        drawingXml: root + anchors.join("") + added.join("") + close,
+        drawingXml: declaration + writeXml({ ...drawing, children: [...anchors, ...added] }),
         drawingRels: relationshipsXml([...links, ...generatedLinks]),
       },
       charts: generated?.charts ?? [],
@@ -281,21 +278,23 @@ function planTables(
     const path = resolvePath(dir, rel.target)
     const links = relationshipsOf(plan.entries, path)
     if (!links.some((link) => link.type.endsWith("/queryTable"))) continue
-    const xml = decoder.decode(plan.entries.get(path))
-    const name = parseXml(xml).attrs.name
+    const table = parseXml(decoder.decode(plan.entries.get(path)))
+    const name = table.attrs.name
     const i =
       entry.sheet.tables?.findIndex(
-        (table) => table.name === name && JSON.stringify(table) === opened.tables.get(name),
+        (t) => t.name === name && JSON.stringify(t) === opened.tables.get(name),
       ) ?? -1
     if (i < 0) {
       for (const target of internalTargets(plan.entries, path)) plan.drop.add(target)
       continue
     }
     const n = entry.result.tables[i].globalTableIndex
+    table.attrs.id = String(n)
     // Differential styles are renumbered by the rebuild.
-    ;(entry.saved!.tableXml ??= [])[i] = xml
-      .replace(/(<(?:[\w-]+:)?table\b[^>]*?\sid=")\d+"/, `$1${n}"`)
-      .replace(/\s(?:\w*DxfId|dxfId|\w*CellStyle)="[^"]*"/g, "")
+    for (const el of all(table))
+      for (const key in el.attrs)
+        if (key === "dxfId" || /(?:DxfId|CellStyle)$/.test(key)) delete el.attrs[key]
+    ;(entry.saved!.tableXml ??= [])[i] = declaration + writeXml(table)
     const base = dirname(path)
     const relations = links.map((link) => relationshipFor(link, link.id, base))
     for (const target of internalTargets(plan.entries, path)) plan.keep.add(target)
@@ -305,15 +304,28 @@ function planTables(
   }
 }
 
-const note = /ObjectType="Note"/
-const shapes = /<v:shape\b[\s\S]*?<\/v:shape>/g
-const idmap = /(<o:idmap\b[^>]*?\bdata=")([^"]*)"/
+const shapeId = "_x0000_s"
 
+function isNote(shape: Node): boolean {
+  return all(shape).some((el) => localName(el) === "ClientData" && el.attrs.ObjectType === "Note")
+}
+
+/** Also reads VML that is not well-formed enough to edit. */
 function reserveBlocks(plan: SheetPlan, xml: string): number[] {
-  const data = idmap.exec(xml)?.[2].split(",").map(Number) ?? []
+  let data: number[] = []
+  try {
+    parseSax(xml, {
+      onOpenTag(tag, attrs) {
+        if (tag.endsWith(":idmap") && attrs.data) data = attrs.data.split(",").map(Number)
+        for (const value of Object.values(attrs))
+          if (value.startsWith(shapeId))
+            plan.blocks.add(Math.floor(Number(value.slice(shapeId.length)) / 1024))
+      },
+    })
+  } catch {
+    // An unterminated construct ends the scan; the ids before it are reserved.
+  }
   for (const block of data) plan.blocks.add(block)
-  for (const [, id] of xml.matchAll(/_x0000_s(\d+)/g))
-    plan.blocks.add(Math.floor(Number(id) / 1024))
   return data
 }
 
@@ -321,8 +333,20 @@ function reserveBlocks(plan: SheetPlan, xml: string): number[] {
 function planVml(plan: SheetPlan, path: string) {
   const base = dirname(path)
   const links = relationshipsOf(plan.entries, path).map((rel) => relationshipFor(rel, rel.id, base))
+  const bytes = plan.entries.get(path)!
+  const xml = decoder.decode(bytes)
+  let root: XmlElement | undefined
+  try {
+    const parsed = parseXml(xml)
+    writeXml(parsed)
+    root = parsed
+  } catch {
+    // Excel's legacy VML can hold unclosed HTML tags; it is then only copied.
+  }
   return {
-    xml: decoder.decode(plan.entries.get(path)),
+    bytes,
+    xml,
+    root,
     keep() {
       for (const target of internalTargets(plan.entries, path)) plan.keep.add(target)
     },
@@ -337,14 +361,18 @@ function planVml(plan: SheetPlan, path: string) {
 }
 
 /** Renumber comment shapes away from the id blocks that preserved drawings own. */
-function moveComments(plan: SheetPlan, xml: string, own: number[]): string {
+function moveComments(plan: SheetPlan, xml: string, own: number[]): XmlElement {
   let block = 1
   while (plan.blocks.has(block)) block++
   plan.blocks.add(block)
   let next = block * 1024 + 1
-  return xml
-    .replace(idmap, `$1${[...own, block].join(",")}"`)
-    .replace(/(<v:shape id="_x0000_s)\d+"/g, (_, head) => `${head}${next++}"`)
+  const root = parseXml(xml)
+  for (const el of all(root)) {
+    if (localName(el) === "idmap") el.attrs.data = [...own, block].join(",")
+    if (localName(el) === "shape" && el.attrs.id?.startsWith(shapeId))
+      el.attrs.id = shapeId + next++
+  }
+  return root
 }
 
 export function planSheet(
@@ -363,30 +391,50 @@ export function planSheet(
   const fragments: OpenedSheet["fragments"] = []
   const headers: { rel: Relationship; to: string }[] = []
   let controls: ReturnType<typeof planVml> | undefined
-  for (const fragment of opened.fragments) {
-    const refs = [...fragment.xml.matchAll(/\br:\w+="([^"]*)"/g)].map((m) => byId.get(m[1]))
-    if (!refs.every((rel) => rel && exists(rel))) continue
-    if (fragment.name === "legacyDrawing") {
-      const vml = planVml(plan, resolvePath(dir, refs[0]!.target))
-      if ((vml.xml.match(shapes) ?? []).some((shape) => !note.test(shape))) {
-        controls = vml
-        vml.keep()
-      }
+  let unshaped = false
+  const resolved = opened.fragments.flatMap((fragment) => {
+    const refs = all(fragment.node).flatMap((el) =>
+      Object.keys(el.attrs)
+        .filter((name) => name.startsWith("r:"))
+        .map((name) => byId.get(el.attrs[name])),
+    )
+    return refs.every((rel) => rel && exists(rel))
+      ? [{ fragment, refs: refs as Relationship[] }]
+      : []
+  })
+  for (const { fragment, refs } of resolved) {
+    if (fragment.name !== "legacyDrawing") continue
+    const vml = planVml(plan, resolvePath(dir, refs[0].target))
+    const wanted = vml.root
+      ? all(vml.root).some((el) => localName(el) === "shape" && !isNote(el))
+      : opened.fragments.some((f) => f.name === "controls" || f.name === "oleObjects")
+    // Comment shapes cannot be merged into VML that cannot be edited.
+    unshaped = wanted && !vml.root && entry.result.hasComments
+    if (wanted && !unshaped) {
+      controls = vml
+      vml.keep()
+    }
+  }
+  for (const { fragment, refs } of resolved) {
+    if (fragment.name === "legacyDrawing") continue
+    if (unshaped && (fragment.name === "controls" || fragment.name === "oleObjects")) {
+      for (const rel of refs)
+        if (rel.targetMode !== "External") plan.drop.add(resolvePath(dir, rel.target))
       continue
     }
     if (fragment.name === "legacyDrawingHF") {
-      const vml = planVml(plan, resolvePath(dir, refs[0]!.target))
+      const vml = planVml(plan, resolvePath(dir, refs[0].target))
       const to = `xl/drawings/vmlDrawingHF${entry.number}.vml`
       vml.keep()
       reserveBlocks(plan, vml.xml)
-      headers.push({ rel: refs[0]!, to })
+      headers.push({ rel: refs[0], to })
       plan.later.push((pkg) => {
-        addXml(pkg.zip, to, vml.xml)
+        pkg.zip.add(to, vml.bytes)
         vml.link(pkg, to)
       })
     } else
       for (const rel of refs)
-        if (rel!.targetMode !== "External") plan.keep.add(resolvePath(dir, rel!.target))
+        if (rel.targetMode !== "External") plan.keep.add(resolvePath(dir, rel.target))
     fragments.push(fragment)
   }
 
@@ -397,24 +445,37 @@ export function planSheet(
   if (controls) {
     const vml = controls
     const own = reserveBlocks(plan, vml.xml)
-    const original = vml.xml.replace(shapes, (shape) => (note.test(shape) ? "" : shape))
     const to = part.vmlPath(entry.number)
     if (!entry.result.hasComments) legacy = "../" + to.slice(3)
     plan.later.push((pkg) => {
       vml.link(pkg, to)
+      const { root } = vml
       const comments = entry.comments
+      if (!root) {
+        pkg.zip.add(to, vml.bytes)
+        return
+      }
+      for (const el of all(root))
+        el.children = el.children.filter(
+          (c) => typeof c === "string" || localName(c) !== "shape" || !isNote(c),
+        )
       if (!comments) {
-        addXml(pkg.zip, to, original)
+        addXml(pkg.zip, to, writeXml(root))
         return
       }
       const generated = moveComments(plan, comments.vmlXml, own)
-      const type = /<v:shapetype\b[\s\S]*?<\/v:shapetype>/.exec(generated)![0]
-      const added =
-        (original.includes('id="_x0000_t202"') ? "" : type) + generated.match(shapes)!.join("")
-      const merged = original
-        .replace(idmap, () => idmap.exec(generated)![0])
-        .replace(/<\/xml>\s*$/, () => added + "</xml>")
-      entry.comments = { ...comments, vmlXml: merged }
+      const namespaces = Object.entries(generated.attrs)
+      const present = all(root)
+      const data = all(generated).find((el) => localName(el) === "idmap")!.attrs.data
+      for (const el of present) if (localName(el) === "idmap") el.attrs.data = data
+      for (const el of childElements(generated)) {
+        if (localName(el) === "shapetype" && present.some((p) => p.attrs.id === el.attrs.id))
+          continue
+        if (localName(el) !== "shape" && localName(el) !== "shapetype") continue
+        Object.assign(el.attrs, Object.fromEntries(namespaces))
+        root.children.push(el)
+      }
+      entry.comments = { ...comments, vmlXml: writeXml(root) }
       plan.merged.add(entry)
     })
   }
@@ -431,19 +492,20 @@ export function planSheet(
       return id
     }
     for (const rel of queries) link(rel, targetOf(dir, rel))
-    const inserts = fragments.map((fragment) => ({
-      name: fragment.name,
-      xml: fragment.xml.replace(/\b(r:\w+)="([^"]*)"/g, (_, name, id) => {
+    const inserts = fragments.map(({ name, node }) => {
+      const copy = structuredClone(node)
+      relink(copy, (id) => {
         const rel = byId.get(id)!
         const header = headers.find((h) => h.rel === rel)
-        return `${name}="${link(rel, header ? "../" + header.to.slice(3) : targetOf(dir, rel))}"`
-      }),
-    }))
+        return link(rel, header ? "../" + header.to.slice(3) : targetOf(dir, rel))
+      })
+      return { name, node: copy }
+    })
     if (legacy) {
-      const rel = { type: OFFICE_RELS + "/vmlDrawing" }
+      const id = link({ type: OFFICE_RELS + "/vmlDrawing" }, legacy)
       inserts.push({
         name: "legacyDrawing",
-        xml: xmlSelfClose("legacyDrawing", { "r:id": link(rel, legacy) }),
+        node: { tag: "legacyDrawing", attrs: { "r:id": id }, children: [] },
       })
     }
     return splice(
@@ -457,43 +519,37 @@ export function planSheet(
 /** `xml` is the worksheet from the end of its rows. */
 function splice(
   xml: string,
-  inserts: { name: string; xml: string }[],
+  inserts: { name: string; node: Node }[],
   ignorable: [string, string][],
 ): { tail: string; declarations: string } {
   const from = xml.startsWith("</sheetData>") ? "</sheetData>".length : 0
+  const items: { name: string; node: Node }[] = childElements(
+    parseXml("<worksheet>" + xml.slice(from)),
+  ).map((node) => ({ name: node.local, node }))
   for (const insert of inserts) {
-    const present = children(xml, from, 1)
     if (insert.name === "extLst") {
-      const extensions = children(insert.xml)
-        .map((e) => insert.xml.slice(e.start, e.end))
-        .filter((ext) => !rebuiltExtensions.test(ext.slice(0, ext.indexOf(">"))))
-      if (!extensions.length) continue
       // Prefixes declared on the original list have to stay in scope.
-      const open = insert.xml.slice(0, insert.xml.indexOf(">"))
-      const declarations = open.match(/\sxmlns:\w+="[^"]*"/g) ?? []
-      const body = extensions
-        .map((ext) => {
-          const end = ext.search(/[\s/>]/)
-          const missing = declarations.filter((d) => !ext.slice(0, ext.indexOf(">")).includes(d))
-          return ext.slice(0, end) + missing.join("") + ext.slice(end)
-        })
-        .join("")
-      const list = present.find((e) => e.name === "extLst")
-      if (list) {
-        const at = list.end - "</extLst>".length
-        xml = xml.slice(0, at) + body + xml.slice(at)
-      } else {
-        const at = xml.lastIndexOf("</worksheet>")
-        xml = xml.slice(0, at) + `<extLst>${body}</extLst>` + xml.slice(at)
+      const declared = Object.entries(insert.node.attrs).filter(([n]) => n.startsWith("xmlns:"))
+      const extensions = insert.node.children.flatMap((ext) =>
+        typeof ext === "string" || rebuiltExtensions.has(ext.attrs.uri?.toUpperCase())
+          ? []
+          : [{ ...ext, attrs: { ...Object.fromEntries(declared), ...ext.attrs } }],
+      )
+      if (!extensions.length) continue
+      let list = items.find((item) => item.name === "extLst")
+      if (!list) {
+        list = { name: "extLst", node: { tag: "extLst", attrs: {}, children: [] } }
+        items.push(list)
       }
+      list.node.children.push(...extensions)
       continue
     }
     const order = worksheetOrder.indexOf(insert.name)
-    const at =
-      present.find((e) => worksheetOrder.indexOf(e.name) > order)?.start ??
-      xml.lastIndexOf("</worksheet>")
-    xml = xml.slice(0, at) + insert.xml + xml.slice(at)
+    const at = items.findIndex((item) => worksheetOrder.indexOf(item.name) > order)
+    items.splice(at < 0 ? items.length : at, 0, insert)
   }
+  const tail =
+    xml.slice(0, from) + items.map((item) => writeXml(item.node)).join("") + "</worksheet>"
   let declarations = ""
   if (ignorable.length) {
     const map = new Map(ignorable)
@@ -501,5 +557,5 @@ function splice(
     for (const [prefix, uri] of map) declarations += ` xmlns:${prefix}="${xmlEscapeAttr(uri)}"`
     declarations += ` mc:Ignorable="${[...map.keys()].join(" ")}"`
   }
-  return { tail: xml, declarations }
+  return { tail, declarations }
 }

@@ -2,16 +2,17 @@
 import type { Chart } from "../_types"
 import type { SaxHandlers } from "../xml/parser"
 import { xmlEscape, xmlEscapeAttr } from "../xml/writer"
+import { isRelationshipsNamespace } from "../xml/tree"
 
 export interface OpenedSheet {
-  fragments: { name: string; xml: string; ignorable: [string, string][] }[]
+  fragments: { name: string; node: Node; ignorable: [string, string][] }[]
   charts: { chart: Chart; path: string; snapshot: string }[]
   tables: Map<string, string>
   modeledDrawing?: boolean
   worksheet: (handlers: SaxHandlers) => SaxHandlers
 }
 
-interface Node {
+export interface Node {
   tag: string
   attrs: Record<string, string>
   children: (Node | string)[]
@@ -31,13 +32,22 @@ const wanted = new Set([
   "AlternateContent",
 ])
 const main = /\/spreadsheetml\/(?:2006\/)?main$/
-const relationships = /\/officeDocument\/(?:2006\/)?relationships$/
 
 function localName(tag: string): string {
   return tag.slice(tag.indexOf(":") + 1)
 }
 
-function serialize(node: Node, root: Record<string, string>) {
+export function writeXml(node: Node): string {
+  let attrs = ""
+  for (const name in node.attrs) attrs += ` ${name}="${xmlEscapeAttr(node.attrs[name])}"`
+  let body = ""
+  for (const child of node.children)
+    body += typeof child === "string" ? xmlEscape(child, "charRef") : writeXml(child)
+  return body ? `<${node.tag}${attrs}>${body}</${node.tag}>` : `<${node.tag}${attrs}/>`
+}
+
+/** The element as it can stand in the written worksheet, with the prefixes it needs declared. */
+function detach(node: Node, root: Record<string, string>) {
   const needed = new Map<string, string>()
   const ignorable = new Map<string, string>()
   const ignored = new Set<string>()
@@ -45,7 +55,7 @@ function serialize(node: Node, root: Record<string, string>) {
     if (localName(key) === "Ignorable")
       for (const prefix of root[key].split(/\s+/)) ignored.add(prefix)
 
-  function write(node: Node, scopes: Scopes): string {
+  function copy(node: Node, scopes: Scopes): Node {
     const inner = [...scopes, node.attrs]
     function lookup(prefix: string) {
       const key = prefix ? "xmlns:" + prefix : "xmlns"
@@ -63,33 +73,38 @@ function serialize(node: Node, root: Record<string, string>) {
     const colon = node.tag.indexOf(":")
     const prefix = colon < 0 ? "" : node.tag.slice(0, colon)
     const stripped = colon >= 0 && main.test(lookup(prefix) ?? "")
-    const tag = stripped ? node.tag.slice(colon + 1) : node.tag
     if (colon >= 0 && !stripped) need(prefix)
-    let attrs = ""
+    const attrs: Record<string, string> = {}
     for (let [name, value] of Object.entries(node.attrs)) {
       const at = name.indexOf(":")
       if (at >= 0 && !name.startsWith("xmlns:")) {
         const owner = name.slice(0, at)
-        if (relationships.test(lookup(owner) ?? "")) name = "r:" + name.slice(at + 1)
+        if (isRelationshipsNamespace(lookup(owner))) name = "r:" + name.slice(at + 1)
         else need(owner)
       }
       if (name === "Requires" || localName(name) === "Ignorable")
         for (const token of value.split(/\s+/)) need(token)
-      attrs += ` ${name}="${xmlEscapeAttr(value)}"`
+      attrs[name] = value
     }
-    let body = ""
-    for (const child of node.children)
-      body += typeof child === "string" ? xmlEscape(child) : write(child, inner)
-    return body ? `<${tag}${attrs}>${body}</${tag}>` : `<${tag}${attrs}/>`
+    return {
+      tag: stripped ? node.tag.slice(colon + 1) : node.tag,
+      attrs,
+      children: node.children.map((c) => (typeof c === "string" ? c : copy(c, inner))),
+    }
   }
 
-  const xml = write(node, [])
-  let declarations = ""
-  for (const [prefix, uri] of needed)
-    if (prefix !== "r" && !Object.hasOwn(node.attrs, "xmlns:" + prefix))
-      declarations += ` xmlns:${prefix}="${xmlEscapeAttr(uri)}"`
-  const end = xml.search(/[\s/>]/)
-  return { xml: xml.slice(0, end) + declarations + xml.slice(end), ignorable: [...ignorable] }
+  const copied = copy(node, [])
+  for (const [prefix, uri] of needed) if (prefix !== "r") copied.attrs["xmlns:" + prefix] ??= uri
+  return { node: copied, ignorable: [...ignorable] }
+}
+
+function carried(node: Node): string | undefined {
+  const name = localName(node.tag)
+  if (name === "oleObjects" || name === "controls" || name === "webPublishItems") return name
+  for (const child of node.children) {
+    const found = typeof child !== "string" && carried(child)
+    if (found) return found
+  }
 }
 
 export function openedSheet(): OpenedSheet {
@@ -119,11 +134,10 @@ export function openedSheet(): OpenedSheet {
         if (open.length) {
           const node = open.pop()!
           if (!open.length) {
-            const { xml, ignorable } = serialize(node, root)
-            let name = localName(node.tag)
-            if (name === "AlternateContent")
-              name = /<(?:[\w-]+:)?(oleObjects|controls|webPublishItems)\b/.exec(xml)?.[1] ?? ""
-            if (name) opened.fragments.push({ name, xml, ignorable })
+            const detached = detach(node, root)
+            let name: string | undefined = localName(node.tag)
+            if (name === "AlternateContent") name = carried(detached.node)
+            if (name) opened.fragments.push({ name, ...detached })
           }
         }
         handlers.onCloseTag?.(tag)

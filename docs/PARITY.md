@@ -146,6 +146,8 @@ for charts the writer can express.
 
 What an edited save still loses:
 
+- Form controls and OLE objects on a sheet with comments when their VML is
+  not well-formed XML. Without comments that VML is copied unchanged.
 - Anchors inside preserved XML do not move when rows or columns are
   inserted or deleted: OLE objects, controls, header pictures, preserved
   shapes and untouched charts stay where the file put them.

@@ -2,7 +2,7 @@
 // Reads Office Open XML (.xlsx) spreadsheet files.
 
 import { recordOpenedSheets } from "../_opened-values"
-import { findChild, isOn, readChildText } from "../xml/tree"
+import { findChild, isOn, readChildText, useRelationshipsPrefix } from "../xml/tree"
 import { openWorkbook, readPart, type SheetInfo } from "./workbook-reader"
 import type {
   Sheet,
@@ -777,6 +777,7 @@ async function extractSheetDrawing(
 
   // Parse the drawing XML to find twoCellAnchor and oneCellAnchor elements with images/textboxes
   const doc = parseXml(drawingXml)
+  useRelationshipsPrefix(doc)
   const images: SheetImage[] = []
   const textBoxes: SheetTextBox[] = []
   const chartRefs: DrawingChartRef[] = []
