@@ -1,4 +1,8 @@
 import type { Sheet, CellValue, CellStyle, Color, MergeRange } from "../_types"
+import { isoDate } from "../_iso"
+
+// Rows joined at a time, so the pieces of earlier rows can be collected.
+const ROWS_PER_PIECE = 1024
 
 export interface HtmlExportOptions {
   /** Include inline CSS styles from cell styles. Default: false */
@@ -27,6 +31,7 @@ export interface HtmlExportOptions {
 
 /** Escape HTML entities */
 function escapeHtml(str: string): string {
+  if (!/[&<>"']/.test(str)) return str
   return str
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -126,7 +131,7 @@ function formatCellValue(value: CellValue): string {
     // untyped and mid-write. Empty matches what the XLSX and ODS
     // writers emit for a value the format cannot represent. See #364.
     if (Number.isNaN(value.getTime())) return ""
-    return value.toISOString().slice(0, 10)
+    return isoDate(value).slice(0, 10)
   }
   if (typeof value === "boolean") return String(value)
   if (typeof value === "number") return String(value)
@@ -255,19 +260,26 @@ export function toHtml(sheet: Sheet, options?: HtmlExportOptions): string {
 
   // Body rows
   parts.push("<tbody>")
+  const merged = mergeMap.size > 0
+  let body: string[] = []
   for (let r = startRow; r < rows.length; r++) {
-    parts.push("<tr>")
+    let line = "<tr>"
     const row = rows[r]
     for (let c = 0; c < row.length; c++) {
-      const mergeInfo = mergeMap.get(`${r},${c}`)
+      const mergeInfo = merged ? mergeMap.get(`${r},${c}`) : undefined
       if (mergeInfo?.hidden) continue
 
       const value = row[c]
       const attrs = buildCellAttrs(value, r, c, sheet, opts, mergeInfo)
-      parts.push(`<td${attrs}>${formatCellValue(value)}</td>`)
+      line += `<td${attrs}>${formatCellValue(value)}</td>`
     }
-    parts.push("</tr>")
+    body.push(line + "</tr>")
+    if (body.length === ROWS_PER_PIECE) {
+      parts.push(body.join(""))
+      body = []
+    }
   }
+  if (body.length) parts.push(body.join(""))
   parts.push("</tbody>")
 
   parts.push("</table>")
@@ -284,12 +296,12 @@ function buildCellAttrs(
   opts: ResolvedHtmlOptions,
   mergeInfo: { colspan?: number; rowspan?: number; hidden?: boolean } | undefined,
 ): string {
-  const attrs: string[] = []
+  let attrs = ""
 
   // Classes
   if (opts.classes) {
     const cls = getCellClass(value, opts.classPrefix)
-    if (cls) attrs.push(`class="${cls}"`)
+    if (cls) attrs += ` class="${cls}"`
   }
 
   // Inline styles
@@ -300,17 +312,17 @@ function buildCellAttrs(
       // Escape for the double-quoted attribute context — style values can
       // derive from untrusted workbook content (e.g. a number-format
       // string) and must not be able to break out of the attribute.
-      if (css) attrs.push(`style="${escapeHtml(css)}"`)
+      if (css) attrs += ` style="${escapeHtml(css)}"`
     }
   }
 
   // Merge attributes
   if (mergeInfo) {
-    if (mergeInfo.colspan) attrs.push(`colspan="${mergeInfo.colspan}"`)
-    if (mergeInfo.rowspan) attrs.push(`rowspan="${mergeInfo.rowspan}"`)
+    if (mergeInfo.colspan) attrs += ` colspan="${mergeInfo.colspan}"`
+    if (mergeInfo.rowspan) attrs += ` rowspan="${mergeInfo.rowspan}"`
   }
 
-  return attrs.length > 0 ? " " + attrs.join(" ") : ""
+  return attrs
 }
 
 /** Build a dark/light responsive <style> block */
