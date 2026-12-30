@@ -12,8 +12,7 @@
 // chart-writer.ts and stay there because their signatures and call
 // patterns remain orchestration-shape rather than per-host.
 
-import type { ChartColor, ChartDisplayBlanksAs, ChartProtection } from "../../_types"
-import { normalizeChartColor } from "./shape"
+import type { ChartDisplayBlanksAs, ChartProtection } from "../../_types"
 
 /**
  * Resolve a `dispBlanksAs` override.
@@ -230,105 +229,4 @@ export function resolveCloneProtection(
   // the OOXML reference default `false` for any field the object
   // leaves unset.
   return override
-}
-
-// The plot-area fill and border normalizers used to be duplicated here.
-// They were never referenced: the live path is `chart-clone.ts` ->
-// `resolveClonePlotAreaFillColor` / `resolveClonePlotAreaBorderColor` in
-// `plotArea.ts`, which normalize through the same `normalizeChartColor`.
-
-/**
- * Normalize a `chartSpaceFillColor` value for the cloned `SheetChart`.
- * Mirrors the writer's `normalizeCloneChartSpaceFillColor` (which itself
- * delegates to the chart-title / plot-area / legend hex normalizer) —
- * the cloned shape is guaranteed to round-trip through the writer
- * without surprise: a leading `#` and any case are accepted, then the
- * value collapses to the OOXML canonical uppercase form. Malformed
- * inputs (wrong length, non-hex characters, alpha-channel forms,
- * non-string escapes from an untyped caller) collapse to `undefined`
- * so the cloned chart drops the field rather than carry a value the
- * writer would silently elide back to absence.
- */
-function normalizeCloneChartSpaceFillColor(value: ChartColor | undefined): ChartColor | undefined {
-  return normalizeChartColor(value)
-}
-
-/**
- * Resolve a `chartSpaceFillColor` override.
- *
- * `undefined` → inherit the source's parsed `chartSpaceFillColor`
- *               (after running it through
- *               {@link normalizeCloneChartSpaceFillColor} so a malformed
- *               source value drops cleanly).
- * `null`      → drop the inherited fill (the writer emits no
- *               `<c:spPr>` block on `<c:chartSpace>`, the chart
- *               inherits the auto-fill Excel picks from the workbook
- *               theme).
- * `string`    → replace with the normalized 6-character uppercase hex
- *               form. Malformed overrides collapse to `undefined` via
- *               the normalizer so the cloned `SheetChart` always
- *               carries a value the writer will accept.
- *
- * The grammar mirrors `plotAreaFillColor` / `legendFillColor` /
- * `titleColor` so the chart `<a:srgbClr>` fill / color knobs compose
- * the same way at the call site. Unlike the title / legend variants,
- * the chart-space fill is never gated on a visibility flag — every
- * chart has a `<c:chartSpace>` document root to host the fill.
- */
-export function resolveCloneChartSpaceFillColor(
-  sourceValue: ChartColor | undefined,
-  override: ChartColor | null | undefined,
-): ChartColor | undefined {
-  if (override === undefined) return normalizeCloneChartSpaceFillColor(sourceValue)
-  if (override === null) return undefined
-  return normalizeCloneChartSpaceFillColor(override)
-}
-
-/**
- * Normalize a `chartSpaceBorderColor` value for the cloned `SheetChart`.
- * Mirrors the writer's `normalizeCloneChartSpaceBorderColor` (which itself
- * delegates to the chart-title / plot-area / legend hex normalizer) —
- * the cloned shape is guaranteed to round-trip through the writer
- * without surprise: a leading `#` and any case are accepted, then the
- * value collapses to the OOXML canonical uppercase form. Malformed
- * inputs (wrong length, non-hex characters, alpha-channel forms,
- * non-string escapes from an untyped caller) collapse to `undefined`
- * so the cloned chart drops the field rather than carry a value the
- * writer would silently elide back to absence.
- */
-function normalizeCloneChartSpaceBorderColor(
-  value: ChartColor | undefined,
-): ChartColor | undefined {
-  return normalizeChartColor(value)
-}
-
-/**
- * Resolve a `chartSpaceBorderColor` override.
- *
- * `undefined` → inherit the source's parsed `chartSpaceBorderColor`
- *               (after running it through
- *               {@link normalizeCloneChartSpaceBorderColor} so a malformed
- *               source value drops cleanly).
- * `null`      → drop the inherited stroke (the writer emits no
- *               `<a:ln>` block on `<c:chartSpace>`'s `<c:spPr>`, the
- *               chart inherits the auto-stroke Excel picks from the
- *               workbook theme).
- * `string`    → replace with the normalized 6-character uppercase hex
- *               form. Malformed overrides collapse to `undefined` via
- *               the normalizer so the cloned `SheetChart` always
- *               carries a value the writer will accept.
- *
- * The grammar mirrors `plotAreaBorderColor` / `legendBorderColor` /
- * `titleBorderColor` so the chart `<a:ln>` stroke knobs compose the
- * same way at the call site. Unlike the title / legend variants, the
- * chart-space border is never gated on a visibility flag — every chart
- * has a `<c:chartSpace>` document root to host the stroke.
- */
-export function resolveCloneChartSpaceBorderColor(
-  sourceValue: ChartColor | undefined,
-  override: ChartColor | null | undefined,
-): ChartColor | undefined {
-  if (override === undefined) return normalizeCloneChartSpaceBorderColor(sourceValue)
-  if (override === null) return undefined
-  return normalizeCloneChartSpaceBorderColor(override)
 }
