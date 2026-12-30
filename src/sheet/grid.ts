@@ -57,7 +57,10 @@ export function shiftRows(sheet: Sheet, s: Shift): void {
     if (!rows.length && sheet.cells?.size) return
     let width = sheet.columns?.length ?? 0
     if (s.delta > 0) for (const row of rows) width = Math.max(width, row.length)
+    const { length } = rows
+    if (s.to !== undefined) while (rows.length < Math.max(s.at, s.to) - s.delta) rows.push([])
     splice(rows, s, () => Array(width).fill(null))
+    while (s.to !== undefined && rows.length > length && !rows.at(-1)!.length) rows.pop()
   } else {
     for (const row of rows) splice(row, s, () => null)
   }

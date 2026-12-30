@@ -312,3 +312,30 @@ it("validates an immutable array span before changing a formula", () => {
   expect(() => insertRows(s, 0, 1)).toThrow()
   expect(s).toEqual(before)
 })
+
+it("moves rows that only have detailed cells or formats", () => {
+  const sparse = (): Sheet => ({
+    name: "S",
+    rows: [["header"]],
+    cells: new Map([
+      ["5,0", { value: "x", type: "string" }],
+      ["6,0", { value: null, type: "formula", formula: "A6" }],
+    ]),
+    rowDefs: new Map([[8, { height: 30 }]]),
+  })
+  const up = sparse()
+  moveRows(up, 5, 1, 0)
+  expect(up.rows).toEqual([[], ["header"]])
+  expect([...up.cells!.keys()]).toEqual(["0,0", "6,0"])
+  expect(up.cells!.get("6,0")!.formula).toBe("A1")
+
+  const down = sparse()
+  moveRows(down, 0, 1, 4)
+  expect(down.rows).toEqual([[], [], [], ["header"]])
+
+  const format = sparse()
+  moveRows(format, 8, 1, 2)
+  expect(format.rows).toEqual([["header"]])
+  expect([...format.rowDefs!.keys()]).toEqual([2])
+  expect(() => moveRows(sparse(), 9, 1, 0)).toThrow(InvalidArgumentError)
+})

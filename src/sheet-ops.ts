@@ -140,7 +140,10 @@ export function moveRows(
   toIndex: number,
   workbook?: Workbook,
 ): void {
-  const length = sheet.rows.length || (sheet.cells?.size ? limit("row") + 1 : 0)
+  let length = sheet.rows.length || (sheet.cells?.size ? limit("row") + 1 : 0)
+  if (sheet.cells)
+    for (const key of sheet.cells.keys()) length = Math.max(length, parseInt(key) + 1)
+  if (sheet.rowDefs) for (const row of sheet.rowDefs.keys()) length = Math.max(length, row + 1)
   valid(fromIndex, count, length)
   valid(toIndex, 0, length)
   if (count === 0 || (fromIndex <= toIndex && toIndex <= fromIndex + count)) return
