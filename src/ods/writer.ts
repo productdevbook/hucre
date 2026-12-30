@@ -4,6 +4,7 @@
 import type {
   WriteOptions,
   WriteOutput,
+  CellStyle,
   CellValue,
   WorkbookProperties,
   WriteSheet,
@@ -12,6 +13,7 @@ import type {
   NamedRange,
   RichTextRun,
 } from "../_types"
+import { dateToSerial } from "../_date"
 import { MAX_COL_INDEX, MAX_ROW_INDEX } from "../limits"
 import { reconcileRowEdit } from "../_opened-values"
 import { ZipWriter } from "../zip/writer"
@@ -24,6 +26,7 @@ import { splitInlineCellsInSheets, toCellValues } from "../_inline-cells"
 import {
   createStyleCollector,
   getOrCreateStyleName,
+  timeKind,
   getOrCreateTextStyleName,
   layoutStyleName,
   odsEscape,
@@ -198,6 +201,8 @@ export interface CellContext {
   cellOverride?: Partial<Cell>
   /** Style name to apply (from style collector) */
   styleName?: string
+  /** Write a `Date` value as `office:value-type="time"`. */
+  time?: boolean
   /** Merge span attributes */
   colSpan?: number
   rowSpan?: number
@@ -244,6 +249,42 @@ function cellTextP(
     )
   }
   return xmlElement("text:p", undefined, content)
+}
+
+const TIME_FORMAT = "hh:mm:ss"
+
+/**
+ * The style a cell is written with, and whether its `Date` is a time value.
+ * Calc counts a `date-value` from 1899-12-30, a day before Excel does below
+ * serial 60, so a time must not be written as a date there.
+ */
+export function odsCellStyle(
+  value: CellValue,
+  style: CellStyle | undefined,
+): { style: CellStyle | undefined; time: boolean } {
+  if (!(value instanceof Date)) return { style, time: false }
+  const serial = dateToSerial(value)
+  const kind = timeKind(style?.numFmt)
+  if (kind === "elapsed" || (kind === "clock" && serial < 60)) return { style, time: true }
+  if (kind === undefined && serial >= 0 && serial < 1) {
+    return { style: { ...style, numFmt: TIME_FORMAT }, time: true }
+  }
+  return { style, time: false }
+}
+
+/** An Excel serial as the `office:time-value` duration and its display text. */
+export function formatOdsTime(serial: number): { value: string; text: string } {
+  const total = Math.round(Math.abs(serial) * 86_400_000)
+  const two = (part: number) => String(part).padStart(2, "0")
+  const hours = two(Math.floor(total / 3_600_000))
+  const minutes = two(Math.floor(total / 60_000) % 60)
+  const ms = total % 1000
+  const seconds = two(Math.floor(total / 1000) % 60) + (ms ? `.${String(ms).padStart(3, "0")}` : "")
+  const sign = serial < 0 && total ? "-" : ""
+  return {
+    value: `${sign}PT${hours}H${minutes}M${seconds}S`,
+    text: `${sign}${hours}:${minutes}:${seconds}`,
+  }
 }
 
 export function cellToOds(
@@ -330,6 +371,13 @@ export function cellToOds(
     // way non-finite numbers are handled. See #364.
     if (Number.isNaN(value.getTime())) {
       return xmlElement("table:table-cell", attrs, [])
+    }
+    if (ctx?.time) {
+      const time = formatOdsTime(dateToSerial(value))
+      attrs["office:value-type"] = "time"
+      attrs["office:time-value"] = time.value
+      children.push(cellTextP(time.text, ctx, collector))
+      return xmlElement("table:table-cell", attrs, children)
     }
     const dateStr = formatOdsDateValue(value)
     attrs["office:value-type"] = "date"
@@ -515,7 +563,8 @@ function rowToOds(
     }
 
     // Style from cell override
-    const style = cellOverride?.style
+    const { style, time } = odsCellStyle(cell ?? null, cellOverride?.style)
+    if (time) ctx.time = true
     if (style) {
       const name = getOrCreateStyleName(styleCollector, style)
       if (name) ctx.styleName = name

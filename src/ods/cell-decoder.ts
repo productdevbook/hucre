@@ -1,5 +1,5 @@
 import type { CellValue } from "../_types"
-import { parseUtcDefaultDateTime } from "../_date"
+import { parseUtcDefaultDateTime, serialToDate } from "../_date"
 import { MAX_REPEAT_COUNT } from "../limits"
 
 /**
@@ -39,6 +39,20 @@ export function parseOdsDateTime(text: string): Date | undefined {
   return parseUtcDefaultDateTime(text)
 }
 
+const DURATION = /^(-)?P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$/
+
+/** A duration as XLSX holds it: the `Date` of that many days of serial. */
+function parseOdsDuration(text: string): Date | undefined {
+  // Years and months have no fixed length, so they are left as text.
+  const match = text.length <= 40 && !/[PT]$/.test(text) && DURATION.exec(text)
+  if (!match) return undefined
+  const [, sign, days = 0, hours = 0, minutes = 0, seconds = 0] = match
+  const serial =
+    Number(days) + (Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds)) / 86400
+  const date = serialToDate(sign ? -serial : serial)
+  return Number.isNaN(date.getTime()) ? undefined : date
+}
+
 /** Resolve an ODF cell from the same attributes and paragraph text in both readers. */
 export function decodeOdsCell(attrs: Record<string, string>, text: string): CellValue {
   switch (attrs["office:value-type"] ?? attrs["calcext:value-type"]) {
@@ -60,9 +74,10 @@ export function decodeOdsCell(attrs: Record<string, string>, text: string): Cell
       const value = attrs["office:date-value"]
       return value ? (parseOdsDateTime(value) ?? null) : null
     }
-    case "time":
-      // Preserve the ISO duration even when the displayed text is localized.
-      return attrs["office:time-value"] || null
+    case "time": {
+      const value = attrs["office:time-value"]
+      return value ? (parseOdsDuration(value) ?? value) : null
+    }
     default:
       return text || null
   }

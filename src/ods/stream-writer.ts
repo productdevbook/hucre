@@ -19,6 +19,8 @@ import type { CellValue, WorkbookProperties } from "../_types"
 import { zipStream, type ZipStreamEntry } from "../zip/stream-writer"
 import { xmlEscapeAttr } from "../xml/writer"
 import { validateSheetNames } from "../_validate"
+import { dateToSerial } from "../_date"
+import { createStyleCollector, getOrCreateStyleName } from "./style-writer"
 
 import {
   MIMETYPE,
@@ -27,6 +29,7 @@ import {
   writeSettingsXml,
   writeStylesXml,
   formatOdsDateValue,
+  formatOdsTime,
   formatNumberDisplay,
   excelFormulaToOds,
   odsEscape,
@@ -106,6 +109,7 @@ const CONTENT_HEAD =
   ' xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"' +
   ' xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"' +
   ' xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"' +
+  ' xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0"' +
   ' xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"' +
   ' xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2"' +
   ' office:version="1.3">'
@@ -180,6 +184,10 @@ function automaticStyles(columns?: Array<{ header?: string; width?: number }>): 
         "</style:style>",
     )
   })
+  // Declared up front: rows are gone before it is known whether one holds a time.
+  const times = createStyleCollector()
+  getOrCreateStyleName(times, { numFmt: "hh:mm:ss" })
+  parts.push(...times.dataStyleElements.values(), ...times.styleElements.values())
   return `<office:automatic-styles>${parts.join("")}</office:automatic-styles>`
 }
 
@@ -239,6 +247,14 @@ function serializeCell(value: CellValue, formula?: string): string {
 
   if (value instanceof Date) {
     if (Number.isNaN(value.getTime())) return `<table:table-cell${attrs}></table:table-cell>`
+    const serial = dateToSerial(value)
+    if (serial >= 0 && serial < 1) {
+      const time = formatOdsTime(serial)
+      return (
+        `<table:table-cell${attrs} table:style-name="ce1" office:value-type="time" ` +
+        `office:time-value="${time.value}"><text:p>${time.text}</text:p></table:table-cell>`
+      )
+    }
     const iso = formatOdsDateValue(value)
     return (
       `<table:table-cell${attrs} office:value-type="date" office:date-value="${iso}">` +

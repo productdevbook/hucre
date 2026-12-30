@@ -115,7 +115,13 @@ describe("streamOdsRows — text element parity with batch reader", () => {
         `<table:table-cell office:value-type="time" office:time-value="PT2S"/>` +
         `</table:table-row></table:table>`,
     )
-    const expected = ["a & b", "a & b", "shown", "PT12H30M", "PT2S"]
+    const expected = [
+      "a & b",
+      "a & b",
+      "shown",
+      new Date("1899-12-31T12:30:00Z"),
+      new Date("1899-12-31T00:00:02Z"),
+    ]
     const rows = []
     for await (const row of streamOdsRows(buf)) rows.push(row.values)
     expect((await readOds(buf)).sheets[0]!.rows).toEqual([expected, expected])

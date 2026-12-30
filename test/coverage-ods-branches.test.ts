@@ -415,14 +415,12 @@ describe("ODS reader — value types", () => {
     return wb.sheets[0]!.rows[0]?.[0]
   }
 
-  it("returns an ISO 8601 duration for office:value-type=time", async () => {
-    // ODF stores times as durations (`PT12H30M`); there is no Date that can
-    // represent "12:30 of no particular day", so the string is preserved.
+  it("reads office:value-type=time as the Date XLSX would hold", async () => {
     expect(
       await firstCell(
         `<table:table-cell office:value-type="time" office:time-value="PT12H30M00S"><text:p>12:30:00</text:p></table:table-cell>`,
       ),
-    ).toBe("PT12H30M00S")
+    ).toEqual(new Date("1899-12-31T12:30:00Z"))
   })
 
   it("yields null for a time cell with no office:time-value", async () => {

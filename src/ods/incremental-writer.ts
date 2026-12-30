@@ -18,6 +18,7 @@ import { ZipWriter } from "../zip/writer"
 import {
   MIMETYPE,
   cellToOds,
+  odsCellStyle,
   writeManifestXml,
   writeMetaXml,
   writeSettingsXml,
@@ -106,8 +107,9 @@ export class OdsStreamWriter {
 
       // A cell's own style wins over its column's, which is the same
       // precedence XlsxStreamWriter uses.
-      const style = styled?.style ?? this.columns?.[i]?.style
+      const { style, time } = odsCellStyle(value, styled?.style ?? this.columns?.[i]?.style)
       const ctx: CellContext = {}
+      if (time) ctx.time = true
       if (style) {
         const name = getOrCreateStyleName(this.collector, style)
         if (name) ctx.styleName = name

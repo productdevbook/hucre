@@ -549,6 +549,14 @@ function translateNumFmt(code: string): OdsNumFmtDef | undefined {
   return { kind: "number", children }
 }
 
+/** Whether a format shows a time of day, a duration, or something else. */
+export function timeKind(numFmt: string | undefined): "clock" | "elapsed" | "other" | undefined {
+  if (!numFmt || numFmt === "General") return undefined
+  const def = translateNumFmt(splitFormatSections(numFmt)[0]!)
+  if (def?.kind !== "time") return "other"
+  return def.attrs ? "elapsed" : "clock"
+}
+
 // ── Style Generation ────────────────────────────────────────────────
 
 /** Excel's line styles in the spelling Calc writes and reads back. */

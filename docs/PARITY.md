@@ -871,9 +871,17 @@ default styles to cells), default row height and column width, outline
 levels, auto width, superscript and subscript, indent, text rotation, shrink
 to fit, reading direction, cell protection, freeze and split panes, sheet
 views and tab colour, data validation, conditional formatting, auto-filter,
-tables, images, page setup, sheet protection, and `time` cells (which read
-back as the raw ISO duration string). The reader does not read rich text
-runs.
+tables, images, page setup and sheet protection. The reader does not read rich
+text runs.
+
+A `time` cell reads as XLSX holds the same value: the `Date` of that serial in
+the 1900 system (`PT12H` is 1899-12-31T12:00Z, `PT36H` 1900-01-01T12:00Z), in
+both readers and with `dates: "serial"` not honoured. A duration in years or
+months stays a string. A `Date` is written back as a time cell when its format
+is an elapsed one (`[hh]:mm`), or a clock one and the serial is below 60, or
+when it has no format and is a time of day (serial 0 up to 1). Without
+`readStyles` no format is read, so a duration of a day or more, or a negative
+one, is then written as a date cell.
 
 `writeOds` writes sizes and hidden flags. `writeOdsStream` and
 `OdsStreamWriter` write column widths only; `OdsStreamWriter` also writes
