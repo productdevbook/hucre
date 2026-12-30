@@ -75,20 +75,20 @@ current. Compare [chart edits](../test/xlsx-preserved-chart-edits.test.ts),
 [save limits](PARITY.md#editing-an-xlsx-package). Desktop Excel opening,
 repair behaviour and visual layout remain unverified.
 
-## Snapshot at a3174ce
+## Snapshot at 315fa6b
 
-[CI run 52713134152](https://github.com/productdevbook/hucre/actions/runs/52713134152)
+[CI run 52748256661](https://github.com/productdevbook/hucre/actions/runs/52748256661)
 recorded 61 of 61 selected clauses passing from 60 tests and 73 mappings.
-The [report](https://github.com/productdevbook/hucre/actions/runs/52713134152/artifacts/18224038652)
+The [report](https://github.com/productdevbook/hucre/actions/runs/52748256661/artifacts/18239414746)
 contains 164 valid XLSX parts, one excluded VML drawing and 15 valid ODS
-parts. The [desktop samples](https://github.com/productdevbook/hucre/actions/runs/52713134152/artifacts/18225710770)
+parts. The [desktop samples](https://github.com/productdevbook/hucre/actions/runs/52748256661/artifacts/18239223368)
 still need an Excel run. CI artifacts expire. Use the same workflow to
 regenerate the evidence.
 
 | Schema                 |       Source mentions | No match | In fixtures without a match | Distinct names to investigate |
 | ---------------------- | --------------------: | -------: | --------------------------: | ----------------------------: |
-| SpreadsheetML          | 1,314 / 2,117 (62.1%) |      803 |                          20 |                            14 |
-| ODF spreadsheet subset |     166 / 377 (44.0%) |      211 |                           8 |                             8 |
+| SpreadsheetML          | 1,364 / 2,117 (64.4%) |      753 |                          19 |                            13 |
+| ODF spreadsheet subset |     184 / 377 (48.8%) |      193 |                           9 |                             9 |
 
 ## What a missing name means in practice
 
