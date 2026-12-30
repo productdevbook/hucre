@@ -20,6 +20,8 @@ export interface OpenedSheet {
   /** Rules with an x14 half; `nth` tells apart rules that share a key. */
   pairs: { key: string; nth: number; id: string }[]
   modeledDrawing?: boolean
+  /** `<sheetPr>` settings the model has no field for. */
+  sheetPr?: { attrs: Record<string, string>; autoPageBreaks?: string }
   worksheet: (handlers: SaxHandlers) => SaxHandlers
 }
 
@@ -29,13 +31,14 @@ export interface Node {
   children: (Node | string)[]
 }
 
-// customSheetViews and smartTags need workbook-level lists that are not carried.
+// smartTags need a workbook-level list that is not carried.
 const wanted = new Set([
   "sheetCalcPr",
   "protectedRanges",
   "scenarios",
   "sortState",
   "dataConsolidate",
+  "customSheetViews",
   "phoneticPr",
   "conditionalFormatting",
   "cellWatches",
@@ -50,6 +53,17 @@ const wanted = new Set([
   "extLst",
   "AlternateContent",
 ])
+// filterMode is left out: it has to agree with the rows the save writes.
+const sheetSettings = [
+  "codeName",
+  "enableFormatConditionsCalculation",
+  "published",
+  "syncHorizontal",
+  "syncVertical",
+  "syncRef",
+  "transitionEvaluation",
+  "transitionEntry",
+]
 const main = /\/spreadsheetml\/(?:2006\/)?main$/
 
 function localName(tag: string): string {
@@ -142,6 +156,8 @@ function x14Id(rule: Node): string | undefined {
 /** Style indices are renumbered by the rebuild; false when the element cannot survive that. */
 function restyle(name: string, node: Node): boolean {
   if (name === "sortState") return elements(node).every((c) => c.attrs.dxfId === undefined)
+  if (name === "customSheetViews")
+    return allElements(node).every((el) => el.attrs.dxfId === undefined)
   if (name === "phoneticPr") node.attrs.fontId = "0"
   if (name === "scenarios")
     for (const scenario of elements(node))
@@ -170,9 +186,18 @@ export function openedSheet(): OpenedSheet {
     let depth = 0
     let root: Record<string, string> = {}
     const open: Node[] = []
+    let inSheetPr = false
     return {
       onOpenTag(tag, attrs) {
         depth++
+        if (depth === 2) inSheetPr = localName(tag) === "sheetPr"
+        if (inSheetPr && depth === 2) {
+          const kept = sheetSettings.flatMap((name) =>
+            attrs[name] === undefined ? [] : [[name, attrs[name]]],
+          )
+          opened.sheetPr = { attrs: Object.fromEntries(kept) }
+        } else if (inSheetPr && localName(tag) === "pageSetUpPr")
+          opened.sheetPr!.autoPageBreaks = attrs.autoPageBreaks
         if (depth === 1) root = attrs
         else if (open.length || (depth === 2 && wanted.has(localName(tag)))) {
           const node: Node = { tag, attrs, children: [] }

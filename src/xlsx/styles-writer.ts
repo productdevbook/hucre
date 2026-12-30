@@ -265,6 +265,11 @@ interface XfEntry {
 }
 
 export interface StylesCollectorOptions {
+  /** Alignment and protection of the cells that name no format. */
+  defaultXf?: { alignment?: AlignmentStyle; protection?: CellProtection }
+  /** Differential formats to keep at their positions, as XML and as parsed. */
+  dxfs?: [string, CellStyle][]
+  tableStyles?: string
   /**
    * Reuse a cell format across cells that pass the *same* style object,
    * skipping the key rebuild. Only sound when the caller cannot mutate a
@@ -352,6 +357,8 @@ export function createStylesCollector(
       fontId: 0,
       fillId: 0,
       borderId: 0,
+      alignment: options?.defaultXf?.alignment,
+      protection: options?.defaultXf?.protection,
     },
   ]
   const xfMap = new Map<string, number>([[defaultXfKey, 0]])
@@ -467,7 +474,7 @@ export function createStylesCollector(
   }
 
   // ── Differential Formats (dxf) ──
-  const dxfs: CellStyle[] = []
+  const dxfs: (CellStyle | string)[] = []
   const dxfMap = new Map<string, number>()
 
   function dxfKey(style: CellStyle): string {
@@ -478,6 +485,11 @@ export function createStylesCollector(
     if (style.numFmt) parts.push(`nf:${style.numFmt}`)
     if (style.alignment) parts.push(`a:${alignmentKey(style.alignment)}`)
     return parts.join("|")
+  }
+
+  for (const [xml, style] of options?.dxfs ?? []) {
+    dxfMap.set(dxfKey(style), dxfs.length)
+    dxfs.push(xml)
   }
 
   function addDxf(style: CellStyle): number {
@@ -697,6 +709,7 @@ export function createStylesCollector(
     // dxfs (differential formatting for conditional formatting) — always emit
     if (dxfs.length > 0) {
       const dxfChildren = dxfs.map((style) => {
+        if (typeof style === "string") return style
         const children: string[] = []
         if (style.font) children.push(serializeFont(style.font))
         if (style.numFmt) {
@@ -720,11 +733,12 @@ export function createStylesCollector(
 
     // tableStyles — required by OOXML validators when empty
     parts.push(
-      xmlSelfClose("tableStyles", {
-        count: 0,
-        defaultTableStyle: "TableStyleMedium2",
-        defaultPivotStyle: "PivotStyleLight16",
-      }),
+      options?.tableStyles ??
+        xmlSelfClose("tableStyles", {
+          count: 0,
+          defaultTableStyle: "TableStyleMedium2",
+          defaultPivotStyle: "PivotStyleLight16",
+        }),
     )
 
     return xmlDocument("styleSheet", { xmlns: NS_SPREADSHEET }, parts)

@@ -30,6 +30,8 @@ import { addXml } from "./package-parts"
 export interface SavedWorkbook {
   views: Record<string, string>[]
   properties?: WorkbookPreferences
+  calc?: WorkbookPreferences
+  customViews?: WorkbookPreferences[]
   hasMacros?: boolean
   keepCustom?: boolean
   firstImage?: number

@@ -1240,7 +1240,11 @@ function applyPrintDefinedNames(sheets: Sheet[], namedRanges: NamedRange[]): Nam
     const isPrintArea = nr.name === "_xlnm.Print_Area"
     const isPrintTitles = nr.name === "_xlnm.Print_Titles"
     const sheet = nr.scope !== undefined ? byName.get(nr.scope) : undefined
-    if ((!isPrintArea && !isPrintTitles) || !sheet) {
+    // A name that is a formula has no place in `pageSetup`.
+    const plain = nr.range
+      .split(",")
+      .every((part) => part.includes("!") && !/[()]/.test(stripSheetQualifier(part)))
+    if ((!isPrintArea && !isPrintTitles) || !sheet || !plain) {
       remaining.push(nr)
       continue
     }

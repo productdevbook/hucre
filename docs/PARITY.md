@@ -138,7 +138,7 @@ and printer settings follow the original sheet object through insertions
 and moves. So do the things a worksheet links to and hucre does not model:
 query tables, OLE objects, form and ActiveX controls with their
 `mc:AlternateContent` wrappers, sheet custom properties, header and footer
-pictures, web publish items, and worksheet `extLst` entries. Comment shapes
+pictures, web publish items, custom views, and worksheet `extLst` entries. Comment shapes
 are merged into the drawing that holds form controls. Removing the sheet
 drops its private parts. `cloneSheet` copies model data. It does not take
 ownership of the original package parts. A clone can get its own drawing
@@ -153,12 +153,38 @@ What an edited save still loses:
   unchanged. Editing the table rewrites it as an ordinary table.
 - The x14 half of a conditional rule once that rule is changed or removed,
   since it would contradict the rule. x14-only rules are kept.
-- `customSheetViews` and `smartTags`: each is only valid with a
-  workbook-level list (`customWorkbookViews`, `smartTagTypes`) that is not
-  carried.
+- `smartTags`, which are only valid with a workbook-level `smartTagTypes`
+  list that is not carried, and a custom view that filters by colour.
 - A sheet-level `sortState` that sorts by colour, because differential
   styles are renumbered. For the same reason `phoneticPr` falls back to font
   0 and a scenario input loses a custom `numFmtId`.
+
+Also kept from the opened file: chart sheets left empty (a chart sheet that
+is given cells becomes a worksheet), `workbookPr` and `calcPr` settings,
+sheet code names and `sheetPr` flags, the default cell alignment and
+protection, custom table styles with their differential formats, pictures
+used by the theme, and the formatting of comments whose text is unchanged.
+The workbook code name is kept only with macros, which are what refer to it.
+
+With no edit at all, 180 workbooks of the repository fixtures and the Open
+XML SDK test corpus still lose the following; the number is how many of them.
+
+| Lost                                                                                        | Workbooks  |
+| ------------------------------------------------------------------------------------------- | ---------- |
+| Named cell styles. Cells keep their formatting; the style gallery and the link to it do not | 62         |
+| `calcChain.xml`, which Excel rebuilds                                                       | 54         |
+| Automatic row heights (`ht` without `customHeight`), which the application computes again   | 43         |
+| The `pivotButton` flag of a cell format                                                     | 22         |
+| The `ca` (always calculate) flag of a formula; the workbook is recalculated on load anyway  | 16         |
+| Cell metadata of rich values and cube functions (`vm`, `metadata.xml`)                      | 5          |
+| `lastPrinted`, `template`, `totalTime` and content type document properties                 | 3 or fewer |
+| A dialog sheet, saved as an empty worksheet                                                 | 1          |
+| XML map cell bindings (`tableSingleCells`)                                                  | 1          |
+| The high-definition copy of a picture, and the cached drawing of a SmartArt graphic         | 1          |
+
+One further file, written by a pre-release of Excel 2007 with relationship
+types of its own, opens with no sheets, and two are over the cell limit and
+are refused.
 
 `protectedRanges`, `scenarios`, `sortState`, `dataConsolidate`,
 `phoneticPr`, `sheetCalcPr`, `cellWatches` and `ignoredErrors` are
@@ -480,9 +506,9 @@ A non-worksheet tab now reads as an empty `Sheet` carrying
 `kind: "chartsheet"` (or `"dialogsheet"`). It is kept rather than skipped
 so `sheets: [2]` still selects Excel's third tab — renumbering would be a
 quieter kind of wrong. `kind` is **read-only**: hucre writes worksheets,
-and `toWriteOptions` reports it as a drop. When converting a chart sheet
-to a worksheet, `saveXlsx` can attach the original chart drawing to that
-worksheet. The chart sheet itself is not retained.
+and `toWriteOptions` reports it as a drop. `saveXlsx` keeps an opened chart
+sheet as it was, with its charts; their formulas do not follow sheet edits.
+A chart sheet that has been given cells is saved as a worksheet.
 
 `streamXlsxRows` on a non-worksheet tab yields nothing rather than
 throwing. A missing worksheet _part_ is still a `ParseError`, because

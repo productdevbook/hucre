@@ -29,6 +29,8 @@ export function writeWorkbookXml(
   saved?: {
     views: Record<string, string>[]
     properties?: WorkbookPreferences
+    calc?: WorkbookPreferences
+    customViews?: WorkbookPreferences[]
   },
 ): string {
   const parts: string[] = []
@@ -81,7 +83,12 @@ export function writeWorkbookXml(
   }
 
   // Excel for the web ignores fullCalcOnLoad when calcId is zero.
-  parts.push(xmlSelfClose("calcPr", { calcId: 191029, fullCalcOnLoad: 1 }))
+  parts.push(xmlSelfClose("calcPr", { ...saved?.calc, calcId: 191029, fullCalcOnLoad: 1 }))
+
+  if (saved?.customViews?.length) {
+    const views = saved.customViews.map((view) => xmlSelfClose("customWorkbookView", view))
+    parts.push(xmlElement("customWorkbookViews", undefined, views))
+  }
 
   if (pivotCacheRefs && pivotCacheRefs.length > 0) {
     const cacheChildren = pivotCacheRefs.map((c) =>
@@ -246,8 +253,11 @@ function allocateLinks(
     children.push(relationship(rId, type, target))
     return { rId, target }
   }
-  for (let i = 1; i <= types.sheetCount; i++)
-    add(OFFICE_RELS + "/worksheet", part.worksheetPath(i).slice(3))
+  for (let i = 1; i <= types.sheetCount; i++) {
+    const foreign = types.foreignSheets?.get(i)
+    if (foreign) add(OFFICE_RELS + "/" + foreign.kind, "/" + foreign.path)
+    else add(OFFICE_RELS + "/worksheet", part.worksheetPath(i).slice(3))
+  }
   add(OFFICE_RELS + "/styles", part.STYLES.slice(3))
   if (types.hasSharedStrings) add(OFFICE_RELS + "/sharedStrings", part.STRINGS.slice(3))
   if (types.hasTheme !== false) add(OFFICE_RELS + "/theme", part.THEME.slice(3))

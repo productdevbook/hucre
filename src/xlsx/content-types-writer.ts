@@ -41,6 +41,8 @@ const IMAGE_CONTENT_TYPES: Record<string, string> = { ...IMAGE_MIME, jpg: IMAGE_
 
 export interface ContentTypesOptions {
   sheetCount: number
+  /** Tabs kept as the part they were opened from, by sheet number. */
+  foreignSheets?: Map<number, { kind: string; path: string }>
   hasSharedStrings: boolean
   drawingIndices?: number[]
   chartIndices?: number[]
@@ -109,7 +111,8 @@ export function writeContentTypes(
   }
 
   override(part.WORKBOOK, opts.hasMacros ? CT_WORKBOOK_MACRO : CT_WORKBOOK)
-  for (let i = 1; i <= opts.sheetCount; i++) override(part.worksheetPath(i), CT_WORKSHEET)
+  for (let i = 1; i <= opts.sheetCount; i++)
+    if (!opts.foreignSheets?.has(i)) override(part.worksheetPath(i), CT_WORKSHEET)
   override(part.STYLES, CT_STYLES)
   if (opts.hasTheme !== false) override(part.THEME, CT_THEME)
   for (const path of opts.printerSettings ?? [])

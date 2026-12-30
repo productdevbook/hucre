@@ -2,6 +2,8 @@
 // Generates xl/commentsN.xml and xl/drawings/vmlDrawingN.vml for XLSX.
 
 import type { Cell } from "../_types"
+import type { RichTextRun } from "../_types"
+import { serializeRichTextRuns } from "./worksheet-writer"
 import { MAX_COL_INDEX, MAX_ROW_INDEX } from "../limits"
 import { xmlDocument, xmlElement, xmlEscape } from "../xml/writer"
 import { cellRef } from "../_cell-address"
@@ -35,6 +37,7 @@ export function writeComments(
     col: number
     author: string
     text: string
+    richText?: RichTextRun[]
   }> = []
 
   for (const [key, cell] of cells) {
@@ -47,7 +50,11 @@ export function writeComments(
     const author = cell.comment.author ?? ""
     const text = cell.comment.text
 
-    commentEntries.push({ ref, row, col, author, text })
+    // An edit to `text` alone leaves the runs behind; the text is what was meant.
+    const runs = cell.comment.richText
+    const richText = runs?.map((run) => run.text).join("") === text ? runs : undefined
+
+    commentEntries.push({ ref, row, col, author, text, richText })
   }
 
   if (commentEntries.length === 0) return null
@@ -75,7 +82,7 @@ export function writeComments(
 // ── Comments XML Builder ─────────────────────────────────────────────
 
 function buildCommentsXml(
-  entries: Array<{ ref: string; author: string; text: string }>,
+  entries: Array<{ ref: string; author: string; text: string; richText?: RichTextRun[] }>,
   authorMap: Map<string, number>,
 ): string {
   // Build <authors> section
@@ -90,11 +97,12 @@ function buildCommentsXml(
   for (const entry of entries) {
     const authorId = authorMap.get(entry.author) ?? 0
     const text = xmlEscape(entry.text)
+    const runs = entry.richText
+      ? serializeRichTextRuns(entry.richText).join("")
+      : "<r>" + (text ? `<t>${text}</t>` : "<t/>") + "</r>"
     // A cell reference needs no escaping.
     commentElements +=
-      `<comment ref="${entry.ref}" authorId="${authorId}"><text><r>` +
-      (text ? `<t>${text}</t>` : "<t/>") +
-      "</r></text></comment>"
+      `<comment ref="${entry.ref}" authorId="${authorId}"><text>` + runs + "</text></comment>"
   }
   const commentListXml = xmlElement("commentList", undefined, commentElements)
 

@@ -474,6 +474,7 @@ export function writeWorksheetXml(
   globalPivotStartIndex?: number,
   saved?: {
     baseColWidth?: number
+    sheetPr?: { attrs: Record<string, string>; autoPageBreaks?: string }
     restoreViews: (attrs: Record<string, string | number>, pane: string[]) => string[]
   },
 ): WorksheetResult {
@@ -505,11 +506,13 @@ export function writeWorksheetXml(
     // once it is on. It also carries `fitToPage: true` on its own, which
     // previously emitted no XML whatsoever. See #407. Either count also
     // implies the flag; see `isFitToPage` (#596).
-    if (sheet.pageSetup && isFitToPage(sheet.pageSetup)) {
-      sheetPrChildren.push(xmlSelfClose("pageSetUpPr", { fitToPage: 1 }))
+    const fitToPage = sheet.pageSetup && isFitToPage(sheet.pageSetup) ? 1 : undefined
+    const autoPageBreaks = saved?.sheetPr?.autoPageBreaks
+    if (fitToPage || autoPageBreaks !== undefined) {
+      sheetPrChildren.push(xmlSelfClose("pageSetUpPr", { autoPageBreaks, fitToPage }))
     }
-    if (sheetPrChildren.length > 0) {
-      parts.push(xmlElement("sheetPr", undefined, sheetPrChildren))
+    if (sheetPrChildren.length > 0 || Object.keys(saved?.sheetPr?.attrs ?? {}).length > 0) {
+      parts.push(xmlElement("sheetPr", saved?.sheetPr?.attrs, sheetPrChildren))
     }
   }
 
@@ -1528,7 +1531,7 @@ function serializeColorAttrs(color: Color): Record<string, string | number> {
 // ── Rich Text Serialization ──────────────────────────────────────────
 
 /** Serialize an array of RichTextRun into the `<r>` elements of an `<is>` or a shared `<si>` */
-function serializeRichTextRuns(runs: RichTextRun[]): string[] {
+export function serializeRichTextRuns(runs: RichTextRun[]): string[] {
   const elements: string[] = []
 
   for (const run of runs) {

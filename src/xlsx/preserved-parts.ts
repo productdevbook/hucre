@@ -81,6 +81,22 @@ function includeDependencies(entries: Entries, paths: Set<string>): void {
   }
 }
 
+const drawingNumberOf = (path: string) =>
+  Number(/^xl\/drawings\/drawing(\d+)\.xml$/i.exec(path)?.[1] ?? 0)
+
+/** A chart sheet nothing was added to; anything added makes it an ordinary worksheet. */
+function isUntouchedChartsheet({ sheet }: SheetParts, source: Sheet, path: string): boolean {
+  return (
+    source.kind === "chartsheet" &&
+    path.startsWith("xl/chartsheets/") &&
+    !sheet.cells?.size &&
+    !sheet.rows?.length &&
+    !sheet.images?.length &&
+    !sheet.textBoxes?.length &&
+    !source.charts?.length
+  )
+}
+
 function restoreSheetParts(
   { sheets, types }: XlsxPackage,
   source: Sheet[],
@@ -108,10 +124,21 @@ function restoreSheetParts(
     if (entry.result.drawingRId) last = entry.number
   }
   if (entries.has(part.CELL_IMAGES)) keep.add(part.CELL_IMAGES)
+  if (entries.has(part.THEME)) keep.add(part.THEME)
   const decoder = new TextDecoder()
   for (const [index, path] of originalSheetPaths.entries()) {
     if (!path) continue
     const entry = owners.get(index)
+    if (entry && isUntouchedChartsheet(entry, source[entry.number - 1], path)) {
+      entry.foreign = true
+      entry.saved = undefined
+      keep.add(path)
+      ;(types.foreignSheets ??= new Map()).set(entry.number, { kind: "chartsheet", path })
+      const rels = entries.get(relsPathFor(path))
+      for (const rel of rels ? parseRelationships(decoder.decode(rels)) : [])
+        last = Math.max(last, drawingNumberOf(resolvePath(dirname(path), rel.target)))
+      continue
+    }
     const links = entry?.saved
     const opened = entry && sheetViews.get(source[entry.number - 1])?.opened
     if (opened) planSheet(plan, entry, opened, path, source[entry.number - 1])
@@ -125,7 +152,7 @@ function restoreSheetParts(
       const target = dir === "xl/worksheets" ? rel.target : "/" + resolved
       const kind = rel.type.slice(rel.type.lastIndexOf("/") + 1)
       if (kind === "drawing") {
-        const n = Number(/^xl\/drawings\/drawing(\d+)\.xml$/i.exec(resolved)?.[1])
+        const n = drawingNumberOf(resolved)
         if (n) last = Math.max(last, n)
         if (links) links.hadDrawing = true
         if (
@@ -168,7 +195,7 @@ function restoreSheetParts(
 
   // An explicit thread target takes precedence over the sheet-number fallback.
   for (const [index, original] of originalSheetPaths.entries()) {
-    if (!original) continue
+    if (!original || keep.has(original)) continue
     drop.add(original)
     drop.add(relsPathFor(original))
     const path = part.threadedPath(index + 1)

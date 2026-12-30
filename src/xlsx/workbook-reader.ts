@@ -158,10 +158,25 @@ export interface SheetInfo {
   state?: "visible" | "hidden" | "veryHidden"
 }
 
-/** Literal workbookPr settings that survive a save without becoming editable options. */
-export interface WorkbookPreferences {
-  filterPrivacy?: string
-  defaultThemeVersion?: string
+/** Literal workbookPr or calcPr settings that survive a save without becoming editable options. */
+export type WorkbookPreferences = Record<string, string>
+
+// Other flags can refer to features the regenerated package no longer contains.
+const preferences = new Set([
+  "autoCompressPictures",
+  "codeName",
+  "defaultThemeVersion",
+  "filterPrivacy",
+  "hidePivotFieldList",
+  "publishItems",
+  "refreshAllConnections",
+  "showInkAnnotation",
+  "showPivotChartFilter",
+])
+
+function unqualified({ ...attrs }: Record<string, string>): WorkbookPreferences {
+  for (const name in attrs) if (name === "xmlns" || name.includes(":")) delete attrs[name]
+  return attrs
 }
 
 /**
@@ -185,6 +200,8 @@ export function parseWorkbookXml(
   activeSheet?: number
   workbookViews: Record<string, string>[]
   workbookPr?: WorkbookPreferences
+  calcPr?: WorkbookPreferences
+  customViews: WorkbookPreferences[]
   /**
    * Pivot cache wiring read off the workbook's `<pivotCaches>` block.
    * Each entry maps a cacheId (Excel's stable handle) to an rId in
@@ -203,6 +220,8 @@ export function parseWorkbookXml(
   let activeSheet: number | undefined
   const workbookViews: Record<string, string>[] = []
   let workbookPr: WorkbookPreferences | undefined
+  let calcPr: WorkbookPreferences | undefined
+  const customViews: WorkbookPreferences[] = []
 
   // First pass: collect sheets (needed for resolving localSheetId)
   for (const child of doc.children) {
@@ -210,11 +229,10 @@ export function parseWorkbookXml(
     const local = child.local
 
     if (local === "workbookPr") {
-      // Only carry these literal preferences through edits. Other flags
-      // can refer to features the regenerated package no longer contains.
-      const { filterPrivacy, defaultThemeVersion } = child.attrs
-      if (filterPrivacy !== undefined || defaultThemeVersion !== undefined)
-        workbookPr = { filterPrivacy, defaultThemeVersion }
+      const kept = Object.entries(unqualified(child.attrs)).filter(([name]) =>
+        preferences.has(name),
+      )
+      if (kept.length) workbookPr = Object.fromEntries(kept)
       // Check for 1904 date system
       if (isOn(child.attrs["date1904"])) {
         // Only override if auto or not set
@@ -223,6 +241,11 @@ export function parseWorkbookXml(
         }
       }
     }
+
+    if (local === "calcPr") calcPr = unqualified(child.attrs)
+    if (local === "customWorkbookViews")
+      for (const view of child.children)
+        if (typeof view !== "string") customViews.push(unqualified(view.attrs))
 
     if (local === "workbookProtection") {
       const lockStructure = isOn(child.attrs["lockStructure"])
@@ -344,6 +367,8 @@ export function parseWorkbookXml(
     activeSheet,
     workbookViews,
     workbookPr,
+    calcPr,
+    customViews,
     pivotCacheRefs,
   }
 }

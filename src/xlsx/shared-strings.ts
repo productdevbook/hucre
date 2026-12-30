@@ -42,7 +42,7 @@ export async function parseSharedStringsStream(
 }
 
 /** Parse a single <si> (String Item) element */
-function parseSiElement(si: XmlElement): StringTableEntry {
+export function parseSiElement(si: XmlElement): StringTableEntry {
   // Check if this is a simple string (<t>) or rich text (<r> elements)
   const rElements: XmlElement[] = []
   let simpleText: string | null = null

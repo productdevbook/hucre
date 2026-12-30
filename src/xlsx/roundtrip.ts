@@ -4,13 +4,12 @@ import { readWorkbookParts } from "./reader"
 import { openWorkbook, type WorkbookPreferences } from "./workbook-reader"
 import { matchesRelType, resolvePath } from "./relationships"
 import { createStylesCollector } from "./styles-writer"
-import { parseStyles } from "./styles"
-import { BUILTIN_NUM_FMTS, BUILTIN_NUM_FMT_IDS } from "./builtin-num-fmts"
+import { openedStyles } from "./preserved-styles"
 import { isOle2Container } from "../_input"
 import { EncryptedFileError, InvalidArgumentError } from "../errors"
 import { decryptAgile } from "./crypto/agile"
 import { recordOpenedSheets } from "../_opened-values"
-import { MACROS, STYLES } from "./package-parts"
+import { MACROS } from "./package-parts"
 import { preparePackage, writePackage, type SavedWorkbook } from "./package-writer"
 import { prepareSheetParts } from "./sheet-parts"
 import { openedSheet } from "./sheet-capture"
@@ -21,6 +20,9 @@ import { restoreParts, copyPreserved } from "./preserved-parts"
 export interface RoundtripState {
   workbookViews: Record<string, string>[]
   workbookPr?: WorkbookPreferences
+  calcPr?: WorkbookPreferences
+  customViews: WorkbookPreferences[]
+  originalSheetIds: number[]
   sheetViews: WeakMap<Sheet, SavedSheetViews>
   originalSheetIndexes: WeakMap<Sheet, number>
   originalSheetPaths: string[]
@@ -106,6 +108,9 @@ export async function openXlsx(
   const state: RoundtripState = {
     workbookViews: parts.workbookViews.map(viewAttributes),
     workbookPr: parts.workbookPr,
+    calcPr: parts.calcPr,
+    customViews: parts.customViews,
+    originalSheetIds: parts.sheets.map((info) => info.sheetId),
     sheetViews,
     originalSheetIndexes: new WeakMap(
       workbook.sheets.map((sheet, i) => [sheet, indexes?.get(sheet.name) ?? i]),
@@ -134,22 +139,6 @@ export async function openXlsx(
   })
 
   return rtWorkbook
-}
-
-// Writing a built-in date format as a custom code would freeze its locale.
-function builtinNumFmtIdsOf(stylesXml: Uint8Array | undefined): Map<string, number> {
-  const ids = new Map<string, number>()
-  if (!stylesXml) return ids
-  const parsed = parseStyles(new TextDecoder().decode(stylesXml))
-  const custom = new Set(parsed.numFmts.values())
-  for (const xf of parsed.cellXfs) {
-    if (parsed.numFmts.has(xf.numFmtId)) continue
-    const code = BUILTIN_NUM_FMTS[xf.numFmtId]
-    if (code !== undefined && !custom.has(code) && BUILTIN_NUM_FMT_IDS.get(code) === xf.numFmtId) {
-      ids.set(code, xf.numFmtId)
-    }
-  }
-  return ids
 }
 
 function remapWindowTabs(
@@ -203,19 +192,40 @@ function writeSheet(sheet: Sheet): WriteSheet {
   }
 }
 
+// Sheet ids are reassigned by position.
+function remapActiveSheet(sheets: Sheet[], state: RoundtripState) {
+  const { customViews, originalSheetIds, originalSheetIndexes } = state
+  return customViews.map((view) => {
+    const at = sheets.findIndex(
+      (sheet) => originalSheetIds[originalSheetIndexes.get(sheet)!] === Number(view.activeSheetId),
+    )
+    return { ...view, activeSheetId: String(Math.max(at, 0) + 1) }
+  })
+}
+
+// Only macros refer to the workbook by its code name.
+function withoutUnusedCodeName(properties?: WorkbookPreferences, hasMacros?: boolean) {
+  if (hasMacros || properties?.codeName === undefined) return properties
+  const { codeName: _, ...rest } = properties
+  return Object.keys(rest).length ? rest : undefined
+}
+
 function savedWorkbook(workbook: RoundtripWorkbook, state: RoundtripState): SavedWorkbook {
   const { sheets, activeSheet, hasMacros } = workbook
   const { workbookViews, originalSheetIndexes, originalActiveSheet } = state
   return {
     hasMacros,
     views: remapWindowTabs(workbookViews, sheets, originalSheetIndexes),
-    properties: state.workbookPr,
+    properties: withoutUnusedCodeName(state.workbookPr, hasMacros),
+    calc: state.calcPr,
+    customViews: remapActiveSheet(sheets, state),
     sheetView(i) {
       const sheet = sheets[i]
       const saved = state.sheetViews.get(sheet)
       const active = activeSheet ?? 0
       return {
         baseColWidth: saved?.baseColWidth,
+        sheetPr: saved?.opened?.sheetPr,
         restoreViews: restoreSheetViews(
           sheet,
           saved,
@@ -233,9 +243,7 @@ export async function saveXlsx(
   const state = roundtripState(workbook)
   const { rawEntries } = state
   const { sheets, properties, namedRanges, dateSystem, activeSheet, workbookProtection } = workbook
-  const styles = createStylesCollector(workbook.defaultFont, {
-    builtinNumFmtIds: builtinNumFmtIdsOf(rawEntries.get(STYLES)),
-  })
+  const styles = createStylesCollector(workbook.defaultFont, openedStyles(rawEntries))
   const options = {
     sheets: sheets.map(writeSheet),
     properties,

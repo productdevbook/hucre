@@ -40,6 +40,7 @@ export interface SheetParts {
   number: number
   result: WorksheetResult
   saved?: SavedSheetLinks
+  foreign?: boolean
   charts?: SheetChart[]
   drawingNumber?: number
   drawing?: DrawingParts
@@ -182,6 +183,7 @@ function addDrawing(zip: ZipWriter, { path, body, charts }: DrawingParts): void 
 
 export function addSheetParts(zip: ZipWriter, entry: SheetParts): void {
   const { sheet, number, result, saved, background, drawing, comments } = entry
+  if (entry.foreign) return
   const path = part.worksheetPath(number)
   const links = sheetRelationships(entry)
   const restored = saved && restoreSheetLinks(entry, saved, links)
