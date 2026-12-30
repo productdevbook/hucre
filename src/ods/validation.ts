@@ -233,7 +233,7 @@ export function createValidationWriter(
 // ── ODF → Excel ─────────────────────────────────────────────────────
 
 /** Split at top-level `,` or `;`, leaving strings, brackets and calls whole. */
-function splitArguments(text: string): string[] {
+export function splitArguments(text: string): string[] {
   const out: string[] = []
   let depth = 0
   let quoted = ""

@@ -155,6 +155,23 @@ async function documents() {
           columns: [{ width: 20 }, { width: 10, hidden: true }],
           freezePane: { rows: 1, columns: 1 },
           view: { tabColor: { rgb: "FF8800" } },
+          protection: { sheet: true, password: "secret", insertRows: true },
+          conditionalRules: [
+            {
+              type: "cellIs",
+              operator: "greaterThan",
+              formula: "1",
+              style: STYLE,
+              range: "A1:A3 C1:C3",
+              priority: 1,
+            },
+            {
+              type: "iconSet",
+              iconSet: { iconSet: "3Arrows", cfvo: [{ type: "percent", value: "0" }] },
+              range: "B1:B3",
+              priority: 2,
+            },
+          ],
           images: [
             {
               data: new Uint8Array([137, 80, 78, 71]),
@@ -283,6 +300,15 @@ async function extract(bytes, path) {
   })
 }
 
+// An extended conforming document may hold foreign elements and attributes,
+// which the schema does not name (ODF 1.3 part 1, 2.2.2).
+function withoutExtensions(xml) {
+  return xml
+    .replace(/<calcext:conditional-formats>[^]*?<\/calcext:conditional-formats>/g, "")
+    .replace(/<loext:table-protection[^>]*\/>/g, "")
+    .replace(/ loext:[a-z0-9-]+="[^"]*"/g, "")
+}
+
 function validate(file, rng) {
   try {
     execFileSync("java", ["-jar", jing, "-i", rng, file], { encoding: "utf8", stdio: "pipe" })
@@ -332,7 +358,7 @@ for (const [label, bytes] of await documents()) {
 
     const file = join(work, part.replace(/\//g, "_"))
     mkdirSync(dirname(file), { recursive: true })
-    writeFileSync(file, xml)
+    writeFileSync(file, withoutExtensions(xml))
 
     const errors = validate(file, rng)
     checksByPart.push({ label, part, status: errors ? "invalid" : "valid" })

@@ -568,6 +568,80 @@ async function checkOdsImages() {
   console.log("  ok   Calc ODS pictures and their anchors")
 }
 
+async function checkOdsConditionalAndProtection() {
+  const style = {
+    font: { bold: true, color: { rgb: "9C0006" } },
+    fill: { type: "pattern", pattern: "solid", fgColor: { rgb: "FFC7CE" } },
+  }
+  const conditionalRules = [
+    { type: "cellIs", operator: "greaterThan", formula: "5", style, range: "A1:A9" },
+    { type: "cellIs", operator: "between", formula: ["1", "$B$1"], style, range: "A1:A9" },
+    { type: "expression", formula: "ISODD(B2)", style, range: "B2:B9" },
+    { type: "containsText", text: 'a"b', style, range: "D1:D5" },
+    { type: "notContainsText", text: "q", style, range: "D1:D5" },
+    { type: "beginsWith", text: "q", style, range: "D1:D5" },
+    { type: "endsWith", text: "q", style, range: "D1:D5" },
+    { type: "duplicateValues", style, range: "F1:F9" },
+    { type: "uniqueValues", style, range: "F1:F9" },
+    { type: "aboveAverage", style, range: "H1:H9" },
+    { type: "containsBlanks", style, range: "I1:I9" },
+    {
+      type: "colorScale",
+      colorScale: {
+        cfvo: [{ type: "min" }, { type: "percentile", value: "50" }, { type: "max" }],
+        colors: ["FFF8696B", "FFFFEB84", "FF63BE7B"],
+      },
+      range: "K1:K9",
+    },
+    {
+      type: "dataBar",
+      dataBar: { cfvo: [{ type: "min" }, { type: "num", value: "10" }], color: "FF638EC6" },
+      range: "L1:L9",
+    },
+    {
+      type: "iconSet",
+      iconSet: {
+        iconSet: "3Arrows",
+        cfvo: ["0", "33", "67"].map((value) => ({ type: "percent", value })),
+      },
+      range: "M1:M9",
+    },
+  ].map((rule, i) => ({ ...rule, priority: i + 1 }))
+  const protection = { sheet: true, password: "secret", insertRows: true }
+  const sheets = [{ name: "My & S", rows: [[1, 2]], conditionalRules, protection }]
+  const core = (rule) => [
+    rule.type,
+    rule.range,
+    rule.operator,
+    rule.type === "cellIs" || rule.type === "expression" ? rule.formula : undefined,
+    rule.text,
+    rule.colorScale?.colors,
+    rule.dataBar?.color,
+    rule.iconSet?.iconSet,
+    rule.style?.fill?.fgColor?.rgb,
+  ]
+  const check = (label, [sheet]) => {
+    deepStrictEqual(sheet.conditionalRules.map(core), conditionalRules.map(core), label)
+    deepStrictEqual(sheet.protection.sheet, true, label)
+    deepStrictEqual(sheet.protection.insertRows, true, label)
+  }
+  const read = (bytes) => readOds(bytes, { readStyles: true })
+  const written = await writeOds({ sheets })
+  const resaved = (await read(convert("cf.ods", written, "ods"))).sheets
+  check("resaved", resaved)
+  // Calc keeps its own SHA-1 of the legacy hash, which stays a key.
+  deepStrictEqual(resaved[0].protection.digest.algorithmName, "SHA-1(legacy-hash-excel)")
+  const again = await writeOds({ sheets: resaved })
+  deepStrictEqual(
+    (await read(convert("cf-again.ods", again, "ods"))).sheets[0].protection.digest,
+    resaved[0].protection.digest,
+  )
+  const exported = await readXlsx(convert("cf-t.ods", written, "xlsx"), { readStyles: true })
+  deepStrictEqual(exported.sheets[0].protection.digest.hash.toUpperCase(), "DAA7")
+  deepStrictEqual(exported.sheets[0].conditionalRules.length, conditionalRules.length)
+  console.log("  ok   Calc ODS conditional formats and sheet protection")
+}
+
 async function checkOdsViewsAndContent() {
   const validations = [
     { type: "list", values: ["a", "b"], allowBlank: true, range: "A3:A10" },
@@ -717,6 +791,7 @@ try {
   await checkOdsViewsAndContent()
   await checkOdsFilterAndPrint()
   await checkOdsImages()
+  await checkOdsConditionalAndProtection()
   await checkOdsFormulas()
   await checkOdsFormulaEdit()
   await checkRelativeOdsNames()

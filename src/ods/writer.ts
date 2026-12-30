@@ -48,6 +48,8 @@ import { excelFormulaToOds } from "./formula-writer"
 import { createValidationWriter, type SheetValidations } from "./validation"
 import { colToLetter } from "../_cell-address"
 import { databaseRanges } from "./filter"
+import { createConditionalWriter, type ConditionalWriter } from "./conditional"
+import { protectionAttributes, protectionElement } from "./protection"
 import { createPictures, sheetFrames, withFrames, type Pictures } from "./images"
 import { masterPageName, printStyles, titleSpan } from "./print"
 
@@ -68,6 +70,8 @@ const NS_META = "urn:oasis:names:tc:opendocument:xmlns:meta:1.0"
 const NS_DC = "http://purl.org/dc/elements/1.1/"
 const NS_XLINK = "http://www.w3.org/1999/xlink"
 const NS_DRAW = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+const NS_CALCEXT = "urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0"
+const NS_LOEXT = "urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0"
 const NS_OF = "urn:oasis:names:tc:opendocument:xmlns:of:1.2"
 
 export const MIMETYPE = "application/vnd.oasis.opendocument.spreadsheet"
@@ -669,15 +673,21 @@ function tableStyleName(
     : undefined
 }
 
+const conditionOperand = (formula: string) => excelFormulaToOds(formula)?.slice("of:=".length)
+
+const sheetAddress = (range: string, sheet: string) =>
+  excelRangeToOdsAddress(range, rangeLocator(sheet))?.address
+
 /** content.xml in encoded pieces, so a large sheet is never one string. */
-function writeContentXml(options: WriteOptions, pictures: Pictures): Uint8Array[] {
+function writeContentXml(
+  options: WriteOptions,
+  pictures: Pictures,
+  conditional: ConditionalWriter,
+): Uint8Array[] {
   const { sheets } = options
 
   const styleCollector = createStyleCollector()
-  const validations = createValidationWriter(
-    (formula) => excelFormulaToOds(formula)?.slice("of:=".length),
-    odsEscape,
-  )
+  const validations = createValidationWriter(conditionOperand, odsEscape)
   const styleNames = new Map<CellStyle, string>()
   const names = groupNamedRanges(options.namedRanges)
   const layouts = new Map<string, string>()
@@ -764,6 +774,8 @@ function writeContentXml(options: WriteOptions, pictures: Pictures): Uint8Array[
       rowCount = Math.max(rowCount, 1)
       if (!columns.length) columns.push(xmlSelfClose("table:table-column"))
     }
+    const protection = protectionElement(sheet.protection)
+    if (protection) emit(protection)
     for (const column of columns) emit(column)
     const isGap = (r: number) => r >= rows.length && !lastCols.has(r)
     const emptyRow: CellValue[] = []
@@ -840,6 +852,8 @@ function writeContentXml(options: WriteOptions, pictures: Pictures): Uint8Array[
     const sheetNames: string[] = []
     appendNames(sheetNames, names.get(sheet.name))
     for (const xml of sheetNames) emit(xml)
+    const formats = conditional.sheet(sheet)
+    if (formats) emit(formats)
     bodies.push({ chunks: body, rest: chunker.take() })
   }
 
@@ -856,6 +870,7 @@ function writeContentXml(options: WriteOptions, pictures: Pictures): Uint8Array[
       "table:name": sheets[i].name,
       "table:style-name": tableStyleName(sheets[i], i, layouts),
       "table:print-ranges": printRanges(sheets[i]),
+      ...protectionAttributes(sheets[i].protection),
     })
     const { chunks, rest } = bodies[i]
     if (!chunks.length && !rest) {
@@ -876,10 +891,7 @@ function writeContentXml(options: WriteOptions, pictures: Pictures): Uint8Array[
   const epilogue: string[] = []
   appendNames(epilogue, names.get(undefined))
   for (const xml of epilogue) add(xml)
-  const filters = databaseRanges(
-    sheets,
-    (range, sheet) => excelRangeToOdsAddress(range, rangeLocator(sheet))?.address,
-  )
+  const filters = databaseRanges(sheets, sheetAddress)
   if (filters) add(filters)
   const last = out.flush()
   if (last) tables.push(last)
@@ -909,6 +921,8 @@ function writeContentXml(options: WriteOptions, pictures: Pictures): Uint8Array[
     "xmlns:xlink": NS_XLINK,
     "xmlns:of": NS_OF,
     "xmlns:draw": NS_DRAW,
+    "xmlns:calcext": NS_CALCEXT,
+    "xmlns:loext": NS_LOEXT,
     "office:version": "1.3",
   }).slice(0, -2)
   // Sections in ODS spec order: scripts, font-face-decls, automatic-styles, body.
@@ -981,13 +995,13 @@ export function writeMetaXml(props?: WorkbookProperties): string {
 
 // ── styles.xml ──────────────────────────────────────────────────────
 
-export function writeStylesXml(sheets: WriteSheet[] = []): string {
+export function writeStylesXml(sheets: WriteSheet[] = [], cellStyles: string[] = []): string {
   const print = printStyles(sheets)
   // ODS spec requires these child elements even if empty:
   // office:font-face-decls, office:styles, office:automatic-styles, office:master-styles
   const children: string[] = []
   children.push(xmlElement("office:font-face-decls", undefined, ""))
-  children.push(xmlElement("office:styles", undefined, ""))
+  children.push(xmlElement("office:styles", undefined, cellStyles))
   children.push(xmlElement("office:automatic-styles", undefined, print.layouts))
   children.push(xmlElement("office:master-styles", undefined, print.masters))
 
@@ -1109,7 +1123,8 @@ export async function writeOds(options: WriteOptions): Promise<WriteOutput> {
   // META-INF/manifest.xml
   // content.xml — main spreadsheet data
   const pictures = createPictures()
-  const content = writeContentXml(options, pictures)
+  const conditional = createConditionalWriter(conditionOperand, sheetAddress)
+  const content = writeContentXml(options, pictures, conditional)
   zip.add("META-INF/manifest.xml", encoder.encode(writeManifestXml(pictures.parts.values())))
   zip.add("content.xml", content)
   for (const [data, { path }] of pictures.parts) zip.add(path, data)
@@ -1118,7 +1133,7 @@ export async function writeOds(options: WriteOptions): Promise<WriteOutput> {
   zip.add("meta.xml", encoder.encode(writeMetaXml(options.properties)))
 
   // styles.xml — style definitions
-  zip.add("styles.xml", encoder.encode(writeStylesXml(options.sheets)))
+  zip.add("styles.xml", encoder.encode(writeStylesXml(options.sheets, conditional.styles())))
 
   // settings.xml — document settings
   zip.add("settings.xml", encoder.encode(writeSettingsXml(options.sheets)))

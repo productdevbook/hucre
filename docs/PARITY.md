@@ -922,16 +922,17 @@ widths, row heights, hidden rows, columns and sheets, and these cell style
 facets: font name, size, colour, bold, italic, underline, strikethrough,
 background colour, borders (diagonals included), horizontal and vertical
 alignment, wrap and number format. Also frozen and split panes, tab colour,
-data validation, auto filter, page setup, headers and footers and pictures.
+data validation, auto filter, page setup, headers and footers, pictures,
+conditional formatting and sheet protection.
 
 Not carried in **either** direction: row and column formats as such
 (`RowDef.style`, `ColumnDef.style`; the reader applies ODF column and row
 default styles to cells), default row height and column width, outline
 levels, auto width, superscript and subscript, indent, text rotation, shrink
 to fit, reading direction, cell protection, the other sheet view settings,
-conditional formatting, tables, background and in-cell pictures, page breaks and
-sheet protection. The two streaming writers carry no panes, tab colour,
-validation, auto filter, page setup or pictures.
+tables, background and in-cell pictures and page breaks. The two streaming
+writers carry no panes, tab colour, validation, auto filter, page setup,
+pictures, conditional formatting or protection.
 
 Panes are Calc's view state in `settings.xml`. A split position is stored in
 whole pixels, so twips come back as a multiple of 15, and a sheet with both a
@@ -978,6 +979,32 @@ file outside the package or holding inline data are dropped, as are rotation,
 cropping and every other drawing style. LibreOffice writes a zero end offset as
 the far edge of the previous cell, and its XLSX export anchors every picture to
 two cells and drops the title.
+
+### Conditional formatting
+
+Carried: cell comparisons, formulas, the four text rules, blanks and non-blanks,
+duplicate and unique values, above average, colour scales, data bars and icon
+sets; the format only with `readStyles`. A rule of these types reads back with
+the formula Excel stores beside it. Dropped: `top10` (the model holds no rank),
+time periods, below average, reversed icon sets, error rules, and a rule whose
+formula has no translation. `stopIfTrue` is not kept: Calc stops at the first
+true condition of one range anyway. Priorities are renumbered in the order read.
+Colours lose their alpha. These are Calc's `calcext` elements, which make the
+document an extended rather than a strict ODF one.
+
+### Sheet protection
+
+A password, or the legacy 16-bit digest of an XLSX file, is written as ODF's
+legacy Excel hash. **A salted digest (`algorithmName`, `hashValue`,
+`saltValue`) cannot be converted**: the sheet stays protected under a key that no
+password satisfies, rather than opening without one. The salt and spin count are
+lost, and LibreOffice 25.8 discards a SHA-512 key when it saves. LibreOffice
+saves a legacy hash as its SHA-1, which reads as `algorithmName:
+"SHA-1(legacy-hash-excel)"`; hucre writes it back to ODS unchanged, but no XLSX
+reader can verify it. Of the allowed actions only selecting locked and unlocked
+cells and inserting and deleting rows and columns are carried, in Calc's
+`loext:table-protection`. Cell protection is not, so every cell of a protected
+sheet is locked.
 
 ### Formulas
 

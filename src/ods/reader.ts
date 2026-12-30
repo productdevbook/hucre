@@ -50,6 +50,8 @@ import {
 import { readPanes } from "./settings"
 import { readAutoFilters } from "./filter"
 import { readFrames, type Frame } from "./images"
+import { readConditionalRules } from "./conditional"
+import { readProtection } from "./protection"
 import { masterPagesOfTables, readPrintSettings } from "./print"
 import { createValidationReader, type TableValidations } from "./validation"
 
@@ -493,6 +495,8 @@ function createContentReader(
       const sheet: Sheet = { name, rows }
       const validations = collected.validations?.finish()
       if (validations) sheet.dataValidations = validations
+      readConditionalRules(table, sheet, styleDefs)
+      readProtection(table, sheet)
       const titles = collected.titles
       if (titles) sheet.pageSetup = { printTitlesRow: `$${titles[0] + 1}:$${titles[1] + 1}` }
 
