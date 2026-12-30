@@ -158,14 +158,17 @@ function toColumn(colIndex: number, tests: Test[], and: boolean): AutoFilterColu
 function readColumns(filter: XmlElement): AutoFilterColumn[] | undefined {
   const fields = new Map<number, { tests: Test[]; and: boolean }>()
   // Excel joins columns with "and" only, so an "or" across columns has no form.
-  let expressible = true
-  // `either` holds the columns under the outermost "or".
-  const walk = (el: XmlElement, parent: string, either?: Set<number>): void => {
+  // A loop, as a file nests groups as deeply as it likes. `either` holds the
+  // columns under the outermost "or".
+  const stack: Array<[XmlElement, string, Set<number>?]> = [[filter, ""]]
+  const groups: Array<Set<number>> = []
+  while (stack.length) {
+    const [el, parent, either] = stack.pop()!
     if (el.local !== "filter-condition") {
-      const inner = either ?? (el.local === "filter-or" ? new Set<number>() : undefined)
-      for (const c of elements(el)) walk(c, el.local, inner)
-      if (inner && inner.size > 1) expressible = false
-      return
+      let inner = either
+      if (!inner && el.local === "filter-or") groups.push((inner = new Set()))
+      for (const c of elements(el).reverse()) stack.push([c, el.local, inner])
+      continue
     }
     const number = Number(el.attrs["table:field-number"])
     either?.add(number)
@@ -178,8 +181,7 @@ function readColumns(filter: XmlElement): AutoFilterColumn[] | undefined {
       items: elements(el).map((item) => item.attrs["table:value"] ?? ""),
     })
   }
-  walk(filter, "")
-  if (!expressible) return undefined
+  if (groups.some((group) => group.size > 1)) return undefined
   const columns: AutoFilterColumn[] = []
   for (const [number, { tests, and }] of fields) {
     const column = toColumn(number, tests, and)

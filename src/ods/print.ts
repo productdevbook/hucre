@@ -315,23 +315,25 @@ export function readPrintSettings(
 
 function headerColumns(table: XmlElement): string | undefined {
   let at = 0
-  let span: string | undefined
-  const walk = (el: XmlElement, header: boolean): void => {
-    for (const c of elements(el)) {
-      if (c.local === "table-column") {
-        const next = at + clampRepeat(c.attrs["table:number-columns-repeated"])
-        if (header) {
-          const first = span?.split(":")[0] ?? `$${colToLetter(at)}`
-          span = `${first}:$${colToLetter(next - 1)}`
-        }
-        at = next
-      } else if (c.local.startsWith("table-column") || c.local === "table-header-columns") {
-        walk(c, header || c.local === "table-header-columns")
+  let first: number | undefined
+  let last = 0
+  // Outline groups nest as deeply as the file cares to, so no recursion.
+  const stack: Array<[XmlElement, boolean]> = [[table, false]]
+  while (stack.length) {
+    const [el, header] = stack.pop()!
+    if (el.local === "table-column") {
+      const next = at + clampRepeat(el.attrs["table:number-columns-repeated"])
+      if (header) {
+        first ??= at
+        last = next - 1
       }
+      at = next
+    } else if (el === table || /^table-(header-)?column/.test(el.local)) {
+      const inside = header || el.local === "table-header-columns"
+      for (const c of elements(el).reverse()) stack.push([c, inside])
     }
   }
-  walk(table, false)
-  return span
+  return first === undefined ? undefined : `$${colToLetter(first)}:$${colToLetter(last)}`
 }
 
 function readHeaderFooter(master: XmlElement): HeaderFooter | undefined {
@@ -364,12 +366,15 @@ function paragraphs(el: XmlElement | undefined): string {
     .join("\n")
 }
 
-function headerCode(el: XmlElement): string {
+function headerCode(paragraph: XmlElement): string {
   let out = ""
-  for (const c of el.children) {
+  const stack: Array<XmlElement | string> = [paragraph]
+  while (stack.length) {
+    const c = stack.pop()!
     if (typeof c === "string") out += c.replaceAll("&", "&&")
-    else if (c.local === "span" || c.local === "a") out += headerCode(c)
-    else if (c.local === "s") out += " ".repeat(clampRepeat(c.attrs["text:c"]))
+    else if (c === paragraph || c.local === "span" || c.local === "a") {
+      for (let i = c.children.length - 1; i >= 0; i--) stack.push(c.children[i]!)
+    } else if (c.local === "s") out += " ".repeat(clampRepeat(c.attrs["text:c"]))
     else if (c.local === "tab") out += "\t"
     else if (c.local === "file-name" && c.attrs["text:display"] === "path") out += "&Z"
     else if (Object.hasOwn(FIELDS, c.local)) out += `&${FIELDS[c.local]}`
