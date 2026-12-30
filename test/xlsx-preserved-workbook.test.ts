@@ -310,6 +310,20 @@ describe("saving keeps what belongs to a cell format or a row", () => {
     expect(xf).toContain('applyFont="true"')
   })
 
+  it("saves a cell format whose named style does not exist", async () => {
+    const map = await parts(await named())
+    const zip = new ZipWriter()
+    for (const [path, xml] of map)
+      zip.add(
+        path,
+        new TextEncoder().encode(
+          path === styles ? xml.replace(/(<cellXfs.*)xfId="1"/s, '$1xfId="99"') : xml,
+        ),
+      )
+    const xf = cellXf(await saved(await zip.build()), "A1")
+    expect(xf).toContain('xfId="0"')
+  })
+
   it("drops the named style link of a cell copied into another workbook", async () => {
     const source = await openXlsx(await named())
     const target = await openXlsx(await named())

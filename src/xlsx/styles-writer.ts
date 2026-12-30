@@ -585,7 +585,8 @@ export function createStylesCollector(
       : 0
 
     const kept = (style as Kept<CellStyle>)[KEPT_XF]
-    const xfId = kept && kept.owner === options?.namedStyles?.owner ? kept.xfId : 0
+    const known = kept?.owner === options?.namedStyles?.owner && kept!.xfId < styleXfs.length
+    const xfId = known ? kept!.xfId : 0
     const pivotButton = kept?.pivotButton
 
     const key = [
