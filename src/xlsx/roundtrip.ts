@@ -39,7 +39,7 @@ import { createStylesCollector } from "./styles-writer"
 import { parseStyles } from "./styles"
 import { BUILTIN_NUM_FMTS, BUILTIN_NUM_FMT_IDS } from "./builtin-num-fmts"
 import { EXCEL_ERRORS } from "./worksheet-codes"
-import { createSharedStrings, writeSharedStringsXml, writeWorksheetXml } from "./worksheet-writer"
+import { createSharedStrings, encodeSharedStrings, writeWorksheetXml } from "./worksheet-writer"
 import {
   FEATURE_PROPERTY_BAG_PART_PATH,
   FPB_PART_PATH,
@@ -1142,7 +1142,7 @@ export async function saveXlsx(
 
   // xl/sharedStrings.xml
   if (hasSharedStrings) {
-    zip.add("xl/sharedStrings.xml", encoder.encode(writeSharedStringsXml(sharedStrings)))
+    zip.add("xl/sharedStrings.xml", encodeSharedStrings(sharedStrings))
   }
 
   // xl/worksheets/sheetN.xml + rels + drawings + comments + tables

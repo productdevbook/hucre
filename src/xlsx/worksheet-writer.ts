@@ -48,6 +48,7 @@ import { addFuturePrefixes } from "./formula-prefix"
 import { writePasswordDigest } from "./password"
 import { validateColumnIndex } from "../_validate"
 import { InvalidArgumentError } from "../errors"
+import { XmlChunker } from "../xml/chunker"
 
 // ── Column Width ──────────────────────────────────────────────────
 
@@ -71,6 +72,8 @@ export interface HyperlinkRelationship {
 
 export interface WorksheetResult {
   xml: string
+  /** The same document as UTF-8 pieces, when rows were encoded as produced. */
+  xmlParts?: Uint8Array[]
   /**
    * Character offset in {@link xml} where a `<drawing>` element belongs.
    *
@@ -106,6 +109,8 @@ export interface WorksheetResult {
    */
   hasDynamicArray: boolean
 }
+
+const encoder = /* @__PURE__ */ new TextEncoder()
 
 const NS_SPREADSHEET = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 const NS_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -411,48 +416,43 @@ export function createSharedStrings(): SharedStringsCollector {
 }
 
 /** Generate xl/sharedStrings.xml */
-export function writeSharedStringsXml(sharedStrings: SharedStringsCollector): string {
+/** The shared string table as UTF-8 pieces, so it never exists as one string. */
+export function encodeSharedStrings(sharedStrings: SharedStringsCollector): Uint8Array[] {
   const strings = sharedStrings.getAll()
   const uniqueCount = strings.length
 
   if (uniqueCount === 0) {
-    return xmlDocument("sst", { xmlns: NS_SPREADSHEET, count: 0, uniqueCount: 0 }, "")
+    const empty = xmlDocument("sst", { xmlns: NS_SPREADSHEET, count: 0, uniqueCount: 0 }, "")
+    return [encoder.encode(empty)]
   }
 
+  const chunker = new XmlChunker()
+  const chunks: Uint8Array[] = []
+  function emit(xml: string | undefined) {
+    const chunk = xml === undefined ? chunker.flush() : chunker.push(xml)
+    if (chunk) chunks.push(chunk)
+  }
+
+  emit(
+    `${xmlDeclaration()}<sst xmlns="${NS_SPREADSHEET}" count="${sharedStrings.total()}" uniqueCount="${uniqueCount}">`,
+  )
   const rich = sharedStrings.getRich()
-  const children: string[] = []
   for (let i = 0; i < uniqueCount; i++) {
     // A rich `<si>` holds the same `<r>` runs as an inline `<is>`
     // (§18.4.8, §18.3.1.53).
-    const runs = rich.get(i)
-    children.push(xmlElement("si", undefined, runs ?? [xmlTextElement(strings[i])]))
+    emit(`<si>${rich.get(i) ?? xmlTextElement(strings[i])}</si>`)
   }
-
-  return xmlDocument(
-    "sst",
-    { xmlns: NS_SPREADSHEET, count: sharedStrings.total(), uniqueCount },
-    children,
-  )
+  emit("</sst>")
+  emit(undefined)
+  return chunks
 }
 
-// ── Default date format ────────────────────────────────────────────
-
-const DEFAULT_DATE_FORMAT = "yyyy-mm-dd"
-
-/**
- * The style a bare `Date` gets, as one object rather than one per cell.
- *
- * `serializeCell` used to build `{ ...style, numFmt: DEFAULT_DATE_FORMAT }`
- * fresh for every date cell, which defeated the xf identity cache #435
- * added: measured on the 100,000 x 12 benchmark, `registerXf` was called
- * 400,000 times — exactly the date-cell count — with **zero** identity
- * hits, to produce one xf. Every one of those paid for an object, a
- * seven-element key array, a join and a Map lookup.
- *
- * Sharing one frozen object makes the cache hit on the second date cell
- * and every one after it. See #472.
- */
-const BARE_DATE_STYLE: CellStyle = Object.freeze({ numFmt: DEFAULT_DATE_FORMAT })
+export function writeSharedStringsXml(sharedStrings: SharedStringsCollector): string {
+  const decoder = new TextDecoder()
+  return encodeSharedStrings(sharedStrings)
+    .map((chunk) => decoder.decode(chunk))
+    .join("")
+}
 
 /**
  * Error tokens Excel stores with `t="e"` in a formula's cached result but
@@ -486,6 +486,7 @@ export function writeWorksheetXml(
     baseColWidth?: number
     restoreViews: (attrs: Record<string, string | number>, pane: string[]) => string[]
   },
+  encodeRows?: boolean,
 ): WorksheetResult {
   const is1904 = dateSystem === "1904"
 
@@ -627,6 +628,10 @@ export function writeWorksheetXml(
   let hasDynamicArray = false
   const hyperlinks = createHyperlinkCollector()
   let rowCount = 0
+  // Rows encoded as they are produced die young; `xml` is then left empty.
+  const chunker = encodeRows ? new XmlChunker() : undefined
+  const rowChunks: Uint8Array[] = []
+  let hasRows = false
   for (const { index: r, row } of rows) {
     const cells: string[] = []
     // A row definition alone does not extend the sheet dimension.
@@ -646,8 +651,15 @@ export function writeWorksheetXml(
     const def = sheet.rowDefs?.get(r)
     if (def?.outlineLevel) rowLevel = Math.max(rowLevel, def.outlineLevel)
     const xml = finishRow(r, def, styles, cells)
-    if (xml) parts.push(xml)
+    if (!xml) continue
+    hasRows = true
+    if (chunker) {
+      const chunk = chunker.push(xml)
+      if (chunk) rowChunks.push(chunk)
+    } else parts.push(xml)
   }
+  const lastChunk = chunker?.flush()
+  if (lastChunk) rowChunks.push(lastChunk)
   if (rowCount > 0 || maxCols > 0) {
     parts[dimensionIndex] = xmlSelfClose("dimension", {
       ref: rangeRef(0, 0, Math.max(0, rowCount - 1), Math.max(0, maxCols - 1)),
@@ -664,7 +676,8 @@ export function writeWorksheetXml(
     outlineLevelCol: columns.outlineLevel || undefined,
   })
   parts[columnIndex] = columns.finish()
-  if (parts.length === sheetDataIndex + 1) parts[sheetDataIndex] = "<sheetData/>"
+  const headLength = sheetDataIndex + 1
+  if (!hasRows) parts[sheetDataIndex] = "<sheetData/>"
   else parts.push("</sheetData>")
 
   // ── SheetProtection (OOXML: after sheetData, before autoFilter) ──
@@ -849,8 +862,13 @@ export function writeWorksheetXml(
   let drawingInsertOffset = 0
   for (let i = 0; i < drawingSlot; i++) drawingInsertOffset += parts[i].length
   return {
-    xml: parts.join(""),
-    drawingInsertOffset,
+    xml: chunker ? "" : parts.join(""),
+    xmlParts: chunker && [
+      encoder.encode(parts.slice(0, headLength).join("")),
+      ...rowChunks,
+      encoder.encode(parts.slice(headLength).join("")),
+    ],
+    drawingInsertOffset: chunker ? -1 : drawingInsertOffset,
     hyperlinkRelationships,
     drawingRId,
     legacyDrawingRId,
@@ -874,6 +892,25 @@ export function finishRow(
   const attrs = rowAttributes(index, def, styles)
   return cells.length ? xmlElement("row", attrs, cells) : xmlSelfClose("row", attrs)
 }
+
+// ── Default date format ────────────────────────────────────────────
+
+const DEFAULT_DATE_FORMAT = "yyyy-mm-dd"
+
+/**
+ * The style a bare `Date` gets, as one object rather than one per cell.
+ *
+ * `serializeCell` used to build `{ ...style, numFmt: DEFAULT_DATE_FORMAT }`
+ * fresh for every date cell, which defeated the xf identity cache #435
+ * added: measured on the 100,000 x 12 benchmark, `registerXf` was called
+ * 400,000 times — exactly the date-cell count — with **zero** identity
+ * hits, to produce one xf. Every one of those paid for an object, a
+ * seven-element key array, a join and a Map lookup.
+ *
+ * Sharing one frozen object makes the cache hit on the second date cell
+ * and every one after it. See #472.
+ */
+const BARE_DATE_STYLE: CellStyle = Object.freeze({ numFmt: DEFAULT_DATE_FORMAT })
 
 // ── Cell Serialization ─────────────────────────────────────────────
 

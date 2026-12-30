@@ -33,6 +33,7 @@ import { writeRootRels, writeWorkbookRels } from "./workbook-writer"
 import { createStylesCollector, type StylesCollector } from "./styles-writer"
 import {
   createSharedStrings,
+  encodeSharedStrings,
   prepareColumns,
   writeSharedStringsXml,
   type SharedStringsCollector,
@@ -46,6 +47,7 @@ import { columnStyleLookup, type ResolvedCell } from "./row-resolution"
 import { writeThemeXml } from "./theme-writer"
 import { MAX_SHEET_NAME_LENGTH, validateSheetName, validateSheetNames } from "../_validate"
 import { InvalidArgumentError } from "../errors"
+import { XmlChunker } from "../xml/chunker"
 import { xmlDocument, xmlDeclaration, xmlElement, xmlSelfClose } from "../xml/writer"
 
 const encoder = /* @__PURE__ */ new TextEncoder()
@@ -271,7 +273,6 @@ export interface XlsxWriteStreamWorkbookOptions {
 export const XLSX_MAX_ROWS_PER_SHEET = 1_048_576
 
 /** Flush the XML accumulator once it crosses this many characters. */
-const CHUNK_THRESHOLD = 64 * 1024
 
 // ── Row Serialization Core ──────────────────────────────────────────
 
@@ -717,14 +718,9 @@ export class XlsxStreamWriter implements SpreadsheetStreamWriter {
 
     // xl/sharedStrings.xml (if any strings)
     if (hasSharedStrings) {
-      zip.add(
-        "xl/sharedStrings.xml",
-        encoder.encode(writeSharedStringsXml(this.serializer.sharedStrings)),
-      )
+      zip.add("xl/sharedStrings.xml", encodeSharedStrings(this.serializer.sharedStrings))
     }
 
-    // ZipWriter takes contiguous bytes. Copy each batch directly into its
-    // final buffer, avoiding a second, worksheet-sized XML string.
     const open = encoder.encode(
       xmlDeclaration() +
         `<worksheet xmlns="${NS_SPREADSHEET}" xmlns:r="${NS_R}">` +
@@ -738,20 +734,7 @@ export class XlsxStreamWriter implements SpreadsheetStreamWriter {
       // Merges belong only to the first sheet after rollover.
       const merges = s === 0 && this.merges?.length ? serializeMergeCells(this.merges) : ""
       const tail = encoder.encode((chunks.length ? "</sheetData>" : "") + merges + "</worksheet>")
-      const size = chunks.reduce(
-        (n, chunk) => n + chunk.length,
-        open.length + start.length + tail.length,
-      )
-      const bytes = new Uint8Array(size)
-      bytes.set(open)
-      bytes.set(start, open.length)
-      let offset = open.length + start.length
-      for (const chunk of chunks) {
-        bytes.set(chunk, offset)
-        offset += chunk.length
-      }
-      bytes.set(tail, offset)
-      zip.add(`xl/worksheets/sheet${s + 1}.xml`, bytes)
+      zip.add(`xl/worksheets/sheet${s + 1}.xml`, [open, start, ...chunks, tail])
     }
 
     // xl/workbook.xml
@@ -1121,30 +1104,6 @@ async function* xlsxStreamEntries(
 }
 
 // ── Streaming helpers ───────────────────────────────────────────────
-
-/** Accumulate XML text and hand it back as ~64 KB encoded chunks. */
-class XmlChunker {
-  private pending: string[] = []
-  private size = 0
-
-  /** Buffer `xml`, returning an encoded chunk once the threshold is crossed. */
-  push(xml: string): Uint8Array | undefined {
-    if (xml.length === 0) return undefined
-    this.pending.push(xml)
-    this.size += xml.length
-    if (this.size < CHUNK_THRESHOLD) return undefined
-    return this.flush()
-  }
-
-  /** Encode and release whatever is still buffered. */
-  flush(): Uint8Array | undefined {
-    if (this.size === 0) return undefined
-    const text = this.pending.join("")
-    this.pending = []
-    this.size = 0
-    return encoder.encode(text)
-  }
-}
 
 interface RowCursor {
   /** Consume the next row, or `undefined` when the source is exhausted. */
