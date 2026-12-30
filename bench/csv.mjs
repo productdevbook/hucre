@@ -117,9 +117,10 @@ async function run() {
   let rows = 0
   let bytes = input?.length
   if (scenario === "parseCsv") {
-    rows = parseCsv(input).length
+    rows = parseCsv(input).length - 1
   } else if (scenario === "streamCsvRows") {
     for (const _row of streamCsvRows(input)) rows++
+    rows-- // the header
   } else if (scenario === "streamNdjsonRows") {
     for await (const _row of streamNdjsonRows(chunked(input))) rows++
   } else if (scenario === "writeCsv") {

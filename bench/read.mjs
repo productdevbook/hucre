@@ -25,6 +25,7 @@ import {
   streamXlsxRows,
   writeXlsx,
   streamOdsRows,
+  readOds,
   writeOds,
 } from "../dist/index.mjs"
 
@@ -32,6 +33,7 @@ const SCENARIOS = [
   "readXlsx",
   "openXlsx",
   "editXlsx",
+  "readOds",
   "streamOdsRows",
   "streamOdsRowsFile",
   "streamXlsxRowsFile",
@@ -87,7 +89,7 @@ function makeRow(i, distinct) {
 async function fixturePath() {
   const dir = fileURLToPath(new URL("./.fixtures/", import.meta.url))
   mkdirSync(dir, { recursive: true })
-  const ods = scenario.startsWith("streamOdsRows")
+  const ods = scenario.includes("Ods")
   const path = `${dir}${fixture}-${rowCount}.${ods ? "ods" : "xlsx"}`
   if (!existsSync(path)) {
     const distinct = fixture === "high-cardinality"
@@ -130,6 +132,8 @@ async function run() {
   let rows
   if (scenario === "readXlsx") {
     rows = (await readXlsx(buf)).sheets[0].rows.length
+  } else if (scenario === "readOds") {
+    rows = (await readOds(buf)).sheets[0].rows.length
   } else if (scenario === "openXlsx") {
     rows = (await openXlsx(buf)).sheets[0].rows.length
   } else if (scenario === "editXlsx") {

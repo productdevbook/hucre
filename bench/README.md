@@ -17,6 +17,7 @@ node bench/read.mjs streamXlsxRowsMaxRows high-cardinality
 node bench/read.mjs streamXlsxRowsSlow high-cardinality
 node bench/read.mjs openXlsx low-cardinality 20000
 node bench/read.mjs editXlsx low-cardinality 20000
+node bench/read.mjs readOds low-cardinality 20000
 node bench/read.mjs streamOdsRows low-cardinality 20000
 node bench/read.mjs streamOdsRowsFile low-cardinality 20000
 node bench/read.mjs streamXlsxRowsFile high-cardinality 100000

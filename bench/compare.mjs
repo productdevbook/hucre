@@ -28,6 +28,11 @@ const scenarios = [
   ["read", "streamOdsRows", "low-cardinality"],
   ["read", "streamOdsRowsFile", "low-cardinality"],
   ["read", "streamXlsxRowsFile", "high-cardinality"],
+  ["read", "readOds", "low-cardinality"],
+  ["csv", "parseCsv", "quoted"],
+  ["csv", "streamCsvRows", "mixed"],
+  ["csv", "writeCsvStream", "mixed"],
+  ["csv", "streamNdjsonRows", "mixed"],
 ]
 function median(values) {
   values.sort((a, b) => a - b)
@@ -47,7 +52,7 @@ try {
     mkdirSync(dir, { recursive: true })
     symlinkSync(join(root, "dist"), join(work, label, "dist"), "junction")
     symlinkSync(fixtures, join(dir, ".fixtures"), "junction")
-    for (const script of ["read.mjs", "write.mjs"])
+    for (const script of ["read.mjs", "write.mjs", "csv.mjs"])
       copyFileSync(join(current, "bench", script), join(dir, script))
   }
   const measurements = []
@@ -66,7 +71,7 @@ try {
         )
         const expectedRows =
           args[0] === "streamXlsxRowsMaxRows" ? Math.min(Number(rows), 1000) : Number(rows)
-        if (!match || (kind === "read" && !output.includes(" " + expectedRows + " rows ")))
+        if (!match || (kind !== "write" && !output.includes(" " + expectedRows + " rows ")))
           throw new Error(output)
         results[label].push(match.slice(1).map(Number))
       }
