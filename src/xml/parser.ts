@@ -221,11 +221,8 @@ export async function parseSaxStream(
     }
     feed()
   } finally {
-    try {
-      await reader.cancel()
-    } catch {
-      // Already closed or errored — nothing left to release.
-    }
+    // A tee'd branch's cancel() settles only once its sibling cancels or ends.
+    reader.cancel().catch(() => {})
     try {
       reader.releaseLock()
     } catch {

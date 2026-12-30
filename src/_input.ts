@@ -108,13 +108,8 @@ export async function bufferReadableStream(
     }
     return result
   } finally {
-    // Cancelling a stream that already ended is a no-op; cancelling one we
-    // abandoned mid-read is the whole point.
-    try {
-      await reader.cancel()
-    } catch {
-      // The source is already errored / closed — nothing left to release.
-    }
+    // A tee'd branch's cancel() settles only once its sibling cancels or ends.
+    reader.cancel().catch(() => {})
     try {
       reader.releaseLock()
     } catch {

@@ -370,11 +370,8 @@ export class ZipStreamReader {
   async close(): Promise<void> {
     this.leftover = EMPTY
     this.fallbackLog = null
-    try {
-      await this.reader.cancel()
-    } catch {
-      // ignore
-    }
+    // A tee'd branch's cancel() settles only once its sibling cancels or ends.
+    this.reader.cancel().catch(() => {})
     try {
       this.reader.releaseLock()
     } catch {
