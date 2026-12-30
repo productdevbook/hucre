@@ -37,6 +37,8 @@ import { lengthFromChars } from "./units"
 import { viewSettings } from "./settings"
 import { excelFormulaToOds } from "./formula-writer"
 import { createValidationWriter, type SheetValidations } from "./validation"
+import { databaseRanges } from "./filter"
+import { masterPageName, printStyles, titleSpan } from "./print"
 
 export { odsEscape }
 
@@ -426,6 +428,7 @@ function columnElements(
   sheet: WriteSheet,
   dataColumns: number,
   layouts: Map<string, string>,
+  titles?: [number, number],
 ): string[] {
   const attrs: Array<Record<string, string>> = []
   const set = (col: number, width: number | undefined, hidden: boolean | undefined) => {
@@ -452,14 +455,18 @@ function columnElements(
       claim(c, range.width, range.hidden)
     }
   }
-  while (attrs.length < dataColumns) attrs.push({})
+  while (attrs.length < Math.max(dataColumns, titles ? titles[1] + 1 : 0)) attrs.push({})
 
   const out: string[] = []
+  let titleStart = 0
   for (let c = 0; c < attrs.length;) {
+    if (c === titles?.[0]) titleStart = out.length
     const run = attrs[c]!
     let end = c + 1
     while (
       end < attrs.length &&
+      end !== titles?.[0] &&
+      end - 1 !== titles?.[1] &&
       attrs[end]!["table:style-name"] === run["table:style-name"] &&
       attrs[end]!["table:visibility"] === run["table:visibility"]
     ) {
@@ -467,6 +474,7 @@ function columnElements(
     }
     if (end - c > 1) run["table:number-columns-repeated"] = String(end - c)
     out.push(xmlSelfClose("table:table-column", run))
+    if (end - 1 === titles?.[1]) wrapHeader(out, titleStart, "columns")
     c = end
   }
   return out
@@ -609,13 +617,35 @@ function rowToOds(
 
 // ── content.xml ─────────────────────────────────────────────────────
 
+/** Mark the elements from `start` on as the rows or columns every page repeats. */
+function wrapHeader(children: string[], start: number, of: "rows" | "columns"): void {
+  const header = children.splice(start)
+  children.push(xmlElement(`table:table-header-${of}`, undefined, header))
+}
+
+function printRanges(sheet: WriteSheet): string | undefined {
+  const locator = rangeLocator(sheet.name)
+  const areas = sheet.pageSetup?.printArea
+    ?.split(",")
+    .map((area) => excelRangeToOdsAddress(area, locator)?.address)
+    .filter(Boolean)
+  return areas?.length ? odsEscape(areas.join(" ")) : undefined
+}
+
 /** The table style a sheet needs for being hidden or having a tab colour. */
-function tableStyleName(sheet: WriteSheet, layouts: Map<string, string>): string | undefined {
+function tableStyleName(
+  sheet: WriteSheet,
+  index: number,
+  layouts: Map<string, string>,
+): string | undefined {
   const properties: Record<string, string> = {}
   if (sheet.hidden || sheet.veryHidden) properties["table:display"] = "false"
   const color = odsColor(sheet.view?.tabColor)
   if (color) properties["table:tab-color"] = color
-  return Object.keys(properties).length ? layoutStyleName(layouts, "table", properties) : undefined
+  const master = masterPageName(sheet, index)
+  return master || Object.keys(properties).length
+    ? layoutStyleName(layouts, "table", properties, master)
+    : undefined
 }
 
 function writeContentXml(options: WriteOptions): string {
@@ -683,7 +713,10 @@ function writeContentXml(options: WriteOptions): string {
     rowCount = Math.max(rowCount, valid.rowCount)
     colCount = Math.max(colCount, valid.colCount)
 
-    const columns = columnElements(sheet, colCount, layouts)
+    const titleRows = titleSpan(sheet.pageSetup?.printTitlesRow)
+    const titleColumns = titleSpan(sheet.pageSetup?.printTitlesColumn)
+    if (titleRows) rowCount = Math.max(rowCount, titleRows[1] + 1)
+    const columns = columnElements(sheet, colCount, layouts, titleColumns)
     const rowAttrs = rowAttributes(sheet, layouts)
     for (const r of rowAttrs.keys()) rowCount = Math.max(rowCount, r + 1)
     // ODF requires both a column and a row once a table has either.
@@ -694,7 +727,10 @@ function writeContentXml(options: WriteOptions): string {
     children.push(...columns)
     const isGap = (r: number) => r >= rows.length && !lastCols.has(r)
     const emptyRow: CellValue[] = []
+    let titleStart = 0
     for (let r = 0; r < rowCount; r++) {
+      if (r === titleRows?.[0]) titleStart = children.length
+      else if (titleRows && r === titleRows[1] + 1) wrapHeader(children, titleStart, "rows")
       const attrs = rowAttrs.get(r)
       // A distant cell can leave a gap of nearly a million rows. Keep
       // their positions without buffering one XML element per empty row.
@@ -703,6 +739,8 @@ function writeContentXml(options: WriteOptions): string {
         while (
           r + 1 < rowCount &&
           isGap(r + 1) &&
+          r !== titleRows?.[1] &&
+          r + 1 !== titleRows?.[0] &&
           !valid.startsAt(r + 1) &&
           rowAttrs.get(r + 1)?.["table:style-name"] === attrs?.["table:style-name"] &&
           rowAttrs.get(r + 1)?.["table:visibility"] === attrs?.["table:visibility"]
@@ -734,6 +772,8 @@ function writeContentXml(options: WriteOptions): string {
       children.push(rowToOds(row, r, sheet, mergeMap, styleCollector, last, attrs, valid.row(r)))
     }
 
+    if (titleRows?.[1] === rowCount - 1) wrapHeader(children, titleStart, "rows")
+
     appendNames(children, names.get(sheet.name))
     sheetXmlParts.push(children)
   }
@@ -745,7 +785,8 @@ function writeContentXml(options: WriteOptions): string {
         "table:table",
         {
           "table:name": sheets[i].name,
-          "table:style-name": tableStyleName(sheets[i], layouts),
+          "table:style-name": tableStyleName(sheets[i], i, layouts),
+          "table:print-ranges": printRanges(sheets[i]),
         },
         sheetXmlParts[i],
       ),
@@ -754,6 +795,11 @@ function writeContentXml(options: WriteOptions): string {
 
   // Workbook names follow every table in the spreadsheet epilogue.
   appendNames(tableElements, names.get(undefined))
+  const filters = databaseRanges(
+    sheets,
+    (range, sheet) => excelRangeToOdsAddress(range, rangeLocator(sheet))?.address,
+  )
+  if (filters) tableElements.push(filters)
   // The grammar puts the validations before the first table.
   if (validations.element()) tableElements.unshift(validations.element())
   const spreadsheetBody = xmlElement("office:spreadsheet", undefined, tableElements)
@@ -848,14 +894,15 @@ export function writeMetaXml(props?: WorkbookProperties): string {
 
 // ── styles.xml ──────────────────────────────────────────────────────
 
-export function writeStylesXml(): string {
+export function writeStylesXml(sheets: WriteSheet[] = []): string {
+  const print = printStyles(sheets)
   // ODS spec requires these child elements even if empty:
   // office:font-face-decls, office:styles, office:automatic-styles, office:master-styles
   const children: string[] = []
   children.push(xmlElement("office:font-face-decls", undefined, ""))
   children.push(xmlElement("office:styles", undefined, ""))
-  children.push(xmlElement("office:automatic-styles", undefined, ""))
-  children.push(xmlElement("office:master-styles", undefined, ""))
+  children.push(xmlElement("office:automatic-styles", undefined, print.layouts))
+  children.push(xmlElement("office:master-styles", undefined, print.masters))
 
   return xmlDocument(
     "office:document-styles",
@@ -973,7 +1020,7 @@ export async function writeOds(options: WriteOptions): Promise<WriteOutput> {
   zip.add("meta.xml", encoder.encode(writeMetaXml(options.properties)))
 
   // styles.xml — style definitions
-  zip.add("styles.xml", encoder.encode(writeStylesXml()))
+  zip.add("styles.xml", encoder.encode(writeStylesXml(options.sheets)))
 
   // settings.xml — document settings
   zip.add("settings.xml", encoder.encode(writeSettingsXml(options.sheets)))

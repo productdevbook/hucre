@@ -48,6 +48,8 @@ import {
   type RowRun,
 } from "./style-reader"
 import { readPanes } from "./settings"
+import { readAutoFilters } from "./filter"
+import { masterPagesOfTables, readPrintSettings } from "./print"
 import { createValidationReader, type TableValidations } from "./validation"
 
 export { parseOdsDateTime }
@@ -83,7 +85,8 @@ function readNamedRanges(parent: XmlElement, out: NamedRange[], scope?: string):
   for (const child of findChildren(block, "named-range")) {
     const name = child.attrs["table:name"]
     const address = child.attrs["table:cell-range-address"]
-    if (!name || !address) continue
+    // `table:print-ranges` and the header rows carry these.
+    if (!name || !address || name === "_xlnm.Print_Area") continue
 
     const range = odsAddressToExcelRange(address)
     if (!range) continue
@@ -145,6 +148,9 @@ interface SheetRows {
   defaults: CellStyle[]
   rowRuns: NamedRowRun[]
   pendingEmptyRows: number
+  /** Rows seen so far, kept or not. */
+  seenRows: number
+  titles?: [number, number]
   maxWidth: number
   validations?: TableValidations
 }
@@ -222,6 +228,7 @@ function createContentReader(
               defaults: [],
               rowRuns: [],
               pendingEmptyRows: 0,
+              seenRows: 0,
               maxWidth: 0,
               validations: validationReader?.(),
             }
@@ -238,6 +245,7 @@ function createContentReader(
     table: XmlElement,
     spreadsheet: XmlElement,
     root: XmlElement,
+    header: boolean,
   ): void {
     begin(root, spreadsheet)
     const styleName = tableRow.attrs["table:style-name"]
@@ -249,6 +257,8 @@ function createContentReader(
     if (!(rowRepeat > 0)) return
     // Validations cover rows that `maxRows` and trimming drop.
     sheet.validations?.add(tableRow, rowRepeat)
+    if (header) sheet.titles = [sheet.titles?.[0] ?? sheet.seenRows, sheet.seenRows + rowRepeat - 1]
+    sheet.seenRows += rowRepeat
 
     const { rows, merges, cells, defaults, rowRuns } = sheet
     if (rows.length >= maxRowsLimit) return
@@ -478,6 +488,8 @@ function createContentReader(
       const sheet: Sheet = { name, rows }
       const validations = collected.validations?.finish()
       if (validations) sheet.dataValidations = validations
+      const titles = collected.titles
+      if (titles) sheet.pageSetup = { printTitlesRow: `$${titles[0] + 1}:$${titles[1] + 1}` }
 
       const layout = layoutOf(layouts, "table", table)
       if (layout?.hidden) sheet.hidden = true
@@ -626,6 +638,13 @@ export async function readOds(input: ReadInput, options?: ReadOptions): Promise<
     if (stylesDoc) parseLayoutStyles(stylesDoc, "styles", layouts)
   }
   const { sheets, namedRanges } = content.finish(doc, layouts)
+  if (masterPagesOfTables(doc).size && zip.has("styles.xml")) {
+    stylesDoc ??= parseOptionalXml(await extract("styles.xml"))
+  }
+  readPrintSettings(doc, stylesDoc, sheets)
+  const body = findChild(doc, "body")
+  const spreadsheet = body && findChild(body, "spreadsheet")
+  if (spreadsheet) readAutoFilters(spreadsheet, sheets)
 
   if (zip.has("settings.xml")) {
     const settings = parseOptionalXml(await extract("settings.xml"))

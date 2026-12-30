@@ -15,6 +15,8 @@ export type OnRow = (
   table: XmlElement,
   spreadsheet: XmlElement,
   document: XmlElement,
+  /** The row is one that every printed page repeats. */
+  header: boolean,
 ) => void
 
 export interface ContentParser {
@@ -52,7 +54,11 @@ export function createContentParser(onRow: OnRow): ContentParser {
       return false
     }
     // `ancestors` starts at the wrapper root, so the document element is next.
-    onRow(el, table, spreadsheet, ancestors[1]!)
+    let header = false
+    for (let i = at + 1; i < ancestors.length; i++) {
+      header ||= ancestors[i]!.local === "table-header-rows"
+    }
+    onRow(el, table, spreadsheet, ancestors[1]!, header)
     return true
   })
   return { feed: createSaxDecoder(builder.handlers, true), finish: builder.finish }

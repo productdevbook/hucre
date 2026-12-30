@@ -868,16 +868,17 @@ rich text runs (read only with `readStyles`), multi-section number formats, docu
 widths, row heights, hidden rows, columns and sheets, and these cell style
 facets: font name, size, colour, bold, italic, underline, strikethrough,
 background colour, borders (diagonals included), horizontal and vertical
-alignment, wrap and number format. Also frozen and split panes, tab colour and
-data validation.
+alignment, wrap and number format. Also frozen and split panes, tab colour,
+data validation, auto filter, page setup and headers and footers.
 
 Not carried in **either** direction: row and column formats as such
 (`RowDef.style`, `ColumnDef.style`; the reader applies ODF column and row
 default styles to cells), default row height and column width, outline
 levels, auto width, superscript and subscript, indent, text rotation, shrink
 to fit, reading direction, cell protection, the other sheet view settings,
-conditional formatting, auto-filter, tables, images, page setup and sheet
-protection. The two streaming writers carry no panes, tab colour or validation.
+conditional formatting, tables, images, page breaks and sheet protection. The
+two streaming writers carry no panes, tab colour, validation, auto filter or
+page setup.
 
 Panes are Calc's view state in `settings.xml`. A split position is stored in
 whole pixels, so twips come back as a multiple of 15, and a sheet with both a
@@ -887,6 +888,33 @@ A validation is read as the area of the cells that name it, in the order
 declared, with `allowBlank` following ODF's default of true. A condition
 outside the Excel types is dropped, and so is a validation with a formula
 that has no translation.
+
+### Auto filter
+
+Carried: the range and, per column, a value list with or without blanks, one or
+two comparisons, and top/bottom N. Without an ODF form, and so left off the
+column: date groups, dynamic filters, and comparisons for (un)equality that
+hold the wildcards `*`, `?` or `~`. `calendarType` is dropped. A filter read
+from a file that joins different columns with "or", uses regular expressions or
+text operators loses those criteria. LibreOffice 25.8 itself drops a column of
+values **and** blanks when a second column filters too. A comparison for
+equality alone reads back as a value list.
+
+### Page setup, headers and footers
+
+Carried: paper size (letter, tabloid, legal, statement, executive, A3–A6, B4,
+B5, folio, quarto, DL and C5 envelopes, or `paperWidth`/`paperHeight`),
+orientation, margins, scale, fit to pages, page order, first page number,
+centering, gridlines, row and column headings, print areas, repeated rows and
+columns, and the six header and footer texts with `&L &C &R` and the fields
+`&P &N &D &T &F &A &Z`. Every font, size, colour and style code is dropped, as
+are `&G`, `blackAndWhite`, `draft`, `cellComments`, `errors`, `copies`, the
+print resolution, `usePrinterDefaults`, the other paper sizes and print areas
+of whole rows or columns. A written master page states Excel's default margins
+where the sheet gives none, and letter paper for a landscape sheet of no size,
+so these read back. Header and footer margins survive only beside a header or
+footer. A file LibreOffice saved gives every sheet the setup it would print,
+its default "sheet name" header and "page" footer included.
 
 ### Formulas
 

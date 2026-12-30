@@ -155,6 +155,37 @@ async function documents() {
           columns: [{ width: 20 }, { width: 10, hidden: true }],
           freezePane: { rows: 1, columns: 1 },
           view: { tabColor: { rgb: "FF8800" } },
+          autoFilter: {
+            range: "A1:C3",
+            columns: [
+              { colIndex: 0, filters: ["a"], blank: true },
+              {
+                colIndex: 1,
+                custom: { and: true, conditions: [{ operator: "greaterThan", value: "0" }] },
+              },
+              { colIndex: 2, top10: { val: 3 } },
+            ],
+          },
+          pageSetup: {
+            paperSize: "a4",
+            orientation: "landscape",
+            fitToWidth: 1,
+            printArea: "A1:B2,D1:E2",
+            printTitlesRow: "$1:$2",
+            printTitlesColumn: "$A:$A",
+            horizontalCentered: true,
+            showGridLines: true,
+            firstPageNumber: 2,
+            pageOrder: "overThenDown",
+          },
+          headerFooter: {
+            oddHeader: "&L&A  &F&C&P/&N&R&D &T",
+            oddFooter: "&Ca\tb\nc &Z",
+            evenFooter: "&Ceven",
+            firstHeader: "&Cfirst",
+            differentOddEven: true,
+            differentFirst: true,
+          },
           dataValidations: [
             {
               type: "list",

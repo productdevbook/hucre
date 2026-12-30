@@ -411,6 +411,91 @@ async function checkOdsFormulas() {
   deepStrictEqual(await formulasOf(convert("formulas.ods", ods, "ods")), written)
 }
 
+async function checkOdsFilterAndPrint() {
+  const expected = {
+    autoFilter: {
+      range: "A1:B4",
+      columns: [
+        { colIndex: 0, filters: ["a", "b"] },
+        {
+          colIndex: 1,
+          custom: {
+            and: true,
+            conditions: [
+              { operator: "greaterThan", value: "0" },
+              { operator: "lessThan", value: "3" },
+            ],
+          },
+        },
+      ],
+    },
+    pageSetup: {
+      paperSize: "a4",
+      orientation: "landscape",
+      fitToPage: true,
+      fitToWidth: 1,
+      fitToHeight: 0,
+      margins: { top: 1, bottom: 1, left: 0.5, right: 0.5, header: 0.3, footer: 0.3 },
+      printArea: "$A$1:$B$4",
+      printTitlesRow: "$1:$1",
+      printTitlesColumn: "$A:$A",
+      horizontalCentered: true,
+      showGridLines: true,
+      showRowColHeaders: true,
+      firstPageNumber: 3,
+      pageOrder: "overThenDown",
+    },
+    headerFooter: {
+      oddHeader: "&LLeft &A&CPage &P of &N&R&D &T",
+      oddFooter: "&C&F && x",
+      evenHeader: "&Ceven",
+      firstHeader: "&Cfirst",
+      differentOddEven: true,
+      differentFirst: true,
+    },
+  }
+  const blank = { range: "A1:A3", columns: [{ colIndex: 0, filters: ["a"], blank: true }] }
+  const sheets = [
+    {
+      name: "My S",
+      rows: [
+        ["n", "v"],
+        ["a", 1],
+        ["b", 2],
+        [null, 3],
+      ],
+      ...expected,
+    },
+    // Calc 25.8 drops a column of values and blanks when another column filters too.
+    { name: "Blank", rows: [["n"], ["a"]], autoFilter: blank },
+  ]
+  const check = (label, bytes) => {
+    return readOds(bytes).then(({ sheets: [sheet, other] }) => {
+      deepStrictEqual(other.autoFilter, blank, label)
+      deepStrictEqual(sheet.autoFilter, expected.autoFilter, label)
+      deepStrictEqual(sheet.headerFooter, expected.headerFooter, label)
+      const { margins, ...setup } = sheet.pageSetup
+      const { margins: want, ...wantSetup } = expected.pageSetup
+      deepStrictEqual(setup, wantSetup, label)
+      for (const [side, value] of Object.entries(want)) {
+        deepStrictEqual(
+          Math.abs(margins[side] - value) < 0.002,
+          true,
+          `${label} ${side} ${margins[side]}`,
+        )
+      }
+    })
+  }
+  await check("resaved", convert("print.ods", await writeOds({ sheets }), "ods"))
+  await check("from XLSX", convert("print-x.xlsx", await writeXlsx({ sheets }), "ods"))
+  const back = await readXlsx(convert("print-t.ods", await writeOds({ sheets }), "xlsx"))
+  const [sheet] = back.sheets
+  deepStrictEqual(sheet.autoFilter.range, "A1:B4")
+  deepStrictEqual(sheet.pageSetup.printTitlesRow, "$1:$1")
+  deepStrictEqual(sheet.pageSetup.paperSize, "a4")
+  console.log("  ok   Calc ODS auto filter and page setup")
+}
+
 async function checkOdsViewsAndContent() {
   const validations = [
     { type: "list", values: ["a", "b"], allowBlank: true, range: "A3:A10" },
@@ -558,6 +643,7 @@ try {
 
   await checkOdsLayoutAndStyles()
   await checkOdsViewsAndContent()
+  await checkOdsFilterAndPrint()
   await checkOdsFormulas()
   await checkOdsFormulaEdit()
   await checkRelativeOdsNames()

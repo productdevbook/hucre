@@ -820,14 +820,20 @@ export function layoutStyleName(
   styles: Map<string, string>,
   family: "table-column" | "table-row" | "table",
   properties: Record<string, string>,
+  masterPage?: string,
 ): string {
   const prefix = family === "table" ? "ta" : family === "table-row" ? "ro" : "co"
   const props = xmlSelfClose(`style:${family}-properties`, properties)
-  let element = styles.get(props)
+  const key = masterPage ? `${masterPage} ${props}` : props
+  let element = styles.get(key)
   if (element === undefined) {
-    const name = `${prefix}${styles.size + 1}`
-    element = xmlElement("style:style", { "style:name": name, "style:family": family }, props)
-    styles.set(props, element)
+    const attrs = {
+      "style:name": `${prefix}${styles.size + 1}`,
+      "style:family": family,
+      "style:master-page-name": masterPage,
+    }
+    element = xmlElement("style:style", attrs, props)
+    styles.set(key, element)
   }
   return /style:name="([^"]+)"/.exec(element)![1]!
 }
