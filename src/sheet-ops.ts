@@ -2,43 +2,97 @@ import type { Sheet, Workbook, CellValue } from "./_types"
 import type { RangeLike } from "./cell-utils"
 import { InvalidArgumentError } from "./errors"
 import { features } from "./sheet/features"
-import { references, type Shift, type Rewrite } from "./sheet/shift"
-import { checkGrid, columnAt } from "./sheet/grid"
-import { cloneGrid, pasteBounds } from "./sheet/copy"
+import { limit, references, type Shift, type Rewrite } from "./sheet/shift"
+import { checkGrid, fillColumns, mutable, prepareCells, shiftRows } from "./sheet/grid"
+import { cloneGrid, pasteBounds, pasteCells } from "./sheet/copy"
 
 const fields = Object.keys(features) as (keyof Sheet)[]
 
-function update(sheet: Sheet, change: Rewrite, s?: Shift) {
+function prepare(sheet: Sheet, change: Rewrite, s?: Shift, structural = false) {
+  mutable(sheet)
+  const draft = { ...sheet }
+  const cells = sheet.cells && prepareCells(draft, change, s, structural)
   for (const field of fields) {
     const feature = features[field]
-    if (!feature || sheet[field] === undefined) continue
-    if (s) feature.shift?.(sheet, s, change)
-    if (sheet[field] !== undefined) feature.refs?.(sheet, change, s)
+    if (sheet[field] === undefined || (!feature?.refs && !(s && feature?.shift))) continue
+    if (field === "images")
+      draft.images = sheet.images!.map((i) => ({ ...i, anchor: structuredClone(i.anchor) }))
+    else if (field === "columns") draft.columns = sheet.columns!.slice()
+    else if (field !== "rowDefs") Object.assign(draft, { [field]: structuredClone(sheet[field]) })
+    if (s) feature.shift?.(draft, s, change)
+    if (draft[field] !== undefined) feature.refs?.(draft, change, s)
+  }
+  return () => {
+    if (s) shiftRows(draft, s)
+    cells?.()
+    Object.assign(sheet, draft)
   }
 }
 
 function dependents(book: Workbook, sheet: Sheet, s?: Shift) {
+  mutable(book)
   const { name } = sheet
   const qualified = references(name, false, s)
   const local = references(name, true, s)
-  for (const other of book.sheets) if (other !== sheet) update(other, qualified)
-  if (!s && book.namedRanges) book.namedRanges = book.namedRanges.filter((n) => n.scope !== name)
-  for (const n of book.namedRanges ?? []) {
-    const change = n.scope === name ? local : qualified
-    n.range = change(n.range)
-    if (n.baseCell) n.baseCell = change(n.baseCell)
-  }
-  for (const cache of book.pivotCaches ?? []) {
-    if (cache.sourceRef && (!cache.sourceType || cache.sourceType === "worksheet")) {
-      cache.sourceRef = (cache.sourceSheet === name ? local : qualified)(cache.sourceRef)
+  const pending = book.sheets
+    .filter((other) => other !== sheet)
+    .map((other) => prepare(other, qualified, undefined, !!s))
+  const names = book.namedRanges
+    ?.filter((n) => s || n.scope !== name)
+    .map((n) => {
+      const change = n.scope === name ? local : qualified
+      const copy = { ...n, range: change(n.range) }
+      if (n.baseCell) copy.baseCell = change(n.baseCell)
+      return copy
+    })
+  const caches = book.pivotCaches?.map((cache) => {
+    if (!cache.sourceRef || (cache.sourceType && cache.sourceType !== "worksheet")) return cache
+    return {
+      ...cache,
+      sourceRef: (cache.sourceSheet === name ? local : qualified)(cache.sourceRef),
     }
+  })
+  return () => {
+    for (const commit of pending) commit()
+    if (names) book.namedRanges = names
+    if (caches) book.pivotCaches = caches
   }
 }
 
 function apply(sheet: Sheet, s: Shift, book?: Workbook) {
   checkGrid(sheet, s)
-  update(sheet, references(sheet.name, true, s), s)
-  if (book) dependents(book, sheet, s)
+  const commit = prepare(sheet, references(sheet.name, true, s), s, true)
+  const others = book && dependents(book, sheet, s)
+  commit()
+  others?.()
+}
+
+function valid(start: number, count: number, length: number) {
+  if (
+    !Number.isInteger(start) ||
+    !Number.isInteger(count) ||
+    start < 0 ||
+    count < 0 ||
+    start + count > length
+  )
+    throw new InvalidArgumentError(`Invalid index ${start} or count ${count} for length ${length}`)
+}
+
+function resize(
+  sheet: Sheet,
+  axis: Shift["axis"],
+  at: number,
+  count: number,
+  insert: boolean,
+  book?: Workbook,
+) {
+  const max = limit(axis)
+  if (insert && at > max)
+    throw new InvalidArgumentError(
+      `Cannot insert at index ${at}: the sheet only has ${axis === "row" ? "rows" : "columns"} 0..${max}`,
+    )
+  valid(at, count, max + 1)
+  if (count) apply(sheet, { axis, at, delta: insert ? count : -count }, book)
 }
 
 export function insertRows(
@@ -47,7 +101,7 @@ export function insertRows(
   count: number,
   workbook?: Workbook,
 ): void {
-  if (count > 0) apply(sheet, { axis: "row", at: rowIndex, delta: count }, workbook)
+  resize(sheet, "row", rowIndex, count, true, workbook)
 }
 
 export function deleteRows(
@@ -56,7 +110,7 @@ export function deleteRows(
   count: number,
   workbook?: Workbook,
 ): void {
-  if (count > 0) apply(sheet, { axis: "row", at: rowIndex, delta: -count }, workbook)
+  resize(sheet, "row", rowIndex, count, false, workbook)
 }
 
 export function insertColumns(
@@ -65,7 +119,7 @@ export function insertColumns(
   count: number,
   workbook?: Workbook,
 ): void {
-  if (count > 0) apply(sheet, { axis: "col", at: colIndex, delta: count }, workbook)
+  resize(sheet, "col", colIndex, count, true, workbook)
 }
 
 export function deleteColumns(
@@ -74,7 +128,8 @@ export function deleteColumns(
   count: number,
   workbook?: Workbook,
 ): void {
-  if (count > 0) apply(sheet, { axis: "col", at: colIndex, delta: -count }, workbook)
+  if (Number.isInteger(count) && count < 0) return
+  resize(sheet, "col", colIndex, count, false, workbook)
 }
 
 // toIndex is in the original, pre-cut coordinate space.
@@ -85,12 +140,16 @@ export function moveRows(
   toIndex: number,
   workbook?: Workbook,
 ): void {
-  if (count <= 0 || (fromIndex <= toIndex && toIndex <= fromIndex + count)) return
+  const length = sheet.rows.length || (sheet.cells?.size ? limit("row") + 1 : 0)
+  valid(fromIndex, count, length)
+  valid(toIndex, 0, length)
+  if (count === 0 || (fromIndex <= toIndex && toIndex <= fromIndex + count)) return
   const to = toIndex > fromIndex ? toIndex - count : toIndex
   apply(sheet, { axis: "row", at: fromIndex, delta: -count, to }, workbook)
 }
 
 export function sortRows(sheet: Sheet, colIndex: number, order?: "asc" | "desc"): void {
+  valid(colIndex, 1, limit("col") + 1)
   if (sheet.merges?.some((m) => m.endRow > m.startRow)) {
     throw new InvalidArgumentError(
       "Cannot sort rows: the sheet has a merged range spanning more than one row, and no ordering can keep both the sort and the merge. Remove the merge first.",
@@ -173,12 +232,15 @@ export function hideRows(
   count: number,
   hidden: boolean = true,
 ): void {
+  valid(startRow, count, limit("row") + 1)
   sheet.rowDefs ??= new Map()
   for (let i = startRow; i < startRow + count; i++)
     sheet.rowDefs.set(i, { ...sheet.rowDefs.get(i), hidden })
 }
 
 export function groupRows(sheet: Sheet, startRow: number, endRow: number, level: number = 1): void {
+  valid(endRow, 1, limit("row") + 1)
+  valid(startRow, endRow - startRow + 1, limit("row") + 1)
   sheet.rowDefs ??= new Map()
   for (let i = startRow; i <= endRow; i++)
     sheet.rowDefs.set(i, { ...sheet.rowDefs.get(i), outlineLevel: level })
@@ -190,8 +252,14 @@ export function hideColumns(
   count: number,
   hidden: boolean = true,
 ): void {
-  const columns = (sheet.columns ??= [])
-  while (columns.length < startCol + count) columns.push(columnAt(sheet, columns.length))
+  valid(startCol, count, limit("col") + 1)
+  if (sheet.columns) {
+    mutable(sheet.columns)
+    for (let i = startCol; i < Math.min(sheet.columns.length, startCol + count); i++)
+      mutable(sheet.columns[i])
+  }
+  fillColumns(sheet, startCol + count)
+  const columns = sheet.columns!
   for (let i = startCol; i < startCol + count; i++) columns[i].hidden = hidden
 }
 
@@ -201,9 +269,18 @@ export function copyRange(
   targetStart: { startRow: number; startCol: number } | string,
 ): void {
   const paste = pasteBounds(sourceRange, targetStart)
-  if (paste)
-    for (const field of fields)
-      if (sheet[field] !== undefined) features[field]?.paste?.(sheet, paste)
+  if (!paste) return
+  mutable(sheet)
+  const draft = { ...sheet }
+  for (const field of fields) {
+    const apply = features[field]?.paste
+    if (sheet[field] === undefined || !apply) continue
+    if (field === "dataValidations" || field === "conditionalRules")
+      Object.assign(draft, { [field]: structuredClone(sheet[field]) })
+    apply(draft, paste)
+  }
+  pasteCells(draft, paste)
+  Object.assign(sheet, draft)
 }
 
 export function cloneSheet(sheet: Sheet, newName: string): Sheet {
@@ -214,7 +291,7 @@ export function cloneSheet(sheet: Sheet, newName: string): Sheet {
     if (clone) clone(sheet, copy)
     else Object.assign(copy, { [field]: structuredClone(sheet[field]) })
   }
-  if (sheet.name !== newName) update(copy, references(sheet.name, false, newName))
+  if (sheet.name !== newName) prepare(copy, references(sheet.name, false, newName))()
   return copy
 }
 
@@ -227,6 +304,10 @@ export function copySheetToWorkbook(
 }
 
 export function moveSheet(workbook: Workbook, fromIndex: number, toIndex: number): void {
+  mutable(workbook)
+  mutable(workbook.sheets)
+  valid(fromIndex, 1, workbook.sheets.length)
+  valid(toIndex, 1, workbook.sheets.length)
   if (fromIndex === toIndex) return
   const { sheets, activeSheet } = workbook
   const active = activeSheet === undefined ? undefined : sheets[activeSheet]
@@ -236,8 +317,10 @@ export function moveSheet(workbook: Workbook, fromIndex: number, toIndex: number
 }
 
 export function removeSheet(workbook: Workbook, index: number): void {
-  const [sheet] = workbook.sheets.splice(index, 1)
-  if (sheet) dependents(workbook, sheet)
+  mutable(workbook.sheets)
+  valid(index, 1, workbook.sheets.length)
+  dependents(workbook, workbook.sheets[index])()
+  workbook.sheets.splice(index, 1)
   if (workbook.activeSheet === index)
     workbook.activeSheet = Math.max(0, Math.min(index, workbook.sheets.length - 1))
   else if (workbook.activeSheet !== undefined && workbook.activeSheet > index)

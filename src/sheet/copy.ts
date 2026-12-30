@@ -4,11 +4,10 @@ import { cloneCellStyle } from "../_style"
 import { carryOpenedValues, rowValueAt } from "../_opened-values"
 import { InvalidArgumentError } from "../errors"
 import { MAX_COL_INDEX, MAX_ROW_INDEX } from "../limits"
-import { expandShared, offsetFormula, masters, unshare, type Master } from "./grid"
+import { mutable, offsetFormula, masters, unshare, type Master } from "./grid"
 
 export interface Paste {
   source: MergeRange
-  masters?: Map<number, Master>
   target: MergeRange
   dr: number
   dc: number
@@ -105,8 +104,67 @@ export function pasteBounds(
 }
 
 export function pasteCells(sheet: Sheet, paste: Paste): void {
-  if (sheet.cells && !sheet.rows.length) copySparseCells(sheet.cells, paste)
-  else copyGridCells(sheet, paste)
+  const { rows, cells } = sheet
+  if (!cells) return copyGridCells(sheet, paste)
+  const { source, target, dr, dc } = paste
+  const copies = new Map<string, Cell>()
+  const removed: string[] = []
+  const overwritten = new Set<number>()
+  let index: Map<number, Master> | undefined
+  let dates: Map<string, Date> | undefined
+  function remove(key: string, cell: Cell) {
+    removed.push(key)
+    if (cell.formulaType === "shared") overwritten.add(cell.formulaSharedIndex!)
+  }
+  function copy(key: string, cell: Cell, row: number, col: number) {
+    const dest = `${row + dr},${col + dc}`
+    const value = rows[row]?.[col]
+    const date = value instanceof Date ? new Date(value.getTime()) : undefined
+    if (date) (dates ??= new Map()).set(dest, date)
+    const next = cloneCell(cell, value, date)
+    if (next.formulaType === "shared") {
+      const master = (index ??= masters(cells!)).get(next.formulaSharedIndex!)
+      if (master) unshare(next, key, master)
+    }
+    offsetFormula(next, dr, dc)
+    copies.set(dest, next)
+  }
+  if ((source.endRow - source.startRow + 1) * (source.endCol - source.startCol + 1) <= cells.size) {
+    for (let row = source.startRow; row <= source.endRow; row++)
+      for (let col = source.startCol; col <= source.endCol; col++) {
+        const key = `${row},${col}`,
+          dest = `${row + dr},${col + dc}`
+        const src = cells.get(key),
+          dst = cells.get(dest)
+        if (src) copy(key, src, row, col)
+        if (dst) remove(dest, dst)
+      }
+  } else {
+    for (const [key, cell] of cells) {
+      const comma = key.indexOf(",")
+      const row = Number(key.slice(0, comma)),
+        col = Number(key.slice(comma + 1))
+      if (isInRange(row, col, source)) copy(key, cell, row, col)
+      if (isInRange(row, col, target)) remove(key, cell)
+    }
+  }
+  if (overwritten.size && removed.length < cells.size) {
+    for (const [key, cell] of cells) {
+      if (cell.formulaType !== "shared" || !overwritten.has(cell.formulaSharedIndex!)) continue
+      const comma = key.indexOf(",")
+      if (isInRange(parseInt(key, 10), Number(key.slice(comma + 1)), target)) continue
+      const master = (index ??= masters(cells)).get(cell.formulaSharedIndex!)
+      if (!master) continue
+      mutable(cell)
+      const next = { ...cell }
+      unshare(next, key, master)
+      carryOpenedValues(cell, rowValueAt(rows, key), next)
+      copies.set(key, next)
+    }
+  }
+  if (rows.length) copyGridCells(sheet, paste, dates)
+  for (const key of removed) cells.delete(key)
+  for (const [key, cell] of copies) cells.set(key, cell)
 }
 
 export function pasteMerges(sheet: Sheet, { source, target, dr, dc }: Paste): void {
@@ -141,78 +199,15 @@ export function pasteMerges(sheet: Sheet, { source, target, dr, dc }: Paste): vo
   }
 }
 
-function pasteCell(
-  cells: Map<string, Cell>,
-  paste: Paste,
-  src: string,
-  dst: string,
-  value?: CellValue,
-  copied?: CellValue,
-): void {
-  const previous = cells.get(dst)
-  if (previous?.formulaType === "shared") expandShared(cells, previous.formulaSharedIndex)
-  const cell = cells.get(src)
-  if (cell) cells.set(dst, translatedCell(cells, paste, src, cell, value, copied))
-  else cells.delete(dst)
-}
-
-function translatedCell(
-  cells: Map<string, Cell>,
-  paste: Paste,
-  src: string,
-  cell: Cell,
-  value?: CellValue,
-  copied?: CellValue,
-): Cell {
-  const copy = cloneCell(cell, value, copied)
-  if (copy.formulaType === "shared") {
-    const index = (paste.masters ??= masters(cells))
-    const master = index.get(copy.formulaSharedIndex!)
-    if (master) unshare(copy, src, master)
-  }
-  offsetFormula(copy, paste.dr, paste.dc)
-  return copy
-}
-
-function copySparseCells(cells: Map<string, Cell>, paste: Paste): void {
-  const { source, dr, dc } = paste
-  const height = source.endRow - source.startRow + 1
-  const width = source.endCol - source.startCol + 1
-  if (height * width <= cells.size) {
-    for (let i = 0; i < height; i++) {
-      const row = dr > 0 ? source.endRow - i : source.startRow + i
-      for (let j = 0; j < width; j++) {
-        const col = dc > 0 ? source.endCol - j : source.startCol + j
-        const key = `${row + dr},${col + dc}`
-        pasteCell(cells, paste, `${row},${col}`, key)
-      }
-    }
-    return
-  }
-
-  const copies = new Map<string, Cell>()
-  for (const [key, cell] of cells) {
-    const comma = key.indexOf(",")
-    const row = Number(key.slice(0, comma))
-    const col = Number(key.slice(comma + 1))
-    if (isInRange(row, col, source)) {
-      const dest = `${row + dr},${col + dc}`
-      copies.set(dest, translatedCell(cells, paste, key, cell))
-    }
-    if (isInRange(row - dr, col - dc, source)) {
-      if (cell.formulaType === "shared") expandShared(cells, cell.formulaSharedIndex)
-      cells.delete(key)
-    }
-  }
-  for (const [key, copy] of copies) cells.set(key, copy)
-}
-
-function copyGridCells(sheet: Sheet, paste: Paste): void {
+function copyGridCells(sheet: Sheet, paste: Paste, dates?: Map<string, Date>): void {
   const { source, target } = paste
   const rowCount = source.endRow - source.startRow + 1
   const colCount = source.endCol - source.startCol + 1
 
-  const { rows, cells } = sheet
+  const { rows } = sheet
+  mutable(rows)
+  for (let i = target.startRow; i <= target.endRow && i < rows.length; i++)
+    if (rows[i]) mutable(rows[i])
   const targetEndRow = target.startRow + rowCount - 1
   const targetEndCol = target.startCol + colCount - 1
 
@@ -242,11 +237,7 @@ function copyGridCells(sheet: Sheet, paste: Paste): void {
       const srcCol = source.startCol + c
       const tgtCol = target.startCol + c
       const value = from && srcCol < from.length ? from[srcCol] : null
-      const copied = cloneValue(value)
-      to[tgtCol] = copied
-      if (!cells) continue
-      const key = `${tgtRow},${tgtCol}`
-      pasteCell(cells, paste, `${srcRow},${srcCol}`, key, value, copied)
+      to[tgtCol] = dates?.get(`${tgtRow},${tgtCol}`) ?? cloneValue(value)
     }
   }
 }

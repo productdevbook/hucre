@@ -1,4 +1,12 @@
-import { A1_REF, SHEET_QUALIFIER, colToLetter, letterToCol } from "../cell-utils"
+import {
+  a1Range,
+  QUALIFIER,
+  NON_REFERENCE,
+  NAME_END,
+  SHEET_NAME,
+  colToLetter,
+  letterToCol,
+} from "../cell-utils"
 import { MAX_COL_INDEX, MAX_ROW_INDEX } from "../limits"
 import { quoteSheetName } from "../xlsx/sheet-name"
 
@@ -53,11 +61,51 @@ export function span(start: number, end: number, s: Shift): [number, number] | u
   if (start <= limit(s.axis)) return [start, Math.min(end, limit(s.axis))]
 }
 
-const whole = String.raw`(?:\$?[A-Z]{1,3}:\$?[A-Z]{1,3}|\$?\d+:\$?\d+)`
-const token = new RegExp(
-  String.raw`"(?:[^"]|"")*"|\[[^\]]*\](?:[\w.]+!${A1_REF}(?::${A1_REF})?)?|(^|[^A-Z0-9_$.!\]])(${SHEET_QUALIFIER})(?:(${A1_REF})(?::(${SHEET_QUALIFIER})(${A1_REF}))?|(${whole}))(?![A-Z0-9_(])`,
-  "gi",
-)
+const whole = String.raw`\$?[a-zA-Z]{1,3}:\$?[a-zA-Z]{1,3}|\$?\d+:\$?\d+`
+const cells = a1Range("[A-Za-z]")
+const range = new RegExp(`(?:${cells}|(${QUALIFIER})(${whole}))${NAME_END}`, "uy")
+const threeD = new RegExp(`${SHEET_NAME}:${SHEET_NAME}!`, "uy")
+const skipToken = new RegExp(`${NON_REFERENCE}|.`, "suy")
+
+function scan(text: string, change: (m: RegExpExecArray) => string) {
+  let out = "",
+    start = 0,
+    i = 0
+  while (i < text.length) {
+    if (text[i] === "[") {
+      let depth = 1
+      i++
+      while (i < text.length && depth) {
+        if (text[i] === "[") depth++
+        if (text[i] === "]") depth--
+        i++
+      }
+      continue
+    }
+    threeD.lastIndex = i
+    const skip = threeD.test(text)
+    range.lastIndex = skip ? threeD.lastIndex : i
+    const m = range.exec(text)
+    if (m) {
+      const end = range.lastIndex
+      if (
+        !skip &&
+        text[i - 1] !== "]" &&
+        !/[:[]/.test(m[1] || m[5]) &&
+        (!m[3] || sheetName(m[1]) === sheetName(m[3]))
+      ) {
+        out += text.slice(start, i) + change(m)
+        start = end
+      }
+      i = end
+    } else {
+      skipToken.lastIndex = i
+      skipToken.test(text)
+      i = skipToken.lastIndex
+    }
+  }
+  return start ? out + text.slice(start) : text
+}
 
 export type Rewrite = (text: string) => string
 
@@ -103,14 +151,16 @@ function rewrite(
   name?: string,
   local = false,
 ): string {
-  return text.replace(token, (match, pre, q, first, tail, last, axisRange) => {
-    if (pre === undefined) return match
+  return scan(text, ([match, q, first, tail, last, axisSheet, axisRange]) => {
+    if (axisRange) {
+      q = axisSheet
+      ;[first, last] = axisRange.split(":")
+    }
     if (
       name !== undefined &&
       ((q ? sheetName(q) !== name : !local) || (tail && sheetName(tail) !== name))
     )
       return match
-    if (axisRange) [first, last] = axisRange.split(":")
     const a = coordinate(first)
     const b = last ? coordinate(last) : a
     if (
@@ -122,20 +172,19 @@ function rewrite(
       (last && b.row < 0 && last.endsWith("0"))
     )
       return match
-    if (edit === undefined) return pre + "#REF!"
+    if (edit === undefined) return "#REF!"
     if (typeof edit === "string") {
       q = quoteSheetName(edit) + "!"
       if (tail) tail = q
     } else if ("dr" in edit) {
-      if (!offset(a, edit.dr, edit.dc) || (last && !offset(b, edit.dr, edit.dc)))
-        return pre + "#REF!"
+      if (!offset(a, edit.dr, edit.dc) || (last && !offset(b, edit.dr, edit.dc))) return "#REF!"
     } else {
       const { axis } = edit
       if (a[axis] === -1) return match
       const moved = span(a[axis], b[axis], edit)
-      if (!moved) return pre + "#REF!"
+      if (!moved) return "#REF!"
       ;[a[axis], b[axis]] = moved
     }
-    return pre + q + format(a) + (last ? ":" + (tail ?? "") + format(b) : "")
+    return q + format(a) + (last ? ":" + (tail ?? "") + format(b) : "")
   })
 }

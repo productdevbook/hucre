@@ -8,11 +8,12 @@ import type {
   TableDefinition,
   AutoFilter,
 } from "../_types"
+import { InvalidArgumentError } from "../errors"
 import { cloneCellStyle } from "../_style"
 import { isInRange, parseCellRef, parseRange, rangeRef } from "../cell-utils"
 import { point, span, limit, translate, type Shift, type Rewrite } from "./shift"
-import { cellReferences, shiftCells, shiftColumns, shiftDefs, shiftRows } from "./grid"
-import { pasteCells, pasteMerges, type Paste } from "./copy"
+import { shiftColumns, shiftDefs } from "./grid"
+import { pasteMerges, type Paste } from "./copy"
 
 function rectangle(r: MergeRange, s: Shift) {
   const from = s.axis === "row" ? "startRow" : "startCol"
@@ -33,7 +34,7 @@ function cloneColumn<T extends ColumnDef>(c: T): T {
 
 function tableRange(table: TableDefinition | AutoFilter, s: Shift) {
   if (!table.range) return true
-  const r = parseRange(table.range.replaceAll("$", ""))
+  const r = areaBounds(table.range, false)
   const start = r.startCol,
     end = r.endCol
   if (!rectangle(r, s)) return false
@@ -118,19 +119,36 @@ function ruleFormula(rule: ConditionalRule | DataValidation, change: Rewrite) {
   }
 }
 
-function rules<T extends DataValidation | ConditionalRule>(items: T[], s: Shift) {
+function areaBounds(area: string, whole = true) {
+  let ref = area.replaceAll("$", "")
+  if (whole && /^\d+:\d+$/.test(ref)) ref = "A" + ref.replace(":", ":XFD")
+  if (whole && /^[a-z]+:[a-z]+$/i.test(ref)) ref = ref.replace(":", "1:") + "1048576"
+  if (/^[a-z]{1,3}[1-9]\d*(?::[a-z]{1,3}[1-9]\d*)?$/i.test(ref)) {
+    const r = parseRange(ref)
+    if (
+      Math.max(r.startRow, r.endRow) <= limit("row") &&
+      Math.max(r.startCol, r.endCol) <= limit("col")
+    )
+      return r
+  }
+  throw new InvalidArgumentError(`Invalid sheet range: ${area}`)
+}
+
+function rules<T extends DataValidation | ConditionalRule>(items: T[], s: Shift, change: Rewrite) {
   return items.filter((rule) => {
-    const ranges = rule.range
-      .trim()
-      .split(/\s+/)
-      .map((area) => parseRange(area.replaceAll("$", "")))
-    const base = ranges[0].startRow
-    const kept = ranges.filter((r) => rectangle(r, s))
+    const areas = rule.range.trim().split(/\s+/)
+    const base = areaBounds(areas[0]).startRow
+    const kept = []
+    for (const area of areas) {
+      areaBounds(area)
+      const next = change(area)
+      if (next !== "#REF!") kept.push(next.includes(":") ? next : next + ":" + next)
+    }
     if (!kept.length) return false
-    rule.range = kept.map(address).join(" ")
-    if (s.order && kept[0].startRow !== base) {
-      const dr = kept[0].startRow - base
-      ruleFormula(rule, (text) => translate(text, dr, 0))
+    rule.range = kept.join(" ")
+    if (s.order) {
+      const dr = areaBounds(kept[0]).startRow - base
+      if (dr) ruleFormula(rule, (text) => translate(text, dr, 0))
     }
     return true
   })
@@ -153,9 +171,9 @@ function pasteRules<T extends DataValidation | ConditionalRule>(
   for (const item of items) {
     const original: string[] = []
     const ranges = item.range.trim().split(/\s+/)
-    const base = parseRange(ranges[0].replaceAll("$", ""))
+    const base = areaBounds(ranges[0])
     for (const area of ranges) {
-      const r = parseRange(area.replaceAll("$", ""))
+      const r = areaBounds(area)
       const cut = intersection(r, target)
       if (!cut) original.push(area)
       else {
@@ -175,7 +193,7 @@ function pasteRules<T extends DataValidation | ConditionalRule>(
       copies.push(copy)
     }
     if (original.length) {
-      const first = parseRange(original[0].replaceAll("$", ""))
+      const first = areaBounds(original[0])
       ruleFormula(item, (text) =>
         translate(text, first.startRow - base.startRow, first.startCol - base.startCol),
       )
@@ -234,9 +252,8 @@ export const features: Record<keyof Sheet, Feature | null> = {
   timelines: null,
   freezePane: null,
   splitPane: null,
-  // Remap cells first so an overflow leaves every field untouched.
-  cells: { shift: shiftCells, refs: cellReferences },
-  rows: { shift: shiftRows, paste: pasteCells },
+  cells: null,
+  rows: null,
   columns: {
     shift: shiftColumns,
     clone(sheet, copy) {
@@ -281,8 +298,8 @@ export const features: Record<keyof Sheet, Feature | null> = {
         values: rule.values?.slice(),
       }))
     },
-    shift(sheet, s) {
-      sheet.dataValidations = rules(sheet.dataValidations!, s)
+    shift(sheet, s, change) {
+      sheet.dataValidations = rules(sheet.dataValidations!, s, change)
     },
     refs(sheet, change, s) {
       if (s?.order) return
@@ -293,8 +310,8 @@ export const features: Record<keyof Sheet, Feature | null> = {
     },
   },
   conditionalRules: {
-    shift(sheet, s) {
-      sheet.conditionalRules = rules(sheet.conditionalRules!, s)
+    shift(sheet, s, change) {
+      sheet.conditionalRules = rules(sheet.conditionalRules!, s, change)
     },
     refs(sheet, change, s) {
       if (s?.order) return

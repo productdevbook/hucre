@@ -1,4 +1,5 @@
-import type { Cell, Sheet, RowDef, ColumnDef } from "../_types"
+import type { Cell, Sheet, RowDef } from "../_types"
+import { SHEET_NAME } from "../cell-utils"
 import { InvalidArgumentError } from "../errors"
 import { point, limit, translate, type Shift, type Rewrite } from "./shift"
 
@@ -11,14 +12,10 @@ function refuse({ axis, at, delta }: Shift): never {
 
 export function checkGrid({ rows }: Sheet, s: Shift): void {
   const { axis, at, delta } = s
+  if (axis === "row") mutable(rows)
+  else for (const row of rows) mutable(row)
   if (delta <= 0) return
   const max = limit(axis)
-  if (at > max + 1) {
-    const kind = axis === "row" ? "rows" : "columns"
-    throw new InvalidArgumentError(
-      `Cannot insert ${kind} at index ${at}: the sheet only has ${kind} 0..${max}`,
-    )
-  }
   const first = Math.max(0, at, max + 1 - delta)
   if (axis === "row") {
     for (let i = first; i < rows.length; i++) if (rows[i].some((v) => v != null)) refuse(s)
@@ -42,7 +39,7 @@ function splice<T>(values: T[], s: Shift, blank: () => T): void {
     if (values.length > limit(axis) + 1) values.length = limit(axis) + 1
     return
   }
-  const start = at < 0 ? Math.max(0, values.length + at) : Math.min(at, values.length)
+  const start = Math.min(at, values.length)
   const length = Math.min(limit(axis) + 1, values.length + delta)
   values.length = length
   values.copyWithin(start + delta, start)
@@ -68,18 +65,37 @@ export function shiftRows(sheet: Sheet, s: Shift): void {
 
 export function shiftColumns(sheet: Sheet, s: Shift): void {
   if (s.axis !== "col") return
-  const columns = sheet.columns!
-  while (s.delta > 0 && columns.length < s.at) columns.push(columnAt(sheet, columns.length))
-  splice(columns, s, () => columnAt(sheet, s.at, true))
+  if (s.delta > 0) fillColumns(sheet, s.at)
+  const range = s.delta > 0 && sheet.columnRanges?.find((r) => r.start < s.at && s.at <= r.end)
+  const { start: _start, end: _end, ...column } = range || { start: 0, end: 0 }
+  splice(sheet.columns!, s, () => ({ ...column }))
 }
 
-export function columnAt(sheet: Sheet, index: number, insert = false): ColumnDef {
-  const range = sheet.columnRanges?.find(
-    (r) => r.start <= index && (!insert || r.start < index) && r.end >= index,
-  )
-  if (!range) return {}
-  const { start: _start, end: _end, ...column } = range
-  return column
+export function fillColumns(sheet: Sheet, length: number): void {
+  const columns = (sheet.columns ??= [])
+  const first = columns.length
+  if (first >= length) return
+  if (sheet.columnRanges?.length) {
+    // Earlier ranges own overlaps. Skip runs already assigned, even for unsorted ranges.
+    const next = new Uint16Array(length - first)
+    function free(i: number) {
+      let j = i
+      while (next[j - first]) {
+        const k = next[j - first]
+        next[j - first] = next[k - first] || k
+        j = k
+      }
+      if (j !== i) next[i - first] = j
+      return j
+    }
+    for (const { start, end, ...column } of sheet.columnRanges) {
+      for (let i = free(Math.max(first, start)); i <= end && i < length; i = free(i + 1)) {
+        columns[i] = { ...column }
+        next[i - first] = free(i + 1)
+      }
+    }
+  }
+  for (let i = first; i < length; i++) columns[i] ??= {}
 }
 
 export function shiftDefs(sheet: Sheet, s: Shift): void {
@@ -96,6 +112,7 @@ export interface Master {
   formula: string
   row: number
   col: number
+  shifted?: string
 }
 export function masters(cells: Map<string, Cell>): Map<number, Master> {
   const result = new Map<number, Master>()
@@ -106,54 +123,163 @@ export function masters(cells: Map<string, Cell>): Map<number, Master> {
     }
   return result
 }
-export function unshare(c: Cell, key: string, master: Master): void {
+function derived(key: string, master: Master) {
   const [row, col] = key.split(",").map(Number)
-  c.formula = translate(master.formula, row - master.row, col - master.col)
+  return translate(master.formula, row - master.row, col - master.col)
+}
+
+export function unshare(c: Cell, key: string, master: Master): void {
+  c.formula = derived(key, master)
+  detach(c)
+}
+
+function detach(c: Cell) {
   delete c.formulaType
   delete c.formulaSharedIndex
   delete c.formulaRef
 }
-export function expandShared(cells: Map<string, Cell>, group?: number): void {
+function splitGroups(cells: Map<string, Cell>, change: Rewrite, s?: Shift) {
   const index = masters(cells)
-  for (const [key, c] of cells) {
-    if (c.formulaType !== "shared" || (group !== undefined && c.formulaSharedIndex !== group))
-      continue
-    const master = index.get(c.formulaSharedIndex!)
-    if (master) unshare(c, key, master)
+  if (!s?.order && s?.to === undefined) {
+    const split = new Set<number>()
+    for (const [key, c] of cells) {
+      if (c.formulaType !== "shared") continue
+      const id = c.formulaSharedIndex!
+      const master = index.get(id)
+      if (!master || split.has(id)) continue
+      const [row, col] = key.split(",").map(Number)
+      const dr = row - master.row,
+        dc = col - master.col
+      if (s) {
+        const original = master[s.axis]
+        const i = s.axis === "row" ? row : col
+        const moved = point(original, s)
+        if (moved === undefined || point(i, s) !== moved + i - original) {
+          split.add(id)
+          continue
+        }
+      }
+      if (!dr && !dc) continue
+      master.shifted ??= change(master.formula)
+      if (change(translate(master.formula, dr, dc)) !== translate(master.shifted, dr, dc))
+        split.add(id)
+    }
+    for (const id of index.keys()) if (!split.has(id)) index.delete(id)
   }
+  return index
 }
-export function shiftCells(sheet: Sheet, s: Shift): void {
+
+export function mutable(value: object): void {
+  if (
+    !Object.isExtensible(value) ||
+    (!Array.isArray(value) &&
+      Object.keys(value).some((key) => !Object.getOwnPropertyDescriptor(value, key)?.writable))
+  )
+    throw new InvalidArgumentError("Cannot edit a read-only sheet value")
+}
+
+const internal = new RegExp(`^${SHEET_NAME}!`, "u")
+
+export function prepareCells(
+  sheet: Sheet,
+  change: Rewrite,
+  s?: Shift,
+  structural = false,
+): () => void {
   const cells = sheet.cells!
-  const moved = new Map<string, Cell>()
-  const rows = s.axis === "row"
-  let expand = false
-  cells.forEach((cell, key) => {
-    const comma = key.indexOf(",")
-    const i = rows ? parseInt(key, 10) : Number(key.slice(comma + 1))
-    const next = point(i, s)
-    if (
-      cell.formulaType === "shared" &&
-      (s.order || s.to !== undefined || (next === undefined && cell.formula))
-    )
-      expand = true
-    if (next === undefined) {
-      if (s.delta > 0) refuse(s)
-      return
+  const moved = s && new Map<string, Cell>()
+  const rows = s?.axis === "row"
+  const formulas: Cell[] = [],
+    values: string[] = []
+  const pending: (() => void)[] = []
+  let groups: Map<number, Master> | undefined
+  function plan(cell: Cell, key: string) {
+    mutable(cell)
+    let formula = cell.formula
+    let ref = cell.formulaRef
+    if (structural && cell.formulaType === "shared") {
+      groups ??= splitGroups(cells, change, s)
+      const master = groups.get(cell.formulaSharedIndex!)
+      if (master) {
+        formula = derived(key, master)
+        ref = undefined
+        pending.push(() => detach(cell))
+      }
     }
-    moved.set(
-      next === i ? key : rows ? next + key.slice(comma) : key.slice(0, comma + 1) + next,
-      cell,
-    )
-  })
-  if (expand) expandShared(cells)
-  if (s.order) {
-    for (const [key, cell] of cells) {
-      if (!cell.formula && !cell.formulaRef) continue
-      const row = parseInt(key, 10)
-      offsetFormula(cell, s.order(row) - row, 0)
+    const row = s?.order ? parseInt(key, 10) : 0
+    const update = s?.order ? (text: string) => translate(text, s.order!(row) - row, 0) : change
+    if (formula) {
+      const next = update(formula)
+      if (next !== cell.formula) {
+        formulas.push(cell)
+        values.push(next)
+      }
+    }
+    if (ref) {
+      const next = update(ref)
+      pending.push(() => {
+        cell.formulaRef = next
+      })
+    }
+    if (cell.formulaDataTable) {
+      const copy = { ...cell, formulaDataTable: { ...cell.formulaDataTable } }
+      inputs(copy, update)
+      pending.push(() => {
+        cell.formulaDataTable = copy.formulaDataTable
+      })
+    }
+    const link = cell.hyperlink
+    if (!link) return
+    mutable(link)
+    if (link.location && (!link.target || link.target === link.location)) {
+      const next = change(link.location)
+      pending.push(() => {
+        link.location = next
+        if (link.target) link.target = next
+      })
+    } else if (link.target.startsWith("#")) {
+      const next = "#" + change(link.target.slice(1))
+      pending.push(() => {
+        link.target = next
+      })
+    } else if (!link.location && internal.test(link.target)) {
+      const next = change(link.target)
+      pending.push(() => {
+        link.target = next
+      })
     }
   }
-  sheet.cells = s.to !== undefined && !moved.size ? undefined : moved
+  cells.forEach((cell, key) => {
+    if (s) {
+      const comma = key.indexOf(",")
+      const end = rows ? comma : key.length
+      let i = 0
+      for (let j = rows ? 0 : comma + 1; j < end; j++) i = i * 10 + (key.charCodeAt(j) - 48)
+      const next = point(i, s)
+      if (next === undefined) {
+        if (s.delta > 0) refuse(s)
+        return
+      }
+      moved!.set(
+        next === i ? key : rows ? next + key.slice(comma) : key.slice(0, comma + 1) + next,
+        cell,
+      )
+    }
+    if (
+      !cell.formula &&
+      !cell.formulaType &&
+      !cell.formulaRef &&
+      !cell.formulaDataTable &&
+      !cell.hyperlink
+    )
+      return
+    plan(cell, key)
+  })
+  return () => {
+    for (let i = 0; i < formulas.length; i++) formulas[i].formula = values[i]
+    for (const write of pending) write()
+    if (moved) sheet.cells = s!.to !== undefined && !moved.size ? undefined : moved
+  }
 }
 
 export function offsetFormula(cell: Cell, dr: number, dc: number): void {
@@ -171,23 +297,5 @@ function inputs(cell: Cell, change: Rewrite) {
       delete table[field]
       table[field === "r1" ? "del1" : "del2"] = true
     } else table[field] = next
-  }
-}
-
-export function cellReferences(sheet: Sheet, change: Rewrite, s?: Shift): void {
-  for (const cell of sheet.cells!.values()) {
-    if (!s?.order) {
-      if (cell.formula) cell.formula = change(cell.formula)
-      if (cell.formulaRef) cell.formulaRef = change(cell.formulaRef)
-      if (cell.formulaDataTable) inputs(cell, change)
-    }
-    const link = cell.hyperlink
-    if (!link) continue
-    if (link.location && (!link.target || link.target === link.location)) {
-      link.location = change(link.location)
-      if (link.target) link.target = link.location
-    } else if (link.target.startsWith("#")) link.target = "#" + change(link.target.slice(1))
-    else if (!link.location && /^(?:'([^']|'')*'|[\w]+)!/.test(link.target))
-      link.target = change(link.target)
   }
 }
