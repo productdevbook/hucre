@@ -331,7 +331,7 @@ function processSaxBuffer(
   let i = 0
   const len = buf.length
   // Most spreadsheet XML has no reference and no CR, so ask once, not per value.
-  const plain = buf.indexOf("&") === -1 && buf.indexOf("\r") === -1
+  const plain = !/[&\r]/.test(buf)
 
   while (i < len) {
     if (buf.charCodeAt(i) === 60 /* < */) {
