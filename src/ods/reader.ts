@@ -763,7 +763,7 @@ export async function readOds(input: ReadInput, options?: ReadOptions): Promise<
   readPrintSettings(doc, stylesDoc, sheets)
   const body = findChild(doc, "body")
   const spreadsheet = body && findChild(body, "spreadsheet")
-  if (spreadsheet) readDatabaseRanges(spreadsheet, sheets)
+  if (spreadsheet) readDatabaseRanges(spreadsheet, sheets, namedRanges)
 
   if (zip.has("settings.xml")) {
     const settings = parseOptionalXml(await extract("settings.xml"))

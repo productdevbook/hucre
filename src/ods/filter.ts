@@ -1,6 +1,14 @@
 // Auto filters and tables, which ODF keeps as database ranges behind the sheets.
 
-import type { AutoFilter, AutoFilterColumn, Sheet, TableDefinition, WriteSheet } from "../_types"
+import type {
+  AutoFilter,
+  AutoFilterColumn,
+  MergeRange,
+  NamedRange,
+  Sheet,
+  TableColumn,
+  WriteSheet,
+} from "../_types"
 import { parseCellRef } from "../_cell-ref"
 import { MAX_COL_INDEX, MAX_ROW_INDEX } from "../limits"
 import { computeTableRange } from "../xlsx/derived-ranges"
@@ -213,35 +221,93 @@ function readColumns(filter: XmlElement): AutoFilterColumn[] | undefined {
 
 /** Columns that the tables of one workbook may name between them. */
 const MAX_TABLE_COLUMNS = 65_536
+// Each is compared with the tables before it and with the sheet's merges.
+const MAX_TABLE_CANDIDATES = 4096
 
-function toTable(
-  name: string,
-  sheet: Sheet,
-  cells: string[],
-  budget: number,
-): TableDefinition | undefined {
-  const from = parseCellRef(cells[0]!.replaceAll("$", ""))
-  const to = parseCellRef((cells[1] ?? cells[0]!).replaceAll("$", ""))
+const TABLE_NAME = /^[\p{L}_\\][\p{L}\p{M}\p{N}_.\\]{0,254}$/u
+const R1C1 = /^(r\d*c?\d*|c\d*)$/i
+
+function isTableName(name: string): boolean {
+  if (!TABLE_NAME.test(name) || R1C1.test(name)) return false
+  if (!/^[a-z]{1,3}\d+$/i.test(name)) return true
+  const { row, col } = parseCellRef(name)
+  return row < 0 || row > MAX_ROW_INDEX || col > MAX_COL_INDEX
+}
+
+const overlaps = (a: MergeRange, b: MergeRange): boolean =>
+  a.startRow <= b.endRow &&
+  b.startRow <= a.endRow &&
+  a.startCol <= b.endCol &&
+  b.startCol <= a.endCol
+
+function toRect(cells: string[]): MergeRange | undefined {
+  const from = parseCellRef((cells[0] ?? "").replaceAll("$", ""))
+  const to = parseCellRef((cells[1] ?? cells[0] ?? "").replaceAll("$", ""))
   const valid = from.row >= 0 && from.col >= 0 && to.row >= from.row && to.col >= from.col
   if (!valid || to.row > MAX_ROW_INDEX || to.col > MAX_COL_INDEX) return
-  // Checked before the columns are made, as a file repeats wide ranges cheaply.
-  if (to.col - from.col >= budget) return
-  const header = sheet.rows[from.row]
-  const columns = Array.from({ length: to.col - from.col + 1 }, (_, i) => {
-    const value = header?.[from.col + i]
-    if (value instanceof Date) return { name: value.toISOString() }
-    return { name: value === null || value === undefined ? `Column${i + 1}` : String(value) }
+  return { startRow: from.row, startCol: from.col, endRow: to.row, endCol: to.col }
+}
+
+/**
+ * Name the columns after the header cells, unique without case as Excel
+ * makes them, and write the names back: XLSX requires the two to agree.
+ */
+function nameColumns(sheet: Sheet, rect: MergeRange): TableColumn[] | undefined {
+  const { startRow, startCol, endCol } = rect
+  for (let col = startCol; col <= endCol; col++) {
+    if (sheet.cells?.get(`${startRow},${col}`)?.formula) return
+  }
+  while (sheet.rows.length <= startRow) sheet.rows.push([])
+  const header = sheet.rows[startRow] ?? []
+  while (header.length < startCol) header.push(null)
+  const used = new Set<string>()
+  const suffixes = new Map<string, number>()
+  return Array.from({ length: endCol - startCol + 1 }, (_, i) => {
+    const col = startCol + i
+    const value = header[col]
+    const base =
+      value instanceof Date
+        ? value.toISOString()
+        : value === null || value === undefined || value === ""
+          ? `Column${i + 1}`
+          : String(value)
+    const key = base.toLowerCase()
+    let suffix = suffixes.get(key) ?? 2
+    let name = base
+    while (used.has(name.toLowerCase())) name = `${base}${suffix++}`
+    suffixes.set(key, suffix)
+    used.add(name.toLowerCase())
+    if (header[col] !== name) {
+      header[col] = name
+      const cell = sheet.cells?.get(`${startRow},${col}`)
+      if (cell) {
+        cell.value = name
+        cell.type = "string"
+        delete cell.richText
+      }
+    }
+    return { name }
   })
-  return { name, range: cells.join(":"), columns }
+}
+
+interface TableCandidate {
+  sheet: Sheet
+  name: string
+  range: string
+  rect: MergeRange
+  buttons: boolean
 }
 
 /** Set `autoFilter` and `tables` from the database ranges of a spreadsheet. */
-export function readDatabaseRanges(spreadsheet: XmlElement, sheets: Sheet[]): void {
+export function readDatabaseRanges(
+  spreadsheet: XmlElement,
+  sheets: Sheet[],
+  namedRanges: NamedRange[] = [],
+): void {
   const block = elements(spreadsheet).find((c) => c.local === "database-ranges")
   if (!block) return
   const byName = new Map(sheets.map((sheet) => [sheet.name, sheet]))
-  const tableNames = new Set<string>()
-  let budget = MAX_TABLE_COLUMNS
+  const candidates: TableCandidate[] = []
   for (const range of elements(block)) {
     const { sheet: sheetName, cells } = splitAddress(
       range.attrs["table:target-range-address"] ?? "",
@@ -257,12 +323,8 @@ export function readDatabaseRanges(spreadsheet: XmlElement, sheets: Sheet[]): vo
       const headed =
         range.attrs["table:contains-header"] !== "false" &&
         range.attrs["table:orientation"] !== "column"
-      const table =
-        headed && !tableNames.has(name) ? toTable(name, sheet, cells, budget) : undefined
-      if (!table) continue
-      budget -= table.columns.length
-      tableNames.add(name)
-      ;(sheet.tables ??= []).push({ ...table, showAutoFilter: buttons })
+      const rect = headed && candidates.length < MAX_TABLE_CANDIDATES && toRect(cells)
+      if (rect) candidates.push({ sheet, name, range: cells.join(":"), rect, buttons })
       continue
     }
     // A database range without the buttons is a named data area, not a filter.
@@ -270,5 +332,50 @@ export function readDatabaseRanges(spreadsheet: XmlElement, sheets: Sheet[]): vo
     const autoFilter: AutoFilter = { range: cells.join(":") }
     if (columns) autoFilter.columns = columns
     sheet.autoFilter = autoFilter
+  }
+  addTables(candidates, namedRanges)
+}
+
+function addTables(candidates: TableCandidate[], namedRanges: NamedRange[]): void {
+  const taken = new Set(namedRanges.map((named) => named.name.toLowerCase()))
+  const accepted = new Map<Sheet, MergeRange[]>()
+  const rejected: TableCandidate[] = []
+  let budget = MAX_TABLE_COLUMNS
+  for (const candidate of candidates) {
+    const { sheet, name, range, rect, buttons } = candidate
+    const others = accepted.get(sheet) ?? []
+    const filtered = sheet.autoFilter?.columns && toRect(sheet.autoFilter.range.split(":"))
+    const valid =
+      rect.endRow > rect.startRow &&
+      // Checked before the columns are made, as a file repeats wide ranges cheaply.
+      rect.endCol - rect.startCol < budget &&
+      !taken.has(name.toLowerCase()) &&
+      isTableName(name) &&
+      !(filtered && overlaps(rect, filtered)) &&
+      !others.some((other) => overlaps(rect, other)) &&
+      !sheet.merges?.some((merge) => overlaps(rect, merge))
+    const columns = valid ? nameColumns(sheet, rect) : undefined
+    if (!columns) {
+      if (buttons) rejected.push(candidate)
+      continue
+    }
+    budget -= columns.length
+    taken.add(name.toLowerCase())
+    others.push(rect)
+    accepted.set(sheet, others)
+    ;(sheet.tables ??= []).push({ name, range, columns, showAutoFilter: buttons })
+  }
+  // XLSX allows no sheet filter over a table; one without criteria gives way.
+  for (const [sheet, rects] of accepted) {
+    const rect = sheet.autoFilter && toRect(sheet.autoFilter.range.split(":"))
+    if (!rect || !rects.some((other) => overlaps(rect, other))) continue
+    for (const table of sheet.tables ?? []) {
+      if (table.range === sheet.autoFilter?.range) table.showAutoFilter = true
+    }
+    delete sheet.autoFilter
+  }
+  for (const { sheet, range, rect } of rejected) {
+    if (sheet.autoFilter || accepted.get(sheet)?.some((other) => overlaps(rect, other))) continue
+    sheet.autoFilter = { range }
   }
 }

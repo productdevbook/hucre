@@ -72,10 +72,88 @@ describe("ODS tables as database ranges", () => {
   })
 
   it("reads each name once and no more columns than the budget", async () => {
-    const wide = (name: string) => range(name, "S.A1:S.XFD2")
+    const wide = (name: string, i: number) => range(name, `S.A${2 * i + 1}:S.XFD${2 * i + 2}`)
     const sheet = await readRanges(
-      wide("a") + wide("a") + Array.from({ length: 100_000 }, (_, i) => wide(`t${i}`)).join(""),
+      wide("a", 0) +
+        wide("a", 1) +
+        Array.from({ length: 100_000 }, (_, i) => wide(`t_${i}`, i + 2)).join(""),
     )
-    expect(sheet.tables!.map((t) => t.name)).toEqual(["a", "t0", "t1", "t2"])
+    expect(sheet.tables!.map((t) => t.name)).toEqual(["a", "t_0", "t_1", "t_2"])
   }, 60_000)
+})
+
+describe("ODS ranges that are no valid XLSX table", () => {
+  const buttons = ' table:display-filter-buttons="true"'
+  const names = async (ranges: string) => (await readRanges(ranges)).tables?.map((t) => t.name)
+
+  it("skips a table that overlaps an earlier one", async () => {
+    expect(await names(range("One", "S.A1:S.B3") + range("Two", "S.B1:S.B3"))).toEqual(["One"])
+  })
+
+  it("compares names without case", async () => {
+    expect(await names(range("Data", "S.A1:S.A2") + range("data", "S.C1:S.C2"))).toEqual(["Data"])
+  })
+
+  it.each(["my table", "1st", "A1", "xfd1048576", "R1C1", "c", "a-b", "x".repeat(256)])(
+    "reads no table named %s",
+    async (name) => {
+      expect(await names(range(name, "S.A1:S.B2"))).toBeUndefined()
+    },
+  )
+
+  it("reads no table that takes a defined name", async () => {
+    const bytes = await writeOds({
+      sheets: [{ name: "S", rows, tables: [{ name: "Data", range: "A1:B3", columns }] }],
+      namedRanges: [{ name: "DATA", range: "S!$D$1" }],
+    })
+    expect((await readOds(bytes)).sheets[0]!.tables).toBeUndefined()
+  })
+
+  it("keeps a header-only or otherwise rejected range with buttons as the filter", async () => {
+    const sheet = await readRanges(range("T", "S.A1:S.B1", buttons))
+    expect(sheet.tables).toBeUndefined()
+    expect(sheet.autoFilter).toEqual({ range: "A1:B1" })
+    expect((await readRanges(range("T", "S.A1:S.B1"))).autoFilter).toBeUndefined()
+  })
+
+  it("reads no table over merged cells", async () => {
+    const sheet = await roundTrip({
+      tables: [{ name: "T", range: "A1:B3", columns }],
+      merges: [{ startRow: 1, startCol: 0, endRow: 1, endCol: 1 }],
+    })
+    expect(sheet.tables).toBeUndefined()
+    expect(sheet.autoFilter).toEqual({ range: "A1:B3" })
+  })
+
+  it("lets the table take the buttons of a sheet filter on its cells", async () => {
+    const sheet = await roundTrip({
+      tables: [{ name: "T", range: "A1:B3", columns, showAutoFilter: false }],
+      autoFilter: { range: "A1:B3" },
+    })
+    expect(sheet.tables![0]!.showAutoFilter).toBe(true)
+    expect(sheet.autoFilter).toBeUndefined()
+  })
+
+  it("keeps a sheet filter with criteria over a table on its cells", async () => {
+    const autoFilter = { range: "A1:B3", columns: [{ colIndex: 0, filters: ["a"] }] }
+    const sheet = await roundTrip({
+      tables: [{ name: "T", range: "A1:B3", columns }],
+      autoFilter,
+    })
+    expect(sheet.tables).toBeUndefined()
+    expect(sheet.autoFilter).toEqual(autoFilter)
+  })
+
+  it("makes column names unique and text, in the header cells too", async () => {
+    const sheet = await roundTrip({
+      rows: [
+        ["a", "a", "A", 5, null],
+        [1, 2, 3, 4, 5],
+      ],
+      tables: [{ name: "T", range: "A1:E2", columns: [] }],
+    })
+    const header = ["a", "a2", "A3", "5", "Column5"]
+    expect(sheet.tables![0]!.columns.map((c) => c.name)).toEqual(header)
+    expect(sheet.rows[0]).toEqual(header)
+  })
 })

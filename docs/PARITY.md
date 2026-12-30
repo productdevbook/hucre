@@ -972,8 +972,20 @@ from the header cells. **Lost on write**: `displayName`, the table style and
 stripes, and the total row with its functions and labels: its cells stay, outside
 the range. A range without a header row or oriented by column has no table form
 and is not read. A named range that carries filter criteria is read as the
-sheet's `autoFilter`, as a table holds none. At most 65,536 table columns are
-read per workbook.
+sheet's `autoFilter`, as a table holds none.
+
+Only a range XLSX allows as a table is read as one. These are not, and become the
+sheet's `autoFilter` if they show filter buttons, the sheet has none and they
+overlap no table; otherwise they are not read: a header row with no data row, a
+range over merged cells, over an earlier table or over a filter with criteria, a
+formula in the header row, and a name that Excel rejects or that an earlier table
+or a defined name has, ignoring case. A sheet filter without criteria that
+overlaps a table is dropped; on the same cells, the table gets its buttons.
+
+Column names are made unique ignoring case (`a`, `a2`), an empty header is named
+`Column1` and so on, and the header cells are changed to match: numbers, dates and
+booleans there become text. At most 4,096 named ranges are considered as tables
+and 65,536 table columns read per workbook.
 
 ### Row and column formats, default sizes and view settings
 
