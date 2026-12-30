@@ -116,6 +116,8 @@ describe("preserved XML is read as XML", () => {
   it.each([
     ["an unclosed <br>", unclosed],
     ["an unterminated tag", (x: string) => x.replace("</xml>", "</xml><font")],
+    ["no end", (x: string) => x.replace("</xml>", "<font")],
+    ["a closing tag nothing opened", (x: string) => x.replace("</xml>", "</span></xml>")],
   ])("keeps controls beside comments when their VML has %s", async (_, change) => {
     const source = await edit(await objectsWorkbook(), "xl/drawings/vmlDrawing9.vml", change)
     const out = await saveXlsx(await openXlsx(source))
