@@ -93,3 +93,8 @@ describe("the formats with no writer at all", () => {
 // compiling rather than quietly deriving empty lists from a regex that
 // no longer matches anything.
 export type _Pinned = [Sheet, Workbook, WriteSheet, WriteOptions]
+
+it("registers an edit policy for every Sheet field", async () => {
+  const { features } = await import("../src/sheet/features")
+  expect(Object.keys(features).sort()).toEqual(fieldsOf("Sheet").sort())
+})

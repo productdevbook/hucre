@@ -32,10 +32,10 @@ const A1_REF_TOKEN = /(^|[^A-Za-z0-9_$])(\$?[A-Z]{1,3}\$?\d+)(?![A-Za-z0-9_(])/g
  * same way in both dialects — single quotes, an embedded quote doubled —
  * so the quoted form passes through untouched.
  */
-const SHEET_QUALIFIER = "(?:\\$?(?:'(?:[^']|'')*'|[A-Za-z_][A-Za-z0-9_]*)[.!])?"
+export const SHEET_QUALIFIER: string = "(?:\\$?(?:'(?:[^']|'')*'|[A-Za-z_][A-Za-z0-9_]*)[.!])?"
 
 /** The reference itself, as matched inside {@link A1_RANGE_TOKEN}. */
-const A1_REF = "\\$?[A-Z]{1,3}\\$?\\d+"
+export const A1_REF: string = "\\$?[A-Z]{1,3}\\$?\\d+"
 
 /**
  * Like {@link A1_REF_TOKEN} but also captures the sheet qualifier of each

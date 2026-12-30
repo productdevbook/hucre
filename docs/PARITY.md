@@ -101,6 +101,31 @@ outline properties, sparklines, text boxes, background images, images,
 document properties, named ranges, the 1904 date system, workbook
 protection, theme colours, Excel 2024 checkboxes, and encryption.
 
+### Editing sheet positions
+
+Coordinates are zero-based in the editing functions. The following inventory covers changes to the in-memory model.
+
+| Operation                                                    | Positions already handled in v2                                                                                                                                                                                                        | Additional positions handled by the shared edit rules                                                                                                                                                                                                                   |
+| ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `insertRows`, `deleteRows`, `insertColumns`, `deleteColumns` | Rows, detailed cells including notes and links, row and column definitions, merges, formula text and spans, data table inputs, validations, conditional rules, filter and table ranges, images, text boxes, sparklines and page breaks | Compact column ranges, filter criteria, table columns and totals, local sheet qualifiers, whole rows and columns, multiple rule areas, internal link destinations, threads, chart anchors and series, print areas and titles, accessibility headers and pivot locations |
+| `moveRows`                                                   | Rows, detailed cells and row definitions                                                                                                                                                                                               | The same row positions and references as insertion and deletion, including both moved and displaced rows                                                                                                                                                                |
+| `sortRows`                                                   | Dense rows, detailed cells, row definitions and single-row merges                                                                                                                                                                      | Sparse rows, relative cell formulas, single-row ranges, anchors, threads, headers, breaks and sparklines                                                                                                                                                                |
+| `copyRange`                                                  | Grid or sparse values, cell details including links and notes, fully enclosed merges                                                                                                                                                   | Relative formulas, array extents, data table inputs, intersecting validations and conditional formats, sparklines                                                                                                                                                       |
+| `cloneSheet`, `copySheetToWorkbook`                          | All modeled sheet fields                                                                                                                                                                                                               | Explicit self-references follow the new name                                                                                                                                                                                                                            |
+| `hideColumns`, `hideRows`, `groupRows`                       | Column and row properties only                                                                                                                                                                                                         | Explicit column entries inherit compact formats                                                                                                                                                                                                                         |
+| `findCells`, `replaceCells`                                  | Dense cell values, including updates to existing overrides                                                                                                                                                                             | Occupied sparse cells                                                                                                                                                                                                                                                   |
+| `moveSheet`, `removeSheet`                                   | Tab order and active index on removal                                                                                                                                                                                                  | Active tab on reorder, removal of sheet-local names and invalidation of references to the deleted sheet                                                                                                                                                                 |
+
+- Pass the workbook last to insert, delete or move rows or columns, e.g. `insertRows(sheet, 1, 2, workbook)`, to update other sheets, scoped and qualified names, ODS base cells and worksheet pivot sources. Sheet-only calls cannot reach these.
+- A deleted reference becomes `#REF!`. Surviving ranges shrink or expand. A move that would split a rectangle keeps the surviving span and applies the insertion there.
+- Sorting keeps multi-row ranges at their coordinates and refuses multi-row merges. Drawings follow their start corner and keep their size during moves and sorts.
+- Freeze counts and physical split distances stay fixed. Window selections live outside `Sheet` and follow the window preservation rules below.
+- An image whose start corner is deleted is dropped. A deleted end corner keeps its index. Text boxes and charts clamp deleted corners to the cut.
+- Range paste leaves sheet layout, tables, drawings, pivot definitions and threaded conversations in place. It keeps link destinations and translates relative formula references.
+- Shared formulas can become individual formulas when copied, reordered or separated from their master. Partial array edits do not enforce application spill constraints.
+- Formula edits handle A1 references. They do not recalculate caches, interpret strings as addresses, rename structured references or resolve 3-D and external workbook links.
+- A sheet copy does not import workbook names, people or pivot caches. Editing model coordinates does not rewrite opaque package parts.
+
 ### Editing an XLSX package
 
 `saveXlsx` links custom document properties from the package root. It
@@ -687,9 +712,10 @@ earlier wins. An entry of `columns` or an earlier range claims its columns even
 when it sets nothing that reaches the file. A range's `style` also reaches the
 cells that carry no style of their own and no row format, as `columns[c].style`
 does. `autoWidth` on a range is written as `bestFit="1"` and is not
-measured. `insertColumns`, `deleteColumns` and `hideColumns` operate on
-`columns` only and leave `columnRanges` alone; `cloneSheet` copies it. XLSX
-only: `readOds`, `readXls` and `readXlsb` ignore the option.
+measured. Column insertion and deletion shift and clip compact ranges.
+`hideColumns` inherits the range properties when creating explicit entries.
+`cloneSheet` copies both representations. This option applies only to XLSX.
+`readOds`, `readXls` and `readXlsb` ignore the option.
 
 ### A list validation value cannot hold a comma in XLSX
 
