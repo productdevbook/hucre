@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
 import {
   openXlsx,
@@ -222,6 +223,58 @@ describe("relationships of preserved objects", { timeout: 30_000 }, () => {
 })
 
 describe("preserved charts", () => {
+  it.each(["worksheet", "chartsheet"])(
+    "keeps the shapes drawn on a chart of a %s apart from new drawings",
+    async (kind) => {
+      const map =
+        kind === "worksheet"
+          ? await parts(
+              await writeXlsx({
+                sheets: [
+                  { name: "Data", rows: [[1], [2]], charts: [line("T", "Data!A1:A2", 0)] },
+                  { name: "Other", rows: [[1]] },
+                ],
+              }),
+            )
+          : await parts(
+              new Uint8Array(
+                readFileSync(new URL("fixtures/excel-chartsheet.xlsx", import.meta.url)),
+              ),
+            )
+      const shapes = "xl/drawings/drawing2.xml"
+      const type = "application/vnd.openxmlformats-officedocument.drawingml.chartshapes+xml"
+      map.set(
+        shapes,
+        '<c:userShapes xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"/>',
+      )
+      map.set(
+        "xl/charts/_rels/chart1.xml.rels",
+        `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${link("rId1", "chartUserShapes", "../drawings/drawing2.xml")}</Relationships>`,
+      )
+      change(
+        map,
+        "xl/charts/chart1.xml",
+        "</c:chartSpace>",
+        '<c:userShapes r:id="rId1"/></c:chartSpace>',
+      )
+      change(
+        map,
+        "[Content_Types].xml",
+        "</Types>",
+        `<Override PartName="/${shapes}" ContentType="${type}"/></Types>`,
+      )
+      const book = await openXlsx(await pack(map))
+      book.sheets[1].images = [{ data: png, type: "png", anchor: { from: { row: 0, col: 0 } } }]
+      const out = await save(book)
+      expect(out.get(shapes)).toBe(map.get(shapes))
+      const overrides = out
+        .get("[Content_Types].xml")!
+        .match(/<Override [^>]*drawing2\.xml"[^>]*>/g)
+      expect(overrides).toHaveLength(1)
+      expect(overrides![0]).toContain(type)
+    },
+  )
+
   it("removes a description that was cleared", async () => {
     const map = await charts({ ...line("T", "Data!A2:A3", 3), altText: "words" })
     const book = await openXlsx(await pack(map))

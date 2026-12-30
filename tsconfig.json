@@ -64,6 +64,7 @@
     "test/no-regex-lookbehind.test.ts",
     // Sets process.env.TZ to read a timestamp under another zone.
     "test/infer-zoneless-datetime.test.ts",
-    "test/xlsx-preserved-chart-edits.test.ts"
+    "test/xlsx-preserved-chart-edits.test.ts",
+    "test/xlsx-preserved-links.test.ts"
   ]
 }

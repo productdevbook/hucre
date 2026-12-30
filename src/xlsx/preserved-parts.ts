@@ -133,11 +133,6 @@ function restoreSheetParts(
     includeDependencies(entries, foreign)
     const legacy = new Set<number>()
     for (const path of foreign) {
-      const n = drawingNumberOf(path)
-      if (n) {
-        drawings.add(n)
-        last = Math.max(last, n)
-      }
       const match = /^xl\/(?:comments|drawings\/vmlDrawing(?:HF)?)(\d+)\.(?:xml|vml)$/i.exec(path)
       if (match) legacy.add(Number(match[1]))
     }
@@ -206,6 +201,9 @@ function restoreSheetParts(
 
   includeDependencies(entries, keep)
   for (const path of foreign) keep.add(path)
+  // Also the drawings only a chart refers to, whose type is not that of a sheet drawing.
+  const reserved = new Set([...keep].map(drawingNumberOf))
+  for (const n of reserved) last = Math.max(last, n)
   includeDependencies(entries, drop)
 
   // An explicit thread target takes precedence over the sheet-number fallback.
@@ -222,7 +220,7 @@ function restoreSheetParts(
     } else drop.add(path)
   }
   for (const entry of sheets) {
-    if (entry.result.drawingRId && !entry.saved?.composed && drawings.has(entry.number))
+    if (entry.result.drawingRId && !entry.saved?.composed && reserved.has(entry.number))
       entry.drawingNumber = ++last
     if (entry.saved?.planned) {
       if (entry.saved.composed || (!entry.result.drawingRId && entry.charts?.length))

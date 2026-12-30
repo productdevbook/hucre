@@ -10,9 +10,10 @@ import { parseSiElement } from "./shared-strings"
 export function parseComments(xml: string): Map<string, CellComment> {
   const comments = new Map<string, CellComment>()
   const authors: string[] = []
+  const authorIds: [CellComment, number][] = []
   const builder = createTreeBuilder((el, ancestors) => {
     const parent = ancestors.at(-1)!.local
-    if (el.local === "author" && (parent === "authors" || ancestors.length === 2)) {
+    if (el.local === "author" && parent === "authors") {
       authors.push(decodeOoxmlEscapes(el.text ?? ""))
       return true
     }
@@ -23,12 +24,12 @@ export function parseComments(xml: string): Map<string, CellComment> {
     const comment: CellComment = { text: typeof entry === "string" ? entry : entry.text }
     if (typeof entry !== "string" && entry.richText?.some((run) => run.font))
       comment.richText = entry.richText
-    const author = el.attrs.authorId ? authors[Number(el.attrs.authorId)] : undefined
-    if (author) comment.author = author
+    if (el.attrs.authorId) authorIds.push([comment, Number(el.attrs.authorId)])
     comments.set(el.attrs.ref, comment)
     return true
   })
   parseSax(xml, builder.handlers)
   builder.finish()
+  for (const [comment, id] of authorIds) if (authors[id]) comment.author = authors[id]
   return comments
 }

@@ -680,6 +680,11 @@ describe("parseComments", () => {
     expect(comments.get("A1")).toEqual({ author: "Ada", text: "real" })
   })
 
+  it("resolves authors listed after the comments", () => {
+    const xml = `${XML_DECL}<comments xmlns="${NS_MAIN}"><commentList><comment ref="A1" authorId="0"><text><t>x</t></text></comment></commentList><authors><author>Ada</author></authors></comments>`
+    expect(parseComments(xml).get("A1")).toEqual({ author: "Ada", text: "x" })
+  })
+
   it("returns an empty map for a file with no comments", () => {
     const xml = `${XML_DECL}<comments xmlns="${NS_MAIN}"><authors/><commentList/></comments>`
     expect(parseComments(xml).size).toBe(0)
