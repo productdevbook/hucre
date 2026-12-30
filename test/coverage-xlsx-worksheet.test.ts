@@ -136,9 +136,9 @@ describe("row definitions", () => {
     })
   })
 
-  it("ignores ht when customHeight is not set", () => {
-    // Excel writes the computed height on every row; only `customHeight`
-    // marks it as user-chosen and worth round-tripping.
+  it("ignores a default-height ht when customHeight is not set", () => {
+    // A bare `ht` equal to the sheet default is ignored so ordinary rows do
+    // not fill `rowDefs`; a bare `ht` that differs from it is kept.
     const s = data(`<row r="1" ht="15"><c r="A1"><v>1</v></c></row>`)
     expect(s.rowDefs).toBeUndefined()
   })

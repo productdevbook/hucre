@@ -629,14 +629,23 @@ function worksheetParser(
             // take the row number worked out above, as the cells do. They
             // used to read `attrs["r"]` again, which is NaN without it, so
             // a height, hidden flag, outline level or format was dropped.
-            // Parse row-level attributes: ht, customHeight, hidden
-            if (
-              attrs["ht"] &&
-              (attrs["customHeight"] === "1" || attrs["customHeight"] === "true")
-            ) {
+            // ECMA-376 Part 1, 18.3.1.73 gives ht as the row height in points and
+            // customHeight only as whether that height was set by hand; Excel writes
+            // ht without customHeight for rows it sized itself (larger fonts, wrapped
+            // text). Keep heights marked custom or differing from the sheet default
+            // (15 if unset) so ordinary rows do not fill rowDefs.
+            const rawHeight = attrs["ht"]
+            if (rawHeight !== undefined && rawHeight.trim() !== "") {
               const rowNum = currentRowNum - 1 // 0-based
-              const height = Number(attrs["ht"])
-              if (!Number.isNaN(rowNum) && !Number.isNaN(height)) {
+              const height = Number(rawHeight)
+              const isCustomHeight =
+                attrs["customHeight"] === "1" || attrs["customHeight"] === "true"
+              if (
+                !Number.isNaN(rowNum) &&
+                Number.isFinite(height) &&
+                height >= 0 &&
+                (isCustomHeight || height !== (defaultRowHeight ?? 15))
+              ) {
                 const existing = rowDefs.get(rowNum) ?? {}
                 existing.height = height
                 rowDefs.set(rowNum, existing)
