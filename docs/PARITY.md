@@ -10,12 +10,10 @@ parity or listed here as an exception.
 If you hit a loss that is **not** on this page, that is a bug — please
 open an issue. That is the whole point of writing it down.
 
-This page is written by hand and says what hucre _does_.
-[`SPEC-COVERAGE.md`](SPEC-COVERAGE.md) is generated and says what the
-**formats** define that hucre does not — derived from the ECMA-376 and
-OASIS schemas rather than from anyone's memory, and crossed with the
-fixture corpus so that a gap real files actually contain is separated
-from one that is merely theoretical.
+This page describes observed behaviour. [SPEC-COVERAGE.md](SPEC-COVERAGE.md)
+compares schema vocabulary with names in source and sample files. A match
+alone cannot tell you whether a feature survives a save. See the
+[evidence guide](SPEC-PLAN.md).
 
 ## The one thing to read first
 
@@ -28,14 +26,15 @@ result typing mean the same thing whichever writer you use. What differs
 between the paths is what the _model_ can express, not how a cell is
 written.)
 
-|                | entry points             | behaviour                                                                                                                         |
-| -------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| **Authoring**  | `readXlsx` / `writeXlsx` | the workbook is rebuilt from the model. Only what `WriteSheet` and `WriteOptions` describe comes out                              |
-| **Round-trip** | `openXlsx` / `saveXlsx`  | parts hucre does not regenerate are copied byte-for-byte, with relationships and content types re-declared so they stay reachable |
+|                | entry points             | behaviour                                                                                                                               |
+| -------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| **Authoring**  | `readXlsx` / `writeXlsx` | the workbook is rebuilt from the model. Only what `WriteSheet` and `WriteOptions` describe comes out                                    |
+| **Round-trip** | `openXlsx` / `saveXlsx`  | retained opaque parts are copied byte-for-byte. Other parts are patched, rebuilt or dropped as [listed below](#editing-an-xlsx-package) |
 
 So `readXlsx` → `writeXlsx` on a workbook with charts, macros or pivot
 tables gives you a workbook without them. `openXlsx` → `saveXlsx` on the
-same file keeps them, whether or not hucre understands them.
+same file can keep the originals. Keep the original sheet objects and
+open the full workbook. Filtering out sheets or cells can lose them on save.
 
 Pick the round-trip path when you are **editing someone's file**. Pick the
 authoring path when you are **producing a new one**.
@@ -60,7 +59,7 @@ const out = await writeXlsx(
 )
 ```
 
-It drops exactly the fields listed below — `slicers`, `timelines`,
+It reports the following fields when present — `kind`, `slicers`, `timelines`,
 `threadedComments`, `charts`, `pivotTables` per sheet, and `themeColors`,
 `externalLinks`, `cellImages`, `persons`, `pivotCaches`, `slicerCaches`,
 `timelineCaches` per workbook — and `test/write-model.test.ts` derives
@@ -75,7 +74,7 @@ The writers let a `cells` entry win over `rows`. Entries returned by
 written, an edited entry wins, and a formula is left as it is. This holds for
 `saveXlsx`, `writeXlsx` and `writeOds`. Without `readStyles`, `readOds`
 remembers nothing, so on a cell that has an entry anyway — a
-hyperlink, comment, formula or rich text — edit the entry. A copy made with
+hyperlink or formula — edit the entry. A copy made with
 `structuredClone`, a spread or a worker round trip is a new entry and wins.
 
 ## XLSX
@@ -99,7 +98,7 @@ and tab colours, hidden and very-hidden sheets, tables, row and column
 definitions (a row or column format included), manual page breaks,
 outline properties, sparklines, text boxes, background images, images,
 document properties, named ranges, the 1904 date system, workbook
-protection, theme colours, Excel 2024 checkboxes, and encryption.
+protection and encryption. A fresh export uses the standard Office theme.
 
 ### Editing sheet positions
 
@@ -113,10 +112,10 @@ Coordinates are zero-based in the editing functions. The following inventory cov
 | `copyRange`                                                  | Dense and sparse values, cell details including links and notes, enclosed merges, relative formulas, array extents, data table inputs, intersecting validations and conditional formats, sparklines                                                                                                                                                                                    |
 | `cloneSheet`, `copySheetToWorkbook`                          | All modeled sheet fields, with explicit self-references redirected to the new name                                                                                                                                                                                                                                                                                                     |
 | `hideColumns`, `hideRows`, `groupRows`                       | Column and row properties, including compact formats inherited by explicit column entries                                                                                                                                                                                                                                                                                              |
-| `findCells`, `replaceCells`                                  | Dense values, existing overrides and occupied sparse cells                                                                                                                                                                                                                                                                                                                             |
+| `findCells`, `replaceCells`                                  | Dense row values or, with no rows, stored cells. Replacements update matching cell entries too.                                                                                                                                                                                                                                                                                        |
 | `moveSheet`, `removeSheet`                                   | Tab order and active index. Removal also drops local names and invalidates references to the deleted sheet.                                                                                                                                                                                                                                                                            |
 
-- Pass the workbook last to insert, delete or move rows or columns, e.g. `insertRows(sheet, 1, 2, workbook)`, to update other sheets, scoped and qualified names, ODS base cells and worksheet pivot sources. Sheet-only calls cannot reach these.
+- Pass the workbook last when inserting or deleting rows or columns or moving rows, e.g. `insertRows(sheet, 1, 2, workbook)`, to update other sheets, scoped and qualified names, ODS base cells and worksheet pivot sources. Sheet-only calls cannot reach these.
 - A deleted reference becomes `#REF!`. Surviving ranges shrink or expand. A move that would split a rectangle keeps the surviving span and applies the insertion there.
 - Sorting keeps multi-row ranges at their coordinates and refuses multi-row merges. Drawings follow their start corner and keep their size during moves and sorts.
 - Freeze counts and physical split distances stay fixed. Window selections live outside `Sheet` and follow the window preservation rules below.
@@ -138,44 +137,52 @@ and printer settings follow the original sheet object through insertions
 and moves. So do the things a worksheet links to and hucre does not model:
 query tables, OLE objects, form and ActiveX controls with their
 `mc:AlternateContent` wrappers, sheet custom properties, header and footer
-pictures, web publish items, custom views, and worksheet `extLst` entries. Comment shapes
+pictures, web publish items, custom views and worksheet extensions. Comment shapes
 are merged into the drawing that holds form controls. Removing the sheet
 drops its private parts. `cloneSheet` copies model data. It does not take
 ownership of the original package parts. A clone can get its own drawing
-for charts the writer can express.
+for charts the writer can express. The source chart's own drawings stay
+with its original part. New sheet drawings, pictures and notes get separate
+part names where necessary.
+
+Moving a reference in the model does not update a copied pivot definition,
+pivot cache or thread. Their stored coordinates can still point at the old
+cells. Worksheet charts have [separate edit rules](#charts).
 
 What an edited save still loses:
 
-- Anchors inside preserved XML do not move when rows or columns are
-  inserted or deleted: OLE objects, controls, header pictures, preserved
-  shapes and untouched charts stay where the file put them.
-- A query table stays linked only while its `Sheet.tables` entry is
-  unchanged. Editing the table rewrites it as an ordinary table.
-- The x14 half of a conditional rule once that rule is changed or removed,
-  since it would contradict the rule. x14-only rules are kept.
-- `smartTags`, which are only valid with a workbook-level `smartTagTypes`
-  list that is not carried, and a custom view that filters by colour.
-- A sheet-level `sortState` that sorts by colour, because differential
-  styles are renumbered. For the same reason `phoneticPr` falls back to font
-  0 and a scenario input loses a custom `numFmtId`.
+- Anchors inside opaque XML stay put when cells move. This affects OLE
+  objects, controls, header pictures and unmodeled shapes.
+- Editing a table linked to a query turns it into an ordinary table.
+  Even unchanged query tables lose differential and cell style references.
+- Changing or removing a conditional rule drops its paired x14 extension.
+  Rules present only in x14 survive.
+- `smartTags` need a workbook-level list that is dropped. A differential
+  style reference (`dxfId`) can cost the sheet its whole `customSheetViews`
+  block or its sheet-level `sortState`. `phoneticPr` uses font 0 and
+  scenario inputs lose custom `numFmtId` values.
+- Only selected `workbookPr` and `sheetPr` flags survive. The workbook
+  code name survives only with macros. Sheet code names survive independently.
+  Unqualified `calcPr` attributes survive except for `calcId` and
+  `fullCalcOnLoad`, which the writer sets on every save.
 
-Also kept from the opened file: chart sheets left empty (a chart sheet that
-is given cells becomes a worksheet), `workbookPr` and `calcPr` settings,
-sheet code names and `sheetPr` flags, the default cell alignment and
-protection, custom table styles with their differential formats, pictures
-used by the theme, and the formatting of comments whose text is unchanged.
-The workbook code name is kept only with macros, which are what refer to it.
+A save also keeps the default cell alignment and protection, custom table
+styles with their differential formats, pictures used by the theme and
+rich formatting on notes whose text is unchanged. The author list may
+be reordered.
 
 Named cell styles, each cell format's link to one and its `pivotButton` flag,
 `<f ca="1">` and measured row heights (`ht` without `customHeight`) are kept
 too, without appearing in the model. The named style and pivot button travel
-with a cell's `style` object and copies of it, so assigning a new object drops
-them. A style copied into another workbook keeps its formatting and pivot button
-but not the named style link. A measured height is written back as it was, so a row
-whose text you make longer keeps its old height until `height` is set.
+with a cell's `style` object. `cloneCellStyle` and object spread keep them.
+A replacement built from scratch or with `structuredClone` loses them. A
+style copied into another workbook keeps its formatting and pivot button but
+not the named style link. A measured height stays fixed even after a text
+edit. Set `height` on the row definition to change it.
 
-With no edit at all, 180 workbooks of the repository fixtures and the Open
-XML SDK test corpus still lose the following; the number is how many of them.
+A no-edit comparison of 180 workbooks from the repository fixtures and the
+Open XML SDK test corpus found the following losses. Counts refer to that
+comparison.
 
 | Lost                                                                                | Workbooks  |
 | ----------------------------------------------------------------------------------- | ---------- |
@@ -211,19 +218,14 @@ A cell format can carry `quotePrefix: true`. The string itself contains
 no extra apostrophe. A plain cell and a quoted one may point to a single
 shared string. The shared table reports both total uses and unique entries.
 
-### Formula results are write-only in practice
+### Cached results and recalculation
 
-`writeXlsx` writes the `formulaResult` you give it into `<v>`, so the
-value is genuinely in the file. But hucre has no formula engine, so it
-cannot know whether that cached value still matches the formula — and a
-stale `<v>` is a workbook that shows the wrong number. Every workbook
-hucre writes therefore carries `calcPr calcId="191029" fullCalcOnLoad="1"` (a non-zero `calcId`, because Excel for the web ignores `fullCalcOnLoad` when it is 0), which tells
-Excel to recalculate everything on open and discard the cached results.
-
-The practical consequence: **`formulaResult` survives a hucre round-trip
-and does not survive being opened in Excel.** Set it when something other
-than Excel will read the file — a second tool, a diff, hucre itself — and
-do not rely on it as the number a person will see.
+`writeXlsx` stores `formulaResult` in `<v>`. Hücre reads that cache and
+does no calculation of its own. Editing a precedent can leave a stale
+result. The XLSX writers request recalculation on open with
+`calcPr calcId="191029" fullCalcOnLoad="1"`. Whether a consumer honours
+that request determines what a user sees. Supply current results for
+consumers that rely on the cache.
 
 ### Numbers are written at full precision, not Excel's 15 digits
 
@@ -271,36 +273,21 @@ Sequential input can retain compressed bytes until the workbook
 relationships are known. With no native raw DEFLATE support, the fallback
 still inflates a complete entry before passing chunks to the XML parser.
 
-Two things this does not do:
+**Both ODS readers parse `content.xml` incrementally.** They release
+completed rows but keep the rest of the XML tree. `readOds` also keeps
+the selected sheets. The string limit still applies to buffered XML such
+as `styles.xml` and drawings. The dense cell bound still applies to a
+workbook read.
 
-- **The other buffered readers still have the ceiling.** `readXlsb` and
-  `readOds` are unchanged, as are other buffered parts of an
-  XLSX such as `styles.xml` or a drawing. Those still fail
-  with the `ParseError` from #514: it names the part, the size, the
-  bound, and `streamXlsxRows`, and it says the workbook is not damaged,
-  because everything else a reader throws means the file is wrong and
-  this one means it is large.
-- **It does not lift the cell bound.** A part over the ceiling is
-  usually also a sheet with a very large bounding box, so clearing the
-  ceiling often lands on `maxTotalCells` instead — of the 14, ten read
-  and four hit that limit. See the next section.
+**A complete stream can fail after yielding rows.** For nonempty entries,
+both XLSX readers check nonzero worksheet and shared-string CRCs. The
+ODS readers check `content.xml`. Sequential reads can use the local
+header and finish before the central directory arrives. Early termination
+can skip validation of the unread tail.
 
-Two trades worth knowing:
-
-- `readXlsx` verifies a supplied nonzero CRC-32 for a nonempty worksheet
-  even when parsing in chunks. `streamXlsxRows` can stop early, so it
-  does not verify the worksheet checksum.
-- A truncated part is still an error. The row streamers have no error
-  contract for one — they drop the unfinished construct and let the
-  caller notice the missing rows — but the worksheet reader asks the
-  streaming parser for `strict`, so a part that ends mid-tag throws the
-  `XmlError` the buffered parser throws rather than returning a short
-  `Sheet`.
-
-**`streamXlsxRows` still has no ceiling either** and remains the lower-cost
-answer when you only need to walk the rows: it never builds a `Workbook`,
-so it keeps only the current row batches plus the shared string index and
-other workbook metadata.
+The workbook reader checks worksheet XML strictly. `streamXlsxRows`
+uses a lenient worksheet parser and can drop an unfinished construct.
+Shared-string XML and ODS content are checked strictly on complete reads.
 
 ### A sparse sheet has a way out
 
@@ -510,9 +497,11 @@ A non-worksheet tab now reads as an empty `Sheet` carrying
 `kind: "chartsheet"` (or `"dialogsheet"`). It is kept rather than skipped
 so `sheets: [2]` still selects Excel's third tab — renumbering would be a
 quieter kind of wrong. `kind` is **read-only**: hucre writes worksheets,
-and `toWriteOptions` reports it as a drop. `saveXlsx` keeps an opened chart
-sheet as it was, with its charts; their formulas do not follow sheet edits.
-A chart sheet that has been given cells is saved as a worksheet.
+and `toWriteOptions` reports it as a drop. `saveXlsx` keeps chart sheets opened
+from `xl/chartsheets/` with their charts. Their formulas do not follow
+sheet edits.
+Adding rows, cell entries, pictures, text boxes or charts to a chart sheet
+turns it into a worksheet. Dialog sheets save as worksheets.
 
 `streamXlsxRows` on a non-worksheet tab yields nothing rather than
 throwing. A missing worksheet _part_ is still a `ParseError`, because
@@ -558,9 +547,8 @@ EMU. A negative offset is carried through in both directions (the schema
 allows it), so a round trip does not change bytes; a non-finite one is
 written as 0.
 
-Images are an `.xlsx` feature only. `XlsxStreamWriter`, the ODS writer and
-reader, and the XLS and XLSB readers neither write nor read images, text
-boxes or chart anchors at all, so these offsets do not exist on those paths.
+`readOds` and `writeOds` also carry [picture offsets](#pictures). The
+streaming writers and the XLS and XLSB readers carry no drawing anchors.
 
 ### Newer functions read back with their `_xlfn.` prefix
 
@@ -665,17 +653,23 @@ column, line, pie, scatter, area, doughnut). `bar3D`, `line3D`, `pie3D`,
 `area3D`, `bubble`, `radar`, `surface`, `surface3D`, `stock` and `ofPie`
 read and survive `saveXlsx`, but `SheetChart` cannot express them.
 
-On an opened sheet `sheet.charts` is authoritative. An untouched chart
-keeps its original bytes and anchor, whatever its kind and even when
-pictures on the same sheet force the drawing to be rebuilt. A removed chart
-is removed. Changing only its anchor, alt text, frame title or series
-references patches the original XML for every kind. When a formula
-changes, `saveXlsx` keeps a numeric, text or simple multi-level category
-cache only when its point count and values match the new range. Unchanged
-formulas retain their caches even after a cell edit. Other edits to an
-authorable chart rewrite it and drop formatting `SheetChart` cannot
-express. For other chart kinds, the original survives unsupported edits
-and can be removed. A new chart object of such a kind is dropped. See #465.
+On an opened worksheet `sheet.charts` controls which charts survive.
+Untouched charts keep their original bytes even beside edited pictures.
+Keep each chart object and edit it in place. Moving existing corners or
+changing alt text or the frame title patches the drawing. Repointing
+existing series references or the additional entries in `Chart.formulas`
+patches the chart XML, including on read-only kinds. `openXlsx` records
+those extra formulas in document order, including linked titles and
+series names. When only the values move to another sheet, a series name
+on the old sheet follows them.
+
+For a changed formula, `saveXlsx` keeps a numeric, text or multilevel
+category cache only if its points match the new sheet-qualified A1 range.
+Unchanged formulas retain their caches even after a cell edit. Other
+edits can trigger `cloneChart` and a rewrite, losing unsupported formatting,
+flattening a 3D kind or choosing one family from a combination. When
+conversion fails, a matched original can survive with the unsupported
+edit ignored. A new chart that cannot be converted is dropped. See #465.
 
 `cloneChart` carries the cap and compound style of an axis title border.
 As with other title formatting, omit the override to inherit it or pass
@@ -779,7 +773,8 @@ measured. Column insertion and deletion shift and clip compact ranges.
 
 XLSX stores `values` as one quoted literal with "," between the entries and
 has no escape for a comma inside one, so such a value is written as two. ODS
-keeps it.
+keeps it. Supply quotes literally in `values`. Both writers double embedded
+quotes and both readers undo the doubling.
 
 ### A `<dataValidation>` with no `type` reads as `type: "none"`
 
@@ -946,23 +941,23 @@ and a custom `m/d/yyyy` loses the locale behaviour on those id-14 cells.
 An ODS round trip preserves only the modeled fields. Saving a workbook
 can discard content even if the input and output are both ODS.
 
-Carried in both directions: cell values, formulas (including cross-sheet
-references), merges, hyperlinks on any cell type,
-rich text runs (read only with `readStyles`), multi-section number formats, document properties (six fields), column
-widths, row heights, hidden rows, columns and sheets, and these cell style
-facets: font name, size, colour, bold, italic, underline, strikethrough,
-superscript and subscript, indent, rotation, shrink to fit, reading direction,
-locked and hidden, background colour, borders (diagonals included), horizontal and vertical
-alignment, wrap and number format. Also frozen and split panes, tab colour,
-data validation, auto filter, page setup, headers and footers, pictures,
-conditional formatting, sheet protection, outline groups, page breaks, row and
-column formats, default sizes and view settings.
+`readOds` and `writeOds` carry values, translatable formulas, merges,
+links, workbook and sheet-local ranges and the features below. They carry
+seven document properties — `title`, `subject`, `creator`, `description`,
+`keywords`, `created` and `modified`. Missing or invalid timestamps are
+omitted on read. The writer defaults `modified` to the current time.
 
-Not carried in **either** direction: auto width, and background and
-in-cell pictures. The two streaming writers carry no panes, view settings, tab
-colour, validation, auto filter, page setup, pictures, conditional formatting,
-protection, outline groups, page breaks, row or column formats, default sizes or
-tables.
+A cell can have a link on any value type. Only the first link is read.
+A string with a separate link display reads back as the displayed text.
+Numeric, boolean and date cells can keep their typed value beside it.
+Tooltips, notes, charts, text boxes, background and in-cell pictures,
+auto width and workbook protection are outside this model.
+
+`writeOdsStream` and `OdsStreamWriter` carry one sheet of values and
+translatable formulas, headers, column widths and document properties.
+Use `value` for a formula's cache. `OdsStreamWriter` also takes cell styles
+and applies column styles to cells without their own. Use `writeOds` for
+sheet features such as panes, tables, row formats, pictures and printing.
 
 ### Tables
 
@@ -996,10 +991,16 @@ back from such a run. ODF has no sheet default for heights and widths:
 without one, to the edge of the grid. A row at the default height reads back
 without `height`; a column states its width even at the default.
 
-Zoom, gridlines, headings and right-to-left are carried. Calc shows headings per
-document, so they are hidden only when every sheet hides them. LibreOffice
+The first view in `settings.xml` supplies panes, zoom, gridlines and
+headings. Zoom is written in whole steps from 10 to 400 and 100 reads
+back as unset. A table style carries right-to-left and tab colour.
+Calc shows headings per document, so they are hidden only when every
+sheet hides them. LibreOffice
 saves zoom, gridlines and panes only from a window it opened: a headless resave
 drops them, while its XLSX export keeps them.
+
+Split positions are stored in whole pixels, so twips come back as a
+multiple of 15. A freeze takes precedence over a split.
 
 ### Outline groups and page breaks
 
@@ -1009,23 +1010,22 @@ on the row or column after the group, where Excel marks it with summaries below
 or right. `outlineProperties` is not stored, so a workbook with summaries above
 or left is written correctly but reads back marked after the group. A
 `collapsed` flag beside no group is dropped. Repeated print rows or columns take
-the level of the first of them, as no group can start among them. As in Calc, every row or column of
-an element repeated under a break style starts a page; up to 1026 manual breaks
-are read in each direction, as many as Excel takes.
+the level of the first of them, as no group can start among them. Each row or
+column repeated under a break style starts a page. The reader takes up to
+1,026 manual breaks in each direction.
 
-Panes are Calc's view state in `settings.xml`. A split position is stored in
-whole pixels, so twips come back as a multiple of 15, and a sheet with both a
-freeze and a split keeps the freeze.
+### Validation
 
-A validation is read as the area of the cells that name it, in the order
-declared, with `allowBlank` following ODF's default of true. A condition
-outside the Excel types is dropped, and so is a validation with a formula
-that has no translation.
+The reader collects the cells that name each validation and returns rules
+in declaration order. It translates relative references to the first
+cell of the area. An omitted `allowBlank` writes as false. On input,
+an absent `table:allow-empty-cell` means true. Conditions outside the
+modeled types and validations with untranslatable formulas are dropped.
 
 ### Auto filter
 
 Carried: the range and, per column, a value list with or without blanks, one or
-two comparisons, and top/bottom N. Without an ODF form, and so left off the
+two comparisons, and top/bottom N by count or percent. Without an ODF form, and so left off the
 column: date groups, dynamic filters, and comparisons for (un)equality that
 hold the wildcards `*`, `?` or `~`. `calendarType` is dropped. A filter read
 from a file that joins different columns with "or", uses regular expressions or
@@ -1042,8 +1042,11 @@ centering, gridlines, row and column headings, print areas, repeated rows and
 columns, and the six header and footer texts with `&L &C &R` and the fields
 `&P &N &D &T &F &A &Z`. Every font, size, colour and style code is dropped, as
 are `&G`, `blackAndWhite`, `draft`, `cellComments`, `errors`, `copies`, the
-print resolution, `usePrinterDefaults`, the other paper sizes and print areas
-of whole rows or columns. A written master page states Excel's default margins
+print resolution, `usePrinterDefaults` and the other paper sizes.
+
+When fitting to pages, an unspecified width or height writes as one page.
+Whole rows and columns in print areas expand to the cells they cover.
+A written master page states Excel's default margins
 where the sheet gives none, and letter paper for a landscape sheet of no size,
 so these read back. Header and footer margins survive only beside a header or
 footer. A file LibreOffice saved gives every sheet the setup it would print,
@@ -1052,10 +1055,12 @@ its default "sheet name" header and "page" footer included.
 ### Pictures
 
 PNG, JPEG, GIF, SVG and WebP frames anchored in cells, with offsets, size, alt
-text and title. `width`/`height` are stated even for a two-cell anchor, 640×480
-when the sheet gives none. Frames anchored to the page, grouped, linked to a
-file outside the package or holding inline data are dropped, as are rotation,
-cropping and every other drawing style. LibreOffice writes a zero end offset as
+text and title. The writer supplies `width`/`height` even for a two-cell
+anchor, defaulting to 640×480. Sizes read back in whole pixels. Positive
+offsets are rounded to hundredths of a pixel, others omitted. Frames anchored
+to the page, grouped, linked to a file outside the package or holding inline
+data are dropped, as are rotation, cropping and every other drawing style.
+LibreOffice writes a zero end offset as
 the far edge of the previous cell, and its XLSX export anchors every picture to
 two cells and drops the title.
 
@@ -1063,15 +1068,15 @@ two cells and drops the title.
 
 Carried: cell comparisons, formulas, the four text rules, blanks and non-blanks,
 duplicate and unique values, above average, colour scales, data bars and icon
-sets; the format only with `readStyles`. A rule of these types reads back with
-the formula Excel stores beside it. Dropped: `top10` (the model holds no rank),
+sets. Use `readStyles` to recover the applied cell style. Text and blank
+rules read back with an accompanying formula. Dropped: `top10` (the model holds no rank),
 time periods, below average, reversed icon sets, error rules, and a rule whose
 formula has no translation. `stopIfTrue` is not kept: Calc stops at the first
 true condition of one range anyway. Priorities are renumbered in the order read.
 Formats are written in priority order, a range again where another ranks between
 its rules, and whole columns and rows as the cells they cover (also for filters,
-print areas and validations). A threshold typed `formula` is written as a formula
-and reads back as `num`.
+print areas and validations). A formula threshold reads back as `num` with the formula in `value`.
+A data bar carries its positive colour and thresholds.
 Colours lose their alpha. These are Calc's `calcext` elements, which make the
 document an extended rather than a strict ODF one.
 
@@ -1083,8 +1088,7 @@ legacy Excel hash. **A salted digest (`algorithmName`, `hashValue`,
 password satisfies, rather than opening without one. The salt and spin count are
 lost, and LibreOffice 25.8 discards every salted key except SHA-1 when it saves.
 A password with characters outside ASCII does not open through the legacy hash.
-LibreOffice
-saves a legacy hash as its SHA-1, which reads as `algorithmName:
+LibreOffice saves a legacy hash as its SHA-1, which reads as `algorithmName:
 "SHA-1(legacy-hash-excel)"`; hucre writes it back to ODS unchanged, but no XLSX
 reader can verify it. Of the allowed actions only selecting locked and unlocked
 cells and inserting and deleting rows and columns are carried, in Calc's
@@ -1092,6 +1096,13 @@ cells and inserting and deleting rows and columns are carried, in Calc's
 `protection` says otherwise.
 
 ### Cell style facets
+
+Use `readStyles: true` to recover rich text on non-formula strings and
+cell formats. The reader carries font name, size, colour, bold, italic,
+underline, strikethrough, background colour, borders including diagonals,
+horizontal and vertical alignment, wrapping and multi-section number formats.
+Expanding more than 1,000,000 additional runs from repeated rich text
+cells raises `ParseError`.
 
 Indent (in steps of 10px, Calc's), text rotation, shrink to fit, reading
 direction, superscript and subscript, and locked and hidden cells are carried,
@@ -1108,8 +1119,10 @@ drops it from a cell style and keeps it on a rich text run.
 translates between them in both directions: argument and array separators,
 references (sheets, whole rows and columns, 3-D ranges), union, intersection,
 and the function names LibreOffice 25.8 uses. What it cannot translate is not
-guessed: the cell keeps its cached value (`value`, or `formulaResult` when
-writing) and no formula.
+guessed. The cell keeps its cached value and loses the formula.
+`readOds` puts the cache in `value`. Supply it there when writing too.
+For an untranslatable formula `writeOds` falls back to `formulaResult`
+if the value is null or absent.
 
 Without a translation when writing: structured references, external workbook
 references, sheet-scoped names (`Sheet1!name`), spill and implicit
@@ -1120,18 +1133,24 @@ others). When reading: external references, `ORG.OPENOFFICE.*` and
 which round negative numbers differently from Excel's. A function hucre does
 not know passes through by name. The streaming reader yields values only.
 
+### Dates and times
+
 A `time` cell reads as XLSX holds the same value: the `Date` of that serial in
-the 1900 system (`PT12H` is 1899-12-31T12:00Z, `PT36H` 1900-01-01T12:00Z), in
-both readers and with `dates: "serial"` not honoured. A duration in years or
+the 1900 system (`PT12H` is 1899-12-31T12:00Z, `PT36H` 1900-01-01T12:00Z).
+This applies to both readers. `readOds` ignores `dates: "serial"`. A duration in years or
 months stays a string. A `Date` is written back as a time cell when its format
 is an elapsed one (`[hh]:mm`), or a clock one and the serial is below 60, or
 when it has no format and is a time of day (serial 0 up to 1). Without
 `readStyles` no format is read, so a duration of a day or more, or a negative
 one, is then written as a date cell.
 
-`writeOds` writes sizes and hidden flags. `writeOdsStream` and
-`OdsStreamWriter` write column widths only; `OdsStreamWriter` also writes
-cell styles. `streamOdsRows` yields values, hidden rows and sheets included.
+`streamOdsRows` skips rows with no values and trims trailing nulls.
+It includes hidden rows and sheets. `readOds` counts repeated rows
+toward `maxRows` per sheet. A `range` masks values and detailed cells
+outside the selection while retaining row positions, widths and merges.
+It does not reduce the rectangle checked against `maxTotalCells`.
+
+### Layout and format losses
 
 Sizes and styles that come back changed:
 
@@ -1147,11 +1166,11 @@ Sizes and styles that come back changed:
 
 Column widths are converted at 7px per character plus 5px, at 96 DPI, and
 rounded to 0.01 characters. Row heights are points. The reader reports a row
-height only when the file does not mark it optimal. A visible column run that
-reaches column 1,024 is grid padding and is kept only as far as the data.
-`rowDefs` cover every row up to the last value. Past the data, one workbook
-gets at most 65,536 `rowDefs` and 65,536 `columns` entries, so a hidden or
-sized run down to the end of the grid is cut there.
+height only when the file does not mark it optimal. A visible, ungrouped
+column run reaching column 1,024 is treated as padding beyond the data.
+A final visible run can supply `defaultColWidth`. Beyond the data, the
+reader budgets 65,536 extra column entries and 65,536 extra row definitions
+per workbook for layout runs. Collapsed row markers are added separately.
 
 A row hidden by a filter is read as `hidden` and saved as collapsed. Editing
 the structure of `sheet.rows` directly (`shift`, `pop`, `splice`, `sort`) does
@@ -1161,6 +1180,8 @@ Borders are written as `solid`, `dotted` and `dashed`, and as LibreOffice's
 `double-thin`, `dash-dot` and `dash-dot-dot`, which XSL does not define.
 LibreOffice 25.8 exports an XSL `double` border to XLSX as a single line.
 
+### Named ranges
+
 Workbook and sheet-local ranges use `<table:named-expressions>`.
 A local block belongs to the table identified by `NamedRange.scope`.
 Names on different sheets may share a spelling. A sheet filter leaves
@@ -1168,7 +1189,10 @@ the name inventory intact. The writer omits a local name if its owner
 is absent. `NamedRange.baseCell` preserves non-default relative bases,
 for example `Data!$B$2`. When omitted, local relative references use
 the owning sheet's A1 and workbook references use the target sheet's
-A1. Formula names (`<table:named-expression>`) are outside the model.
+A1. Use uppercase A1 coordinates and qualify workbook ranges with
+the sheet name. Unparseable names are omitted. Formula names (`<table:named-expression>`) are outside the model.
+
+### Number formats
 
 Number format is carried, but not every Excel code has an ODF spelling.
 These do not survive intact. Every row was measured through the round
@@ -1218,11 +1242,9 @@ and resolves common cell and number styles. Automatic styles in
 parent; the family's `style:default-style` is not. An explicit cell style
 wins over the row default, which wins over the column default. Repeated
 cells inherit each destination column's format. Trailing empty cells with
-the Calc `Default` style are treated as padding. A saved edit carries
-supported formatting on the cells. It does not preserve style names, the
-parent chains themselves, page setup or settings.xml. `writeOds` writes an
-edit made only to `rows` over the unchanged `cells` entry that carries the
-style; an edited entry wins, and a formula entry is left as it is.
+the Calc `Default` style are treated as padding. `writeOds` regenerates styles,
+master pages and settings from the supported fields. Original style
+names, inheritance chains and additional views are lost.
 
 See [What ODS carries](../README.md#what-ods-carries) for the consequences
 worth knowing before relying on it.
@@ -1265,12 +1287,14 @@ is yielded for another cell. Up to v1.3.0 the stream resolved it anyway:
 `<c t="b"/>` came out `false`, an empty `t="str"` came out `""`, and
 `<c t="s"/>` with no `<v>` came out as the first shared string.
 
-A `StreamRow` carries values only, so by default the stream cannot say
+By default a `StreamRow` carries values only, so the stream cannot say
 that `"#N/A"` is an error rather than text, or that a number came from a
 formula. `streamXlsxRows(bytes, { cellTypes: true })` adds `types` and
 `formulaResultTypes`, which are `Cell.type` and `Cell.formulaResultType`
 as `readXlsx` reports them, aligned with `values` and `"empty"` where the
-row has no cell. It is opt-in because it costs two more arrays per row.
+row has no cell. The corresponding `formulaResultTypes` entry is
+`undefined`. With `range`, rows keep their column indexes and extend
+through the last requested column or the last cell, whichever is farther.
 
 One exception to the row sets matching: a `<c>` whose `r` names a
 different row from its `<row>`. `readXlsx` places the cell by its own
@@ -1299,7 +1323,8 @@ with `sheetIndex`. So the same loop over a three-sheet workbook gives you
 one sheet of it as `.xlsx` or `.xls` and all three as `.ods`, silently.
 For XLSX and XLS, pass `sheet` to select one sheet. For ODS use
 `sheets: ["Sales"]` or `sheets: [0]`. Unknown names yield no rows.
-An empty list selects all sheets.
+An empty list selects all sheets. A positive ODS stream `maxRows` counts
+yielded rows across all selected sheets.
 
 With sequential input, `streamOdsRows` can start at `content.xml` if
 `mimetype` precedes it and the local ZIP headers give usable sizes.
@@ -1344,9 +1369,9 @@ It is the same cause as the `rowTag` difference already documented on
 that function: what a streaming reader gives up is everything that
 depends on the end of the document.
 
-## The readers are lenient, and will tell you
+## XLSX workbook read warnings
 
-A corrupt reference does not throw. A cell pointing at a shared string
+Some broken references allow recovery. A cell pointing at a shared string
 the file does not have reads as `null`; a cell naming a format that is
 not there reads unstyled. That is the right default for a format you
 receive rather than control — half a sheet is usually more useful than an
@@ -1363,8 +1388,7 @@ const wb = await readXlsx(bytes, { onWarning: (w) => warnings.push(w) })
 // the file does not have (3 present). Read as empty.
 ```
 
-Each warning carries a `code`, a sentence, and the sheet and cell it came
-from. Nothing changes when the option is omitted, and a file hucre wrote
+Each warning carries a `code` and a message, with location where available. Nothing changes when the option is omitted, and a file hucre wrote
 produces none.
 
 | code                       | what silently went missing                                     |
@@ -1405,6 +1429,9 @@ _wrong_.
 | `maxRows`              |    yes     |    yes    |    yes     |    yes    |
 | `range`                |    yes     |    yes    |    yes     |    yes    |
 | `columnRanges`         |    yes     |    n/a    |    n/a     |    n/a    |
+| `sparse`               |    yes     |    n/a    |    n/a     |    n/a    |
+| `onWarning`            |    yes     |     —     |     —      |     —     |
+| `codepage`             |    n/a     |    n/a    |    n/a     |    yes    |
 
 `n/a` means the option cannot apply: ODS stores ISO date strings, so
 there is no 1900/1904 system to pick and no serial to return, neither
@@ -1421,12 +1448,11 @@ sharing one body is a `ParseError`.
 
 The bounds in `src/limits.ts` are exported from the root, so a caller can
 quote `MAX_TOTAL_CELLS` in their own message instead of hard-coding
-20,000,000. Three of them are also `ReadOptions` fields, per the table
-above; the defaults do not change.
+20,000,000. Set `maxInputBytes` for buffered stream input, `maxTotalCells` for dense
+sheets, `maxDecompressedBytes` per ZIP entry and `maxSpinCount` for
+encrypted OOXML. Byte arrays already in memory bypass `maxInputBytes`.
 
-Two are still constants only, because both clamp rather than throw — a
-file over the bound is read with the excess trimmed, not rejected, so
-there is nothing for a caller to rescue:
+Two fixed limits clamp oversized counts on read.
 
 | bound              | where                         |
 | ------------------ | ----------------------------- |

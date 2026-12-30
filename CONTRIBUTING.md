@@ -12,8 +12,10 @@ bun install
 bun run test        # lint + typecheck + vitest
 ```
 
-`bun run test` is the whole gate, and it is what CI runs. `bun run dev` starts
-vitest in watch mode.
+`bun run test` runs lint, typechecking and Vitest. CI also checks coverage,
+package contents and bundle sizes. `bun run dev` starts Vitest in watch mode.
+See the [v2 module map](docs/V2.md#where-a-change-belongs) for the source
+and tests behind each operation.
 
 ## What a change looks like here
 
@@ -22,10 +24,8 @@ the two are different, and only the first proves the change does
 something. Say so in the PR: _"three of the five fail against `main`"_ is
 the most useful sentence you can write.
 
-**A reason in the code, not just in the PR.** The comments in this
-codebase explain _why_ a thing is the way it is, usually with the issue
-number that caused it. A PR moves on; the comment stays with the line
-someone will be reading in a year.
+**Keep comments rare.** If the code cannot express a constraint, explain
+it in one line. Keep change history in the PR.
 
 **No silently accepted options.** A typed field that is discarded is worse
 than no field at all — that is why `WriteSheet.threadedComments` and
@@ -41,7 +41,7 @@ the thing it points at rather than the test:
 | test                                  | guards                                                                                                  |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | `test/xlsx-write-read-parity.test.ts` | every `WriteSheet` / `WriteOptions` field either round-trips or is registered one-way **with a reason** |
-| `test/parity-statement.test.ts`       | `docs/PARITY.md` and the README still describe the types as they are                                    |
+| `test/parity-statement.test.ts`       | the documented model fields, chart counts, write paths and edit policy for every `Sheet` field          |
 | `test/clone-sheet-coverage.test.ts`   | `cloneSheet`, `cloneCell` and the worker serializer carry every field of `Sheet`, `Cell` and `Workbook` |
 | `test/write-model.test.ts`            | `toWriteOptions` names every read-model field that has no write counterpart                             |
 | `test/exports.test.ts`                | the public surface of each entry point                                                                  |
@@ -49,8 +49,9 @@ the thing it points at rather than the test:
 ## Read/write parity
 
 `docs/PARITY.md` is the statement of what hucre reads versus what it
-writes. It ends with "Anything else is a bug", which is a commitment: if
-your change adds a loss, the page has to say so in the same PR.
+writes. Document any new loss in the same PR. Check both an authored
+workbook and a saved edit when changing package preservation. Record
+user-visible changes in the [migration checks](docs/V2.md#migration-checks).
 
 ## Node 24 is the floor
 

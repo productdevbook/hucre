@@ -55,6 +55,26 @@ include the file path and line numbers. All mapped assertions must pass.
 note anchors per package. A VML drawing still falls outside XSD validation.
 Its comment references and grid bounds have separate checks.
 
+### What the checks cover
+
+The [ODF validator](../scripts/validate-odf.mjs) checks the content,
+styles, metadata and settings from all three ODS writers and checks the
+manifest when its schema is available. Before validation it removes
+`calcext:conditional-formats`, `loext:table-protection` and `loext`
+attributes. A passing result says nothing about those extensions. The
+[Calc harness](../scripts/libreoffice.mjs) separately exercises selected
+rules, protection, database ranges, filters, printing, pictures, outlines,
+breaks, formats and views. Check its job log for the commit in question.
+See [ODS losses](PARITY.md#ods).
+
+Package link checks establish reachability. They cannot tell whether a
+chart still refers to the intended cells or a copied pivot cache is
+current. Compare [chart edits](../test/xlsx-preserved-chart-edits.test.ts),
+[linked objects](../test/xlsx-preserved-objects.test.ts) and
+[workbook settings](../test/xlsx-preserved-workbook.test.ts) with the
+[save limits](PARITY.md#editing-an-xlsx-package). Desktop Excel opening,
+repair behaviour and visual layout remain unverified.
+
 ## Snapshot at a3174ce
 
 [CI run 52713134152](https://github.com/productdevbook/hucre/actions/runs/52713134152)
@@ -85,6 +105,11 @@ attribute. Several attributes may occur in one part.
 | `filterPrivacy`, `defaultThemeVersion`                                                          | Matched in 21/21 workbooks. This checks stored flags only.                                                                                                                                                                                            |
 | `outlineLevelRow`, `outlineLevelCol`, `quotePrefix`, `pivotButton`                              | These samples contained only zeroes. The writer omitted them. [Outline tests](../test/roundtrip-sheet-format.test.ts) and [quoted text tests](../test/xlsx-quote-prefix.test.mjs) exercise nonzero cases. An enabled pivot button remains unverified. |
 | `fileVersion` and its producer fields                                                           | Omitted from all 21 workbooks that supplied them.                                                                                                                                                                                                     |
+
+The [opened workbook tests](../test/xlsx-preserved-workbook.test.ts)
+now check an enabled `pivotButton` and the named style link in the saved
+cell format. This verifies XML retention. The button's behaviour in Excel
+remains unverified.
 
 The following list keeps the original investigation topics from `3c79037`.
 The [fixture tests](../test/real-files.test.ts) now exercise edits to

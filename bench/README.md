@@ -5,13 +5,16 @@ changing a hot path.
 
 ```bash
 bun run build     # bench runs against dist/, which is what users get
-bun run bench     # every scenario, one process each
+bun run bench     # XLSX scenarios in bench/index.mjs, one process each
 ```
 
 Or one at a time:
 
 ```bash
 node bench/write.mjs writeXlsxStream 300000
+node bench/write.mjs writeOds 100000
+node bench/write.mjs writeOdsStream 100000
+node bench/write.mjs OdsStreamWriter 100000
 node bench/read.mjs streamXlsxRows high-cardinality
 node bench/read.mjs streamXlsxRowsMaxRows high-cardinality
 node bench/read.mjs streamXlsxRowsSlow high-cardinality
@@ -63,7 +66,7 @@ To reproduce locally, build both checkouts and run
 ## The scenarios
 
 `write.mjs` — 12 columns of mixed text, number and date, through each of
-the three XLSX write paths.
+the three XLSX and three ODS write paths.
 
 `csv.mjs` — CSV and NDJSON reads and writes, 100,000 rows × 12 columns by
 default. Each row has four text fields, four numbers and four UTC timestamps.
@@ -110,10 +113,8 @@ to 1,515 MB — flat against linear, which is the promise the README makes.
 | `readXlsx` + `maxRows: 1000` |     1,953 ms / 656 MB |    1,150 ms / 221 MB |
 | `streamXlsxRows`             | 2,446 ms / **556 MB** | 1,592 ms / **90 MB** |
 
-Two things fall out of that table and are worth keeping in view when
-changing the readers:
-
-- `streamXlsxRows` is constant-memory in rows and **linear in distinct
-  strings**.
-- `maxRows` bounds the output, not the work: on the high-cardinality
-  fixture it saved 28% of the time and 1% of the memory.
+These figures predate the incremental shared-string parser. The v2
+stream still retains the string index and can buffer an archive when
+sequential access fails. `maxRows` caps the workbook rows collected or
+the stream rows yielded. Both paths still read the shared strings.
+For comparisons use the [v2 measurements](../docs/V2.md#measurements).

@@ -112,8 +112,9 @@ emits no `rank` / `percent` / `bottom` or `aboveAverage` / `equalAverage` /
 `stdDev` attributes), and `timePeriod` rules are dropped on read.
 
 § ODS supports cell values, formulas, merges, named ranges, cell styles,
-column and row sizes and hidden rows, columns and sheets. Saving can discard freeze panes,
-validation, images and page setup. See [What ODS carries](#what-ods-carries).
+tables, panes, validation, pictures and page setup through `readOds` and
+`writeOds`. Saving can discard freeze panes when rebuilding a sheet from
+streamed values alone. See [What ODS carries](#what-ods-carries).
 
 ### vs Libraries in Other Languages
 
@@ -357,13 +358,9 @@ for await (const row of streamXlsxRows(buffer)) {
   console.log(row.index, row.values)
 }
 
-// True streaming from a ReadableStream — the ZIP is parsed front-to-back
-// from local file headers, so the whole archive is never buffered. Only
-// the small metadata parts (content types, rels, workbook, shared strings,
-// styles) are read up front; the target worksheet is piped straight into
-// the SAX parser. (Falls back to buffering only for archives whose layout
-// rules out single-pass streaming — e.g. ZIP data descriptors, or shared
-// strings stored after the worksheet.)
+// The reader retains the ZIP prefix until it can stream the sheet.
+// Data descriptors or late shared strings can force full buffering.
+// maxInputBytes bounds both buffers.
 const res = await fetch("https://example.com/huge.xlsx")
 for await (const row of streamXlsxRows(res.body!)) {
   console.log(row.index, row.values)
@@ -505,13 +502,12 @@ for await (const row of streamXmlRows(bytes, { rowTag: "record" })) {
 | ODS    |     ✔      |      ✔      |      ✔      |      ✔       |         ✔          |
 | XML    |     ✔      |      ✔      |      ✔      |      ✔       |         —          |
 
-`writeOdsStream` carries **values, not formatting**, and that follows from
-the format: ODF puts `<office:automatic-styles>` before the body, so a
-style first seen on row 900,000 has nowhere to be declared — the same
-shape as the shared-string table, which the XLSX streaming writer answers
-with inline strings and ODF has no equivalent for. Column widths and a
-header row are carried, because `columns` is known before the first row.
-`writeOds` remains the path for a document that needs styling.
+Both ODS writers take values and formulas, column widths, a header row
+and document properties. `writeOdsStream` pulls rows on demand. ODF puts
+`<office:automatic-styles>` before the body, so this writer cannot add
+a cell style discovered halfway through a sheet. `OdsStreamWriter`
+buffers encoded rows until `finish()` and can apply styles per cell or
+from a column. Use `writeOds` for full sheets.
 
 `streamXmlRows` differs from `readXml` in one way that follows from
 streaming rather than from a choice: **it yields the keys each row
@@ -519,17 +515,6 @@ actually has.** `readXml` pads every row to the union of all headers,
 which needs the whole document — a streaming reader cannot know a key
 that appears only in a later row. For the same reason it takes `rowTag`
 from the first child of the root rather than from the most frequent one.
-
-ODS now has both writers, and the rule for choosing is the same one XLSX
-already has: `writeOdsStream` for constant memory and values only,
-`OdsStreamWriter` when you want the styles and can afford to buffer.
-
-That difference is the format's, not a gap: ODF puts
-`<office:automatic-styles>` **before** the body, so a style first seen on
-row 900,000 has nowhere to be declared once the body has gone out. A
-buffering writer holds the rows until `finish()` and writes the style
-block from everything it saw, which is exactly what buys it per-cell
-styles and column widths.
 
 #### Which writer to use
 
@@ -541,9 +526,9 @@ styles and column widths.
 | Strings     | inline by default                            | shared string table               |
 | Sheets      | one, or several with `writeXlsxStreamSheets` | one, plus auto-split parts        |
 
-Measured with `bun run bench` — the scenarios are in `bench/`, so these are
-reproducible rather than quoted. 5 columns of mixed text/number/date data,
-writing to a sink that discards the bytes (Node 24):
+Historical writer measurements on Node 24, with five columns of mixed
+text, numbers and dates and a sink that discards the bytes. The current
+[benchmarks](bench/README.md) report peak RSS.
 
 |      Rows | `writeXlsxStream` peak heap | `XlsxStreamWriter` peak heap |
 | --------: | --------------------------: | ---------------------------: |
@@ -553,11 +538,11 @@ writing to a sink that discards the bytes (Node 24):
 
 #### What the streaming _reader_ costs
 
-The write table above is the flattering half. `streamXlsxRows` is
-constant-memory in **rows** and linear in **distinct strings**, because
-`xl/sharedStrings.xml` is a workbook-wide part that has to be read up
-front. Two fixtures of the same shape and size, 100,000 rows × 12
-columns, differing only in how many distinct strings they contain:
+`streamXlsxRows` releases row batches as you read. It keeps workbook
+metadata and the shared string index, which grows with the number and
+size of distinct strings. Sequential input may also need a buffered ZIP
+prefix or the entire archive. These historical v1 figures compare two
+100,000 row × 12 column fixtures.
 
 |                              | 400,000 distinct strings | 10 distinct strings |
 | ---------------------------- | -----------------------: | ------------------: |
@@ -565,20 +550,15 @@ columns, differing only in how many distinct strings they contain:
 | `readXlsx` + `maxRows: 1000` |        1,953 ms / 656 MB |   1,150 ms / 221 MB |
 | `streamXlsxRows`             |        2,446 ms / 556 MB |    1,592 ms / 90 MB |
 
-Two things worth knowing before you rely on either:
-
-- An export of names, SKUs or free text is the high-cardinality case, and
-  there the streaming reader is not much better than the buffering one.
-- **`maxRows` bounds the output, not the work.** Asking for 1,000 rows of
-  100,000 saved 28% of the time and 1% of the memory on the
-  high-cardinality fixture.
-
-Run `bun run bench` to see both on your own machine.
+A positive `maxRows` stops the row stream early. The shared strings
+still have to be read. For the workbook reader it limits rows collected
+from the start of each sheet. See [v2 measurements](docs/V2.md#measurements)
+for a comparison on the same runner.
 
 #### One surface across the incremental writers
 
 `XlsxStreamWriter`, `CsvStreamWriter`, `NdjsonStreamWriter` and
-`OdsStreamWriter` all implement `SpreadsheetStreamWriter`, so a
+`OdsStreamWriter` all satisfy `SpreadsheetStreamWriter`, so a
 format-agnostic export helper can be written once:
 
 | Method            | Behaviour                                                         |
@@ -589,7 +569,7 @@ format-agnostic export helper can be written once:
 | `toStream()`      | Output as a `ReadableStream<Uint8Array>`                          |
 
 ```ts
-import type { SpreadsheetStreamWriter } from "hucre"
+import type { CellValue, SpreadsheetStreamWriter } from "hucre"
 
 async function exportAll(writer: SpreadsheetStreamWriter, rows: Array<Record<string, CellValue>>) {
   for (const row of rows) writer.addObject(row)
@@ -597,26 +577,17 @@ async function exportAll(writer: SpreadsheetStreamWriter, rows: Array<Record<str
 }
 ```
 
-This was a convention until v1.0.1 and nothing enforced it: there was no
-shared interface, so when `XlsxStreamWriter.addRow` widened to accept
-styled cells, nothing failed and the drift was left for a reader to
-find. The `implements` is what makes the next divergence a compile error
-(#468).
+The writers differ in four ways.
 
-Four caveats worth stating plainly:
-
-- **`finish()` is not one type.** The text writers return `string`, XLSX
-  returns `Promise<Uint8Array>`, and the interface says so rather than
-  pretending otherwise. `await` covers both; narrow before use.
-- **Construction is not shared.** `XlsxStreamWriter` takes a sheet `name`
-  and `ColumnDef[]`; the two text writers take a plain key list. The
-  helper is written once — building the writer is still per-format.
-- `toStream()` on `XlsxStreamWriter` and `CsvStreamWriter` **does not bound
-  memory**. Both buffer everything until `finish()`; the stream just hands
-  you the finished bytes. `writeXlsxStream` / `writeCsvStream` are the
-  constant-memory paths. `NdjsonStreamWriter.toStream()` is the only live
-  drain — it releases rows as they are enqueued and stays open until
-  `finish()`.
+- `finish()` returns a `string` for CSV and NDJSON and a
+  `Promise<Uint8Array>` for XLSX and ODS. Use `await` and narrow the result.
+- XLSX and ODS accept a sheet name and column definitions. The text
+  writers take a list of keys.
+- `toStream()` on `XlsxStreamWriter`, `OdsStreamWriter` and `CsvStreamWriter`
+  buffers the output until `finish()`. To pull rows on demand, use
+  `writeXlsxStream`, `writeOdsStream` or `writeCsvStream`.
+  `NdjsonStreamWriter.toStream()` releases rows as they are enqueued
+  and stays open until `finish()`.
 - `NdjsonStreamWriter.addRow` needs `columns` (`new NdjsonStreamWriter({
 columns: [...] })`), because NDJSON rows are objects and positional
   values have no key names otherwise. It throws rather than guessing.
@@ -787,34 +758,28 @@ ODS reads and writes a subset of the format. Even an ODS → ODS edit can
 drop unmodeled content. The [compatibility guide](docs/SPEC-PLAN.md)
 links to application tests and lists their limits.
 
-|                                                                                                   | ODS                                                                                                                                                                                                                                                                                |
-| ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Cell values — string, number, boolean, date                                                       | yes                                                                                                                                                                                                                                                                                |
-| Formulas, including the `of:=` translation                                                        | yes                                                                                                                                                                                                                                                                                |
-| Merged cells                                                                                      | yes                                                                                                                                                                                                                                                                                |
-| Rich text runs                                                                                    | yes, read with `readStyles`                                                                                                                                                                                                                                                        |
-| Cell styles                                                                                       | **these cell style facets**: font name, size, colour, bold, italic, underline, strikethrough, superscript and subscript, background colour, borders, horizontal and vertical alignment, indent, rotation, shrink to fit, reading direction, wrap, locked and hidden, number format |
-| Document properties                                                                               | six fields: title, subject, creator, description, keywords, created                                                                                                                                                                                                                |
-| Column widths, row heights, hidden rows, columns and sheets                                       | yes, with the [limits](docs/PARITY.md#ods)                                                                                                                                                                                                                                         |
-| Background and in-cell pictures, column auto width                                                | no                                                                                                                                                                                                                                                                                 |
-| Panes, view settings, row and column formats, validation, auto-filter, page setup, images, tables | yes, not from the streaming writers                                                                                                                                                                                                                                                |
-| Conditional formatting, sheet protection, outline groups, page breaks                             | yes, not from the streaming writers, with the [limits](docs/PARITY.md#ods)                                                                                                                                                                                                         |
-| Named ranges                                                                                      | Workbook and sheet-local ranges, including relative base cells                                                                                                                                                                                                                     |
+| Feature                                   | `readOds` and `writeOds`                                                                                                                                                                                             |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Values, merges and links                  | Strings, numbers, booleans, dates and fixed-length times. A link can replace a string's display text                                                                                                                 |
+| Formulas                                  | Translated between Excel syntax and OpenFormula. Unsupported formulas fall back to their cached value                                                                                                                |
+| Named ranges                              | Workbook and sheet-local ranges, including relative base cells                                                                                                                                                       |
+| Rich text and **these cell style facets** | Font name, size, colour, bold, italic, underline, strikethrough, super/subscript, background colour, borders, alignment, indent, rotation, shrink to fit, reading direction, wrap, cell protection and number format |
+| Document properties                       | Title, subject, creator, description, keywords, created and modified                                                                                                                                                 |
+| Layout and views                          | Row and column formats, sizes and defaults, hidden rows, columns and sheets, tab colour, frozen or split panes, zoom, gridlines, headings and right-to-left                                                          |
+| Tables and filters                        | Database ranges with header cells and filter buttons. Table styles and total definitions are lost                                                                                                                    |
+| Other sheet features                      | Validation, conditional formatting, sheet protection, outline groups, page breaks, page setup, headers and footers, cell-anchored pictures                                                                           |
+| Omitted                                   | Auto width, background and in-cell pictures, charts, text boxes and notes                                                                                                                                            |
 
-Unsupported properties are dropped silently during conversion.
+Use `readOds(bytes, { readStyles: true })` for rich text, cell, row and
+column formats and conditional rule styles. An explicit cell style wins
+over a row default, then a column default. Sizes, visibility, page setup
+and views are read even with styles off. Unsupported properties such as
+`quotePrefix` are dropped silently. See [ODS limits](docs/PARITY.md#ods).
 
-Two consequences worth knowing before you rely on it:
-
-- Two cell styles that differ _only_ in an unsupported property (say one
-  with `quotePrefix`) may be written as two identical definitions.
-- A cell styled entirely with unsupported properties gets no style
-  reference at all, rather than an empty one.
-
-Use `readOds(bytes, { readStyles: true })` to resolve named styles from
-`styles.xml` and automatic styles from `content.xml`, including their
-parent style chains. A cell's own style wins over the row default, which
-wins over the column default. Sizes and hidden flags are read without
-`readStyles`. Page setup is not imported.
+`streamOdsRows(input, { sheets: ["Sales"] })` yields values with the
+original row and sheet indexes. Omit `sheets` to walk every sheet.
+`maxRows` counts yielded rows across the selection. As with XLSX,
+`maxInputBytes` bounds the buffered ZIP prefix and full archive fallback.
 
 ### Read, edit, write
 
@@ -842,13 +807,11 @@ toWriteOptions(wb, {
 // dropped charts  Sheet1  the read model (`Chart`) and the write model …
 ```
 
-Editing someone else's file rather than producing a new one? Use
-`openXlsx` / `saveXlsx` below instead — that path preserves the parts
-hucre does not regenerate, so nothing is dropped.
+For edits to an existing file use `openXlsx` and `saveXlsx`.
 
 ### Round-trip Preservation
 
-Open, modify, save — without losing charts, macros, or features hucre doesn't natively handle:
+Open the full workbook and keep its sheet objects when moving tabs.
 
 ```ts
 import { openXlsx, saveXlsx } from "hucre/xlsx"
@@ -858,13 +821,16 @@ workbook.sheets[0].rows[0][0] = "Updated!"
 const output = await saveXlsx(workbook) // Charts, VBA, themes preserved
 ```
 
-Preservation is a property of **this** path. `openXlsx`/`saveXlsx` copies
-every part it does not regenerate byte-for-byte, so anything hucre does
-not model survives. `readXlsx`/`writeXlsx` is the authoring path: it
-rebuilds the workbook from the model, and only what `WriteSheet` and
-`WriteOptions` describe comes out the other side. Reading an `.xlsm` with
-`readXlsx` and writing it back leaves no `xl/vbaProject.bin` — use
-`openXlsx`/`saveXlsx` to edit a macro-enabled workbook.
+Preservation is a property of **this** path. `saveXlsx` copies retained
+opaque parts such as VBA byte-for-byte, patches linked drawings and
+rebuilds worksheets. Deleting a sheet can remove its private parts.
+Cloning a sheet copies its model only. Some features, including Excel
+Place in Cell pictures, can disappear even without edits. See the
+[package limits](docs/PARITY.md#editing-an-xlsx-package).
+
+A fresh `writeXlsx` export uses only what `WriteSheet` and `WriteOptions`
+describe. Reading an `.xlsm` with `readXlsx` and writing it back through
+`toWriteOptions` leaves no `xl/vbaProject.bin`.
 
 To attach a macro project to a workbook you are authoring, pass the
 binary to `writeXlsx` — the output becomes macro-enabled:
@@ -909,7 +875,7 @@ dereference); resolved strings live in the linked file.
 
 ### Cell-Embedded Images (WPS DISPIMG)
 
-WPS Office (and recent Excel versions) embed images inside cells via a
+WPS Office embeds images inside cells via a
 workbook-level `xl/cellimages.xml` registry referenced from
 `=_xlfn.DISPIMG("<id>", 1)` formulas. hucre reads the registry into a
 typed `workbook.cellImages` array and re-declares the part on
@@ -1068,8 +1034,12 @@ or any sibling sheet, and accept either `rows` (raw 2-D arrays) or
 
 ### Charts
 
-Charts (`xl/charts/chartN.xml` plus the optional `styleN.xml` /
-`colorsN.xml` companions) round-trip through three layers:
+Use `openXlsx` and `saveXlsx` to keep an existing chart and its companion
+parts. Edit the original `sheet.charts` entries in place. Moving an anchor
+or repointing a formula can keep formatting that a rewrite loses. See
+[chart edits and cache checks](docs/PARITY.md#charts).
+
+For parsing and authoring, use these functions.
 
 - `parseChart(xml)` / `readXlsx().sheets[].charts[]` — surfaces a
   read-side `Chart` record (kinds, title, series, axes, legend, data
@@ -1101,8 +1071,9 @@ The write side is narrower than the read side on chart kinds:
 area`, and `SheetChart.type` holds a single kind — so combo charts
 (several chart-type elements in one plot area) parse fine but cannot be
 authored. `writeXlsx` throws on any other kind; `cloneChart` throws on a
-bubble / radar / surface / stock source unless `options.type` coerces it
-to a writable kind.
+bubble, radar, surface, stock or ofPie source with no writable family
+unless you pass `options.type`. Cloning can flatten 3D families and selects
+one writable family from a combination.
 
 | Family                                                                                                                       | Read | Write | Clone |
 | ---------------------------------------------------------------------------------------------------------------------------- | :--: | :---: | :---: |
@@ -1220,20 +1191,15 @@ covered.
 #### Clone — `cloneChart(source, options)`
 
 `cloneChart` takes a parsed `Chart` and a `CloneChartOptions` override
-bag and returns a `SheetChart` ready for `writeXlsx`. Every override
-field uses the same grammar:
+bag and returns a `SheetChart` ready for `writeXlsx`. Supply `anchor`.
+For formatting, omit the override or pass `undefined` to inherit. Use
+`null` where the type allows it to clear a setting.
 
-- `undefined` (or omitted) — inherit the source value.
-- `null` — drop the source value (writer falls back to the OOXML
-  default for that slot).
-- a typed value — replace the source value (after running through the
-  same clamp / normalize as the writer).
-
-Per-series overrides are supplied as a positional `series` array;
-each entry merges with the source series at the matching index.
+Use `seriesOverrides` to edit series by index. Supplying `series`
+replaces the full list and ignores `seriesOverrides`.
 
 ```ts
-import { cloneChart, openXlsx, parseChart, writeXlsx } from "hucre"
+import { cloneChart, openXlsx, writeXlsx } from "hucre"
 
 const wb = await openXlsx(templateBytes)
 const sourceChart = wb.sheets[0].charts?.[0]
@@ -1245,7 +1211,7 @@ const cloned = cloneChart(sourceChart, {
   title: "FY 2026 Revenue by Region",
   titleColor: "1F77B4",
   legend: "right",
-  series: [
+  seriesOverrides: [
     { values: "B2:B13", categories: "A2:A13", color: "1F77B4" },
     { values: "C2:C13", categories: "A2:A13", color: null /* drop template tint */ },
   ],
@@ -1256,13 +1222,7 @@ const out = await writeXlsx({
 })
 ```
 
-A common pattern is "template -> override -> write" — keep one
-chart-of-each-flavour template and use `cloneChart` to spawn many
-variants without re-encoding the whole `<c:chartSpace>` tree by
-hand. See [`CloneChartOptions` in
-`src/xlsx/chart-clone.ts`](https://github.com/productdevbook/hucre/blob/main/src/xlsx/chart-clone.ts) for the full
-override surface (every knob on `SheetChart` has a matching
-`undefined | null | value` override field).
+See [`CloneChartOptions`](src/xlsx/chart-clone.ts) for the override types.
 
 #### Walking and adding charts
 
@@ -1400,24 +1360,17 @@ const copy = cloneSheet(sheet, "Copy") // Deep clone
 moveSheet(workbook, 0, 2) // Reorder sheets
 ```
 
-`insertRows`, `deleteRows`, `insertColumns` and `deleteColumns` move the
-references too — formula text, the formulas inside data validations and
-conditional rules, sparkline ranges, page breaks and text-box anchors —
-so a formula below an insertion still points at its own arguments. A
-reference into a deleted row becomes `#REF!`; a range the deletion clips
-shrinks; a reference qualified with another sheet is left alone.
+Pass the workbook last to `insertRows`, `deleteRows`, `insertColumns`,
+`deleteColumns` or `moveRows` to update references on other sheets,
+defined names and worksheet pivot sources in the model. For example,
+`insertRows(sheet, 5, 3, workbook)` also updates `Sales!A6` on another
+sheet if the edited sheet is Sales. Without the workbook, the operation
+can reach only the edited sheet.
 
-Two limits worth knowing:
-
-- **Workbook-level references are out of reach.** These functions take a
-  `Sheet`, so `Workbook.namedRanges`, defined names, external-link caches
-  and pivot caches cannot be updated from here.
-- **`sortRows` does not rewrite formulas.** Sorting has no correct answer
-  for a relative reference, which is why Excel warns about it too.
-- **Inserts stop at the grid edge.** An insert that would push nonblank
-  cells off the sheet throws; formatting pushed off the edge is clipped
-  to the last row or column instead — ranges shrink, and entries pushed
-  wholly off are dropped.
+`sortRows` translates relative formulas and refuses multi-row merges.
+`copyRange` takes validation, conditional formatting and sparklines with
+the cells. These operations do not recalculate formulas or move references
+inside opaque package parts. See [what moves](docs/PARITY.md#editing-sheet-positions).
 
 ### HTML & Markdown Export
 
@@ -2059,23 +2012,29 @@ hucre works everywhere — no Node.js APIs (`fs`, `crypto`, `Buffer`) in core.
 ## Architecture
 
 ```
-hucre (~114 KB gzipped for the whole barrel; 2–64 KB for the common
-       subpath imports — see the bundle-size footnote above)
+src/
 ├── zip/            Zero-dep DEFLATE/inflate + ZIP read/write (+ streaming both ways)
 ├── xml/            SAX parser + XML writer (CSP-compliant, no eval)
 ├── xlsx/
 │   ├── reader      Shared strings, styles, worksheets, relationships
 │   ├── writer      Styles, shared strings, drawing, tables, comments
-│   ├── roundtrip   Open → modify → save with preservation
+│   ├── roundtrip   Open and save an existing workbook
+│   ├── sheet-capture, preserved-*   Keep worksheet XML, parts, styles and charts
+│   ├── chart/      Chart fields, formatting, parsing and writing
 │   ├── stream-*    Streaming reader (AsyncGenerator) + incremental/streaming writers
-│   └── auto-width  Font-aware column width calculation
-├── ods/            OpenDocument Spreadsheet read/write
+│   ├── auto-width  Font-aware column width calculation
+│   └── xlsb/       Binary workbook reader
+├── xls/            Legacy workbook reader
+├── ods/            OpenDocument Spreadsheet read/write and streaming
+├── json/           JSON and NDJSON
 ├── csv/            RFC 4180 parser/writer + streaming
 ├── export/         HTML, Markdown, JSON, TSV output + HTML import
-├── hucre           Unified read/write API, format auto-detect
+├── defter          Unified read/write API, format auto-detect
 ├── builder         Fluent WorkbookBuilder / SheetBuilder API
 ├── template        {{placeholder}} template engine
-├── sheet-ops       Insert/delete/move/sort/find/replace, clone, copy
+├── sheet-ops       Public sheet operations
+├── sheet/          Grid edits, reference shifts, feature handling and copying
+├── _opened-values, _kept   Edit snapshots and retained XLSX metadata
 ├── cell-utils      parseCellRef, colToLetter, parseRange, isInRange
 ├── image           imageFromBase64 utility
 ├── worker          Web Worker serialization helpers
@@ -2084,6 +2043,8 @@ hucre (~114 KB gzipped for the whole barrel; 2–64 KB for the common
 ├── _schema         Schema validation, type coercion, error collection
 └── cli             Convert, inspect, validate (citty + consola)
 ```
+
+See the [module map and regression tests](docs/V2.md#where-a-change-belongs).
 
 Zero dependencies. Pure TypeScript. The ZIP engine uses `CompressionStream`/`DecompressionStream` Web APIs with a pure TS fallback.
 
@@ -2106,7 +2067,7 @@ Zero dependencies. Pure TypeScript. The ZIP engine uses `CompressionStream`/`Dec
 | `writeXlsx(options)`               | Generate XLSX, returns `Uint8Array`                                                     |
 | `readXlsxObjects(input, options?)` | Read sheet as `{ data, headers }` — mirror of CSV                                       |
 | `writeXlsxObjects(data, options?)` | Write objects to XLSX (auto-derives headers from keys)                                  |
-| `openXlsx(input, options?)`        | Open for round-trip (preserves unknown parts)                                           |
+| `openXlsx(input, options?)`        | Open for editing with package state                                                     |
 | `saveXlsx(workbook)`               | Save round-trip workbook back to XLSX                                                   |
 | `streamXlsxRows(input, options?)`  | AsyncGenerator yielding rows one at a time                                              |
 | `streamXlsRows(input, options?)`   | The same for a legacy `.xls` sheet (BIFF5/BIFF8)                                        |
@@ -2138,7 +2099,9 @@ Zero dependencies. Pure TypeScript. The ZIP engine uses `CompressionStream`/`Dec
 | `writeOds(options)`               | Generate ODS                                                          |
 | `readOdsObjects(input, options?)` | Read sheet as `{ data, headers }`                                     |
 | `writeOdsObjects(data, options?)` | Write objects to ODS                                                  |
-| `streamOdsRows(input)`            | AsyncGenerator yielding ODS rows                                      |
+| `streamOdsRows(input, options?)`  | AsyncGenerator yielding ODS rows                                      |
+| `writeOdsStream(rows, options?)`  | Pull rows into a `ReadableStream<Uint8Array>`                         |
+| `OdsStreamWriter`                 | Buffer styled rows until `finish()`                                   |
 
 ### CSV
 
@@ -2180,21 +2143,21 @@ Zero dependencies. Pure TypeScript. The ZIP engine uses `CompressionStream`/`Dec
 
 ### Sheet Operations
 
-| Function                                | Description                     |
-| --------------------------------------- | ------------------------------- |
-| `insertRows(sheet, index, count)`       | Insert rows, shift down         |
-| `deleteRows(sheet, index, count)`       | Delete rows, shift up           |
-| `insertColumns(sheet, index, count)`    | Insert columns, shift right     |
-| `deleteColumns(sheet, index, count)`    | Delete columns, shift left      |
-| `moveRows(sheet, from, count, to)`      | Move rows                       |
-| `cloneSheet(sheet, name)`               | Deep clone a sheet              |
-| `copySheetToWorkbook(sheet, wb, name?)` | Copy sheet between workbooks    |
-| `copyRange(sheet, source, target)`      | Copy cell range within sheet    |
-| `moveSheet(wb, from, to)`               | Reorder sheets                  |
-| `removeSheet(wb, index)`                | Remove a sheet                  |
-| `sortRows(sheet, col, order?)`          | Sort rows by column             |
-| `findCells(sheet, predicate)`           | Find cells by value or function |
-| `replaceCells(sheet, find, replace)`    | Find and replace values         |
+| Function                                        | Description                     |
+| ----------------------------------------------- | ------------------------------- |
+| `insertRows(sheet, index, count, workbook?)`    | Insert rows, shift down         |
+| `deleteRows(sheet, index, count, workbook?)`    | Delete rows, shift up           |
+| `insertColumns(sheet, index, count, workbook?)` | Insert columns, shift right     |
+| `deleteColumns(sheet, index, count, workbook?)` | Delete columns, shift left      |
+| `moveRows(sheet, from, count, to, workbook?)`   | Move rows                       |
+| `cloneSheet(sheet, name)`                       | Deep clone a sheet              |
+| `copySheetToWorkbook(sheet, wb, name?)`         | Copy sheet between workbooks    |
+| `copyRange(sheet, source, target)`              | Copy cell range within sheet    |
+| `moveSheet(wb, from, to)`                       | Reorder sheets                  |
+| `removeSheet(wb, index)`                        | Remove a sheet                  |
+| `sortRows(sheet, col, order?)`                  | Sort rows by column             |
+| `findCells(sheet, predicate)`                   | Find cells by value or function |
+| `replaceCells(sheet, find, replace)`            | Find and replace values         |
 
 ### Export
 
@@ -2289,10 +2252,11 @@ biggest source of surprise.
 what is read-only, what is write-only, and why. If you hit a loss that is
 not on that page, it is a bug worth reporting.
 
-The short version: use `openXlsx`/`saveXlsx` when editing someone else's
-workbook — parts hucre does not model are copied byte-for-byte. Use
-`readXlsx`/`writeXlsx` when producing a new one, where only what
-`WriteSheet` and `WriteOptions` describe survives.
+## Migrating to v2
+
+The [migration guide](docs/V2.md#migration-checks) lists the observable
+changes from main, including stricter input checks, sheet edits, ODS
+conversion and streamed formula results.
 
 ## Migrating to v1
 
@@ -2317,7 +2281,6 @@ See the [issue tracker](https://github.com/productdevbook/hucre/issues) for the 
 
 - Formula evaluation engine
 - Chart authoring for the remaining kinds — bubble, radar, surface, stock, and combo (multi-kind plot areas); these read and round-trip today
-- Streaming XML reader (`readXml` takes a whole string today)
 - Conditional formatting: `timePeriod` rules, and the `rank` / `percent` / `bottom` / `aboveAverage` / `equalAverage` / `stdDev` knobs on `top10` and `aboveAverage`
 - Auto-filter colour and icon criteria
 - Cell-embedded ("Place in Cell") pictures — read, but neither written nor kept by `saveXlsx`; see `docs/PARITY.md`
