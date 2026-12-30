@@ -1478,6 +1478,15 @@ describe("resolveAxes", () => {
 })
 
 describe("parseAxisInfo", () => {
+  it("reads date-axis intervals without category flags and ignores blank bounds", () => {
+    const axis = el(
+      "dateAx",
+      '<c:scaling><c:min val="  "/><c:max val="15"/></c:scaling>' +
+        '<c:tickLblSkip val="3"/><c:auto val="0"/><c:noMultiLvlLbl val="1"/>',
+    )
+    expect(parseAxisInfo(axis, "between")).toEqual({ scale: { max: 15 }, tickLblSkip: 3 })
+  })
+
   it("threads the axis-title border cap and compound onto the parsed record", () => {
     // `<c:catAx><c:title><c:spPr><a:ln cap=".." cmpd=".."/>` is the only
     // route these two knobs reach `ChartAxisInfo`.

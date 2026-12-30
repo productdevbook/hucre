@@ -1,55 +1,43 @@
 import type { ChartColor, ChartDataTable, SheetChart } from "../../_types"
 import type { XmlElement } from "../../xml/parser"
-import { xmlElement, xmlSelfClose } from "../../xml/writer"
+import { xmlElement } from "../../xml/writer"
 import { parseShape, buildShape } from "./shape"
 import { findChild, readBoolVal } from "./util"
-import { parseRun, readRun, buildTxPr } from "./title"
+import { parseRun, readRunField, buildTxPr } from "./title"
+import { type Reader, type Fields, flag, readFields, writeFields } from "./fields"
+
+const enabled = { ...flag, fallback: true }
+const borders = {
+  showHorzBorder: enabled,
+  showVertBorder: enabled,
+  showOutline: enabled,
+  showKeys: enabled,
+} satisfies Fields<ChartDataTable>
 
 export function parseDataTable(plotArea: XmlElement): ChartDataTable | undefined {
   const el = findChild(plotArea, "dTable")
   if (!el) return undefined
   const out: ChartDataTable = {}
-  const showHorzBorder = parseDataTableFlag(el, "showHorzBorder")
-  if (showHorzBorder !== undefined) out.showHorzBorder = showHorzBorder
-  const showVertBorder = parseDataTableFlag(el, "showVertBorder")
-  if (showVertBorder !== undefined) out.showVertBorder = showVertBorder
-  const showOutline = parseDataTableFlag(el, "showOutline")
-  if (showOutline !== undefined) out.showOutline = showOutline
-  const showKeys = parseDataTableFlag(el, "showKeys")
-  if (showKeys !== undefined) out.showKeys = showKeys
-
+  readFields(el, borders, out)
   parseRun(el, out, "table")
   parseShape(el, out, "data")
   return out
 }
 
-export function parseDataTableBold(dTable: XmlElement): boolean | undefined {
-  return readRun(dTable, "table")?.bold
-}
-
-export function parseDataTableItalic(dTable: XmlElement): boolean | undefined {
-  return readRun(dTable, "table")?.italic
-}
-
-export function parseDataTableUnderline(dTable: XmlElement): boolean | undefined {
-  return readRun(dTable, "table")?.underline
-}
-
-export function parseDataTableStrikethrough(dTable: XmlElement): boolean | undefined {
-  return readRun(dTable, "table")?.strikethrough
-}
-
-export function parseDataTableFontFamily(dTable: XmlElement): string | undefined {
-  return readRun(dTable, "table")?.fontFamily
-}
-
-export function parseDataTableFontColor(dTable: XmlElement): ChartColor | undefined {
-  return readRun(dTable, "table")?.color
-}
-
-export function parseDataTableFontSize(dTable: XmlElement): number | undefined {
-  return readRun(dTable, "table")?.fontSize
-}
+export const parseDataTableBold: Reader<boolean> = (host) =>
+  readRunField(host, "table", (style) => style.bold)
+export const parseDataTableItalic: Reader<boolean> = (host) =>
+  readRunField(host, "table", (style) => style.italic)
+export const parseDataTableUnderline: Reader<boolean> = (host) =>
+  readRunField(host, "table", (style) => style.underline)
+export const parseDataTableStrikethrough: Reader<boolean> = (host) =>
+  readRunField(host, "table", (style) => style.strikethrough)
+export const parseDataTableFontFamily: Reader<string> = (host) =>
+  readRunField(host, "table", (style) => style.fontFamily)
+export const parseDataTableFontColor: Reader<ChartColor> = (host) =>
+  readRunField(host, "table", (style) => style.color)
+export const parseDataTableFontSize: Reader<number> = (host) =>
+  readRunField(host, "table", (style) => style.fontSize)
 
 export function parseDataTableFlag(dTable: XmlElement, local: string): boolean | undefined {
   return readBoolVal(findChild(dTable, local)?.attrs.val)
@@ -63,13 +51,8 @@ export function resolveDataTable(chart: SheetChart): ChartDataTable | undefined 
 }
 
 export function buildDataTable(table: ChartDataTable): string {
-  const children: string[] = [
-    xmlSelfClose("c:showHorzBorder", { val: table.showHorzBorder !== false ? 1 : 0 }),
-    xmlSelfClose("c:showVertBorder", { val: table.showVertBorder !== false ? 1 : 0 }),
-    xmlSelfClose("c:showOutline", { val: table.showOutline !== false ? 1 : 0 }),
-    xmlSelfClose("c:showKeys", { val: table.showKeys !== false ? 1 : 0 }),
-  ]
-
+  const children: string[] = []
+  writeFields(children, borders, table)
   const shape = buildShape(table, "data")
   if (shape) children.push(shape)
   const text = buildTxPr(table, "data")

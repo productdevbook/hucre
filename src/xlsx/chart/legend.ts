@@ -1,3 +1,4 @@
+import { type Reader, chartValue } from "./fields"
 import type {
   ChartBorderDash,
   ChartColor,
@@ -9,11 +10,11 @@ import type {
   SheetChart,
 } from "../../_types"
 import type { XmlElement } from "../../xml/parser"
-import { xmlElement, xmlSelfClose } from "../../xml/writer"
+import { xmlElement } from "../../xml/writer"
 import { parseShape, buildShape } from "./shape"
 import { buildManualLayout, normalizeManualLayout, parseManualLayout } from "./layout"
-import { childElements, findChild, readBoolVal } from "./util"
-import { parseOverlay, parseRun, readRun, buildTxPr, cloneRun } from "./title"
+import { findChild, readBoolVal } from "./util"
+import { parseOverlay, parseRun, readRunField, buildTxPr, cloneRun } from "./title"
 
 export type LegendPos = "t" | "b" | "l" | "r" | "tr"
 
@@ -21,31 +22,22 @@ export interface ResolvedLegendEntry extends ChartLegendEntry {
   delete: boolean
 }
 
+const positions = new Map<ChartLegendPosition, LegendPos>([
+  ["top", "t"],
+  ["bottom", "b"],
+  ["left", "l"],
+  ["right", "r"],
+  ["topRight", "tr"],
+])
+const positionNames = new Map<string, ChartLegendPosition>()
+for (const [name, token] of positions) positionNames.set(token, name)
+
 export function parseLegend(chartEl: XmlElement): false | ChartLegendPosition | undefined {
   const legend = findChild(chartEl, "legend")
   if (!legend) return undefined
   const del = findChild(legend, "delete")
   if (del && readBoolVal(del.attrs.val) === true) return false
-  const pos = findChild(legend, "legendPos")
-  if (!pos) {
-    return "right"
-  }
-  const val = pos.attrs.val
-  if (typeof val !== "string") return "right"
-  switch (val) {
-    case "t":
-      return "top"
-    case "b":
-      return "bottom"
-    case "l":
-      return "left"
-    case "r":
-      return "right"
-    case "tr":
-      return "topRight"
-    default:
-      return undefined
-  }
+  return positionNames.get(findChild(legend, "legendPos")?.attrs.val ?? "r")
 }
 
 export function parseLegendOverlay(chartEl: XmlElement): boolean | undefined {
@@ -58,8 +50,8 @@ export function parseLegendEntries(chartEl: XmlElement): ChartLegendEntry[] | un
   if (!legend) return undefined
   const seen = new Set<number>()
   const out: ChartLegendEntry[] = []
-  for (const child of childElements(legend)) {
-    if (child.local !== "legendEntry") continue
+  for (const child of legend.children) {
+    if (typeof child === "string" || child.local !== "legendEntry") continue
     const idxEl = findChild(child, "idx")
     if (!idxEl) continue
     const raw = idxEl.attrs.val
@@ -77,38 +69,20 @@ export function parseLegendEntries(chartEl: XmlElement): ChartLegendEntry[] | un
   return out.length ? out : undefined
 }
 
-function legendRun(chartEl: XmlElement) {
-  const legend = findChild(chartEl, "legend")
-  return legend && readRun(legend, "legend")
-}
-
-export function parseLegendFontSize(chartEl: XmlElement): number | undefined {
-  return legendRun(chartEl)?.fontSize
-}
-
-export function parseLegendBold(chartEl: XmlElement): boolean | undefined {
-  return legendRun(chartEl)?.bold
-}
-
-export function parseLegendItalic(chartEl: XmlElement): boolean | undefined {
-  return legendRun(chartEl)?.italic
-}
-
-export function parseLegendUnderline(chartEl: XmlElement): boolean | undefined {
-  return legendRun(chartEl)?.underline
-}
-
-export function parseLegendStrikethrough(chartEl: XmlElement): boolean | undefined {
-  return legendRun(chartEl)?.strikethrough
-}
-
-export function parseLegendFontColor(chartEl: XmlElement): ChartColor | undefined {
-  return legendRun(chartEl)?.color
-}
-
-export function parseLegendFontFamily(chartEl: XmlElement): string | undefined {
-  return legendRun(chartEl)?.fontFamily
-}
+export const parseLegendFontSize: Reader<number> = (host) =>
+  readRunField(host, "legend", (style) => style.fontSize)
+export const parseLegendBold: Reader<boolean> = (host) =>
+  readRunField(host, "legend", (style) => style.bold)
+export const parseLegendItalic: Reader<boolean> = (host) =>
+  readRunField(host, "legend", (style) => style.italic)
+export const parseLegendUnderline: Reader<boolean> = (host) =>
+  readRunField(host, "legend", (style) => style.underline)
+export const parseLegendStrikethrough: Reader<boolean> = (host) =>
+  readRunField(host, "legend", (style) => style.strikethrough)
+export const parseLegendFontColor: Reader<ChartColor> = (host) =>
+  readRunField(host, "legend", (style) => style.color)
+export const parseLegendFontFamily: Reader<string> = (host) =>
+  readRunField(host, "legend", (style) => style.fontFamily)
 
 export function parseLegendLayout(chartEl: XmlElement): ChartManualLayout | undefined {
   const legend = findChild(chartEl, "legend")
@@ -116,63 +90,39 @@ export function parseLegendLayout(chartEl: XmlElement): ChartManualLayout | unde
   return parseManualLayout(legend)
 }
 
-function legendShape(chartEl: XmlElement): Partial<SheetChart> {
-  const legend = findChild(chartEl, "legend")
-  const out: Partial<SheetChart> = {}
-  if (legend) parseShape(legend, out, "legend")
-  return out
+function legendShape<K extends keyof SheetChart>(key: K) {
+  return (chart: XmlElement) => {
+    const legend = findChild(chart, "legend")
+    if (!legend) return undefined
+    const out: Partial<SheetChart> = {}
+    parseShape(legend, out, "legend")
+    return out[key]
+  }
 }
 
-export function parseLegendFillColor(chartEl: XmlElement): ChartColor | undefined {
-  return legendShape(chartEl).legendFillColor
-}
-
-export function parseLegendBorderColor(chartEl: XmlElement): ChartColor | undefined {
-  return legendShape(chartEl).legendBorderColor
-}
-
-export function parseLegendBorderWidth(chartEl: XmlElement): number | undefined {
-  return legendShape(chartEl).legendBorderWidth
-}
-
-export function parseLegendBorderDash(chartEl: XmlElement): ChartBorderDash | undefined {
-  return legendShape(chartEl).legendBorderDash
-}
-
-export function parseLegendBorderCap(chartEl: XmlElement): ChartLineCap | undefined {
-  return legendShape(chartEl).legendBorderCap
-}
-
-export function parseLegendBorderCompound(chartEl: XmlElement): ChartLineCompound | undefined {
-  return legendShape(chartEl).legendBorderCompound
-}
+export const parseLegendFillColor: Reader<ChartColor> = legendShape("legendFillColor")
+export const parseLegendBorderColor: Reader<ChartColor> = legendShape("legendBorderColor")
+export const parseLegendBorderWidth: Reader<number> = legendShape("legendBorderWidth")
+export const parseLegendBorderDash: Reader<ChartBorderDash> = legendShape("legendBorderDash")
+export const parseLegendBorderCap: Reader<ChartLineCap> = legendShape("legendBorderCap")
+export const parseLegendBorderCompound: Reader<ChartLineCompound> =
+  legendShape("legendBorderCompound")
 
 export function resolveLegendPosition(chart: SheetChart): LegendPos | null {
   if (chart.legend === false) return null
   if (chart.legend === undefined) {
     return chart.type === "scatter" ? "b" : "r"
   }
-  switch (chart.legend) {
-    case "top":
-      return "t"
-    case "bottom":
-      return "b"
-    case "left":
-      return "l"
-    case "right":
-      return "r"
-    case "topRight":
-      return "tr"
-  }
+  return positions.get(chart.legend) ?? null
 }
 
 export function buildLegend(pos: LegendPos, chart: SheetChart): string {
   const entries = resolveLegendEntries(chart)
-  const children: string[] = [xmlSelfClose("c:legendPos", { val: pos })]
+  const children: string[] = [chartValue("legendPos", pos)]
   for (const entry of entries) {
     const entryChildren: string[] = [
-      xmlSelfClose("c:idx", { val: entry.idx }),
-      xmlSelfClose("c:delete", { val: entry.delete ? 1 : 0 }),
+      chartValue("idx", entry.idx),
+      chartValue("delete", entry.delete ? 1 : 0),
     ]
     const tx = buildTxPr(entry, "entry")
     if (tx) entryChildren.push(tx)
@@ -180,7 +130,7 @@ export function buildLegend(pos: LegendPos, chart: SheetChart): string {
   }
   const layout = buildManualLayout(normalizeManualLayout(chart.legendLayout))
   if (layout) children.push(layout)
-  children.push(xmlSelfClose("c:overlay", { val: chart.legendOverlay === true ? 1 : 0 }))
+  children.push(chartValue("overlay", chart.legendOverlay === true ? 1 : 0))
   const shape = buildShape(chart, "legend")
   if (shape) children.push(shape)
   const text = buildTxPr(chart, "legend")
