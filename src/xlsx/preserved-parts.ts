@@ -1,4 +1,4 @@
-import type { Sheet } from "../_types"
+import type { Sheet, Workbook } from "../_types"
 import { parseSax } from "../xml/parser"
 import { FEATURE_PROPERTY_BAG_PART_PATH } from "./feature-property-bag"
 import { METADATA_PART_PATH } from "./metadata"
@@ -30,9 +30,6 @@ const regenerated = [
   relsPathFor(part.WORKBOOK),
   part.CORE.toLowerCase(),
   part.APP.toLowerCase(),
-  "xl/drawings/vmldrawing",
-  "xl/drawings/_rels/vmldrawing",
-  "xl/comments",
   "xl/tables/table",
   "xl/tables/_rels/",
 ]
@@ -99,10 +96,11 @@ function isUntouchedChartsheet({ sheet }: SheetParts, source: Sheet, path: strin
 
 function restoreSheetParts(
   { sheets, types }: XlsxPackage,
-  source: Sheet[],
+  workbook: Workbook,
   { rawEntries: entries, originalSheetIndexes, originalSheetPaths }: RoundtripState,
   sheetViews: RoundtripState["sheetViews"],
 ): SheetPlan {
+  const source = workbook.sheets
   const keep = new Set<string>()
   const drop = new Set<string>()
   const plan: SheetPlan = {
@@ -117,11 +115,39 @@ function restoreSheetParts(
   const owners = new Map<number, SheetParts>()
   const drawings = new Set<number>()
   let last = 0
+  const foreign = new Set<string>()
   for (const entry of sheets) {
     const index = originalSheetIndexes.get(source[entry.number - 1])
     if (index !== undefined) owners.set(index, entry)
+    const path = index === undefined ? undefined : originalSheetPaths[index]
+    if (path && isUntouchedChartsheet(entry, source[entry.number - 1], path)) {
+      entry.foreign = true
+      foreign.add(path)
+      ;(types.foreignSheets ??= new Map()).set(entry.number, { kind: "chartsheet", path })
+      continue
+    }
     entry.saved = { slicers: [], timelines: [], pivots: [] }
     if (entry.result.drawingRId) last = entry.number
+  }
+  if (foreign.size) {
+    includeDependencies(entries, foreign)
+    const legacy = new Set<number>()
+    for (const path of foreign) {
+      const n = drawingNumberOf(path)
+      if (n) {
+        drawings.add(n)
+        last = Math.max(last, n)
+      }
+      const match = /^xl\/(?:comments|drawings\/vmlDrawing(?:HF)?)(\d+)\.(?:xml|vml)$/i.exec(path)
+      if (match) legacy.add(Number(match[1]))
+    }
+    let next = sheets.length
+    for (const entry of sheets) {
+      if (entry.foreign || !legacy.has(entry.number)) continue
+      do next++
+      while (legacy.has(next))
+      entry.legacyNumber = next
+    }
   }
   if (entries.has(part.CELL_IMAGES)) keep.add(part.CELL_IMAGES)
   if (entries.has(part.THEME)) keep.add(part.THEME)
@@ -129,16 +155,7 @@ function restoreSheetParts(
   for (const [index, path] of originalSheetPaths.entries()) {
     if (!path) continue
     const entry = owners.get(index)
-    if (entry && isUntouchedChartsheet(entry, source[entry.number - 1], path)) {
-      entry.foreign = true
-      entry.saved = undefined
-      keep.add(path)
-      ;(types.foreignSheets ??= new Map()).set(entry.number, { kind: "chartsheet", path })
-      const rels = entries.get(relsPathFor(path))
-      for (const rel of rels ? parseRelationships(decoder.decode(rels)) : [])
-        last = Math.max(last, drawingNumberOf(resolvePath(dirname(path), rel.target)))
-      continue
-    }
+    if (entry?.foreign) continue
     const links = entry?.saved
     const opened = entry && sheetViews.get(source[entry.number - 1])?.opened
     if (opened) planSheet(plan, entry, opened, path, source[entry.number - 1])
@@ -155,10 +172,7 @@ function restoreSheetParts(
         const n = drawingNumberOf(resolved)
         if (n) last = Math.max(last, n)
         if (links) links.hadDrawing = true
-        if (
-          opened &&
-          planDrawing(plan, entry, opened, resolved, source[entry.number - 1], source)
-        ) {
+        if (opened && planDrawing(plan, entry, opened, resolved, workbook)) {
           drop.add(resolved)
           continue
         }
@@ -191,6 +205,7 @@ function restoreSheetParts(
   }
 
   includeDependencies(entries, keep)
+  for (const path of foreign) keep.add(path)
   includeDependencies(entries, drop)
 
   // An explicit thread target takes precedence over the sheet-number fallback.
@@ -207,7 +222,8 @@ function restoreSheetParts(
     } else drop.add(path)
   }
   for (const entry of sheets) {
-    if (entry.result.drawingRId && drawings.has(entry.number)) entry.drawingNumber = ++last
+    if (entry.result.drawingRId && !entry.saved?.composed && drawings.has(entry.number))
+      entry.drawingNumber = ++last
     if (entry.saved?.planned) {
       if (entry.saved.composed || (!entry.result.drawingRId && entry.charts?.length))
         entry.drawingNumber = ++last
@@ -244,10 +260,14 @@ function reserveMedia({ sheets, types, saved }: XlsxPackage, keep: Set<string>):
   }
 }
 
-export function restoreParts(pkg: XlsxPackage, source: Sheet[], state: RoundtripState): SheetPlan {
+export function restoreParts(
+  pkg: XlsxPackage,
+  workbook: Workbook,
+  state: RoundtripState,
+): SheetPlan {
   const { types } = pkg
   const entries = state.rawEntries
-  const preserved = restoreSheetParts(pkg, source, state, state.sheetViews)
+  const preserved = restoreSheetParts(pkg, workbook, state, state.sheetViews)
   numberedParts(entries, types, preserved.drop)
   reserveMedia(pkg, preserved.keep)
   types.hasTheme = entries.has(part.THEME)
@@ -316,7 +336,10 @@ export function copyPreserved(
       continue
     if (path === part.CUSTOM && !saved?.keepCustom) continue
     if (regenerated.some((prefix) => lower.startsWith(prefix))) continue
-    if (!keep.has(path) && /^xl\/(?:drawings\/(?:_rels\/)?drawing|media\/image)/.test(lower))
+    if (
+      !keep.has(path) &&
+      /^xl\/(?:comments|drawings\/(?:_rels\/)?(?:vml)?drawing|media\/image)/.test(lower)
+    )
       continue
     zip.add(path, plan.replaced.get(path) ?? data, { compress: false })
     copied.add(path)

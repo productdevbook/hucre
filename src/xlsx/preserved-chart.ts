@@ -1,6 +1,10 @@
 // Edits that fit into a chart's original XML, so its formatting survives.
-import type { Chart, Sheet } from "../_types"
-import { parseRange } from "../cell-utils"
+import type { Chart, Sheet, Workbook } from "../_types"
+import { parseRange, type RangeFilter } from "../_cell-ref"
+import { dateToSerial } from "../_date"
+import { reconcileRowEdit } from "../_opened-values"
+import { parseCellKey } from "../_validate"
+import { MAX_COL_INDEX, MAX_ROW_INDEX } from "../limits"
 import type { XmlElement } from "../xml/parser"
 import { allElements, childElements, findChild, findDescendant } from "../xml/tree"
 
@@ -48,43 +52,111 @@ export function otherFormulas(xml: XmlElement, chart: Chart): string[] {
   return otherReferences(xml, chart).map(({ formula }) => formula.text ?? "")
 }
 
-/** A digest of what the cells a formula names hold; `undefined` when it is not one plain range. */
-export function cellsAt(sheets: readonly Sheet[], formula: string): string | undefined {
-  const match = /^(?:'((?:[^']|'')+)'|([^'!,()]+))!(\$?[A-Z]+\$?\d+(?::\$?[A-Z]+\$?\d+)?)$/i.exec(
-    formula,
-  )
-  if (!match) return undefined
-  const name = (match[1]?.replaceAll("''", "'") ?? match[2]).toLowerCase()
-  const sheet = sheets.find((s) => s.name.toLowerCase() === name)
-  if (!sheet) return undefined
-  const { startRow, endRow, startCol, endCol } = parseRange(match[3].replaceAll("$", ""))
-  if ((endRow - startRow + 1) * (endCol - startCol + 1) > 1_048_576) return undefined
-  // A 53-bit digest: a chart may show a hundred columns of a large sheet.
-  let a = 0xdeadbeef
-  let b = 0x41c6ce57
-  function add(value: unknown): void {
-    const text = JSON.stringify(value ?? null) + ","
-    for (let i = 0; i < text.length; i++) {
-      const code = text.charCodeAt(i)
-      a = Math.imul(a ^ code, 2654435761)
-      b = Math.imul(b ^ code, 1597334677)
-    }
-  }
-  for (let r = startRow; r <= endRow; r++)
-    for (let c = startCol; c <= endCol; c++) {
-      const cell = sheet.cells?.get(`${r},${c}`)
-      add(sheet.rows[r]?.[c])
-      add(cell?.value)
-      add(cell?.formulaResult)
-    }
-  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909)
-  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909)
-  return `${endRow - startRow},${endCol - startCol},${4294967296 * (2097151 & b) + (a >>> 0)}`
+function valueAt(sheet: Sheet, row: number, col: number) {
+  const value = row < sheet.rows.length ? sheet.rows[row]?.[col] : undefined
+  const source = sheet.cells?.get(`${row},${col}`)
+  if (!source) return value
+  const cell = reconcileRowEdit(source, value)
+  if (cell.formula !== undefined)
+    return cell.formulaResultType === "error" ? NaN : (cell.formulaResult ?? NaN)
+  if (cell.type === "error") return NaN
+  if (cell.richText?.length) return cell.richText.map((run) => run.text).join("")
+  return cell.value === null && cell !== source ? null : (cell.value ?? value)
 }
 
-export function chartFormulas(chart: Chart): string[] {
-  const series = (chart.series ?? []).flatMap((s) => slots.map(([key]) => s[key]))
-  return [...series, ...(chart.formulas ?? [])].filter((formula) => formula !== undefined)
+function singleChild(parent: XmlElement, name: string): XmlElement | undefined {
+  let found: XmlElement | undefined
+  for (const child of parent.children) {
+    if (typeof child === "string" || child.local !== name) continue
+    if (found) return undefined
+    found = child
+  }
+  return found
+}
+
+function matchesNonblankCount(sheet: Sheet, range: RangeFilter, expected: number): boolean {
+  const { startRow, endRow, startCol, endCol } = range
+  let covered = endRow < sheet.rows.length
+  for (let r = startRow; r <= endRow && r < sheet.rows.length; r++) {
+    const length = sheet.rows[r]?.length ?? 0
+    if (length <= endCol) covered = false
+    for (let c = startCol; c <= endCol && c < length; c++)
+      if (valueAt(sheet, r, c) != null && --expected < 0) return false
+  }
+  if (!covered && sheet.cells) {
+    for (const key of sheet.cells.keys()) {
+      const { row, col } = parseCellKey(key)
+      if (row < startRow || row > endRow || col < startCol || col > endCol) continue
+      if (row < sheet.rows.length && col < (sheet.rows[row]?.length ?? 0)) continue
+      if (valueAt(sheet, row, col) != null && --expected < 0) return false
+    }
+  }
+  return expected === 0
+}
+
+function matchesCache(cache: XmlElement, formula: string, workbook: Workbook): boolean {
+  const numeric = cache.local === "numCache"
+  if (!numeric && cache.local !== "strCache" && cache.local !== "multiLvlStrCache") return false
+  const match =
+    /^(?:'((?:[^']|'')+)'|([^'!,()]+))!(\$?[A-Z]{1,3}\$?[1-9]\d{0,6}(?::\$?[A-Z]{1,3}\$?[1-9]\d{0,6})?)$/i.exec(
+      formula,
+    )
+  if (!match) return false
+  const name = (match[1]?.replaceAll("''", "'") ?? match[2]).toLowerCase()
+  const sheet = workbook.sheets.find((s) => s.name.toLowerCase() === name)
+  if (!sheet) return false
+  const range = parseRange(match[3].replaceAll("$", ""))
+  const { startRow, endRow, startCol, endCol } = range
+  if (endRow > MAX_ROW_INDEX || endCol > MAX_COL_INDEX || endRow < startRow || endCol < startCol)
+    return false
+  const height = endRow - startRow + 1
+  const width = endCol - startCol + 1
+  const rawCount = singleChild(cache, "ptCount")?.attrs.val
+  if (!rawCount || !/^\d+$/.test(rawCount)) return false
+  const count = Number(rawCount)
+  const levels =
+    cache.local === "multiLvlStrCache"
+      ? childElements(cache).filter((child) => child.local === "lvl")
+      : [cache]
+  const vertical = height === count && width === levels.length
+  if (!levels.length || (!vertical && (width !== count || height !== levels.length))) return false
+
+  let present = 0
+  for (const [level, points] of levels.entries()) {
+    const row = vertical ? startRow : endRow - level
+    const col = vertical ? endCol - level : startCol
+    let previous = -1
+    for (const point of points.children) {
+      if (typeof point === "string" || point.local !== "pt") continue
+      const idx = Number(point.attrs.idx)
+      if (!/^\d+$/.test(point.attrs.idx) || idx <= previous || idx >= count) return false
+      previous = idx
+      const text = singleChild(point, "v")?.text
+      if (text === undefined) return false
+      const value = valueAt(sheet, vertical ? row + idx : row, vertical ? col : col + idx)
+      if (numeric) {
+        const number =
+          value instanceof Date ? dateToSerial(value, workbook.dateSystem === "1904") : value
+        if (
+          !Number.isFinite(number) ||
+          !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text.trim()) ||
+          Number(text) !== number
+        )
+          return false
+      } else if (text !== value) return false
+      present++
+    }
+  }
+  // With unique matching points, only an unlisted nonblank cell can invalidate the cache.
+  return present === width * height || matchesNonblankCount(sheet, range, present)
+}
+
+export function formulasChanged(before: Chart, after: Chart): boolean {
+  return (
+    before.series?.some((s, i) => slots.some(([key]) => s[key] !== after.series?.[i]?.[key])) ||
+    before.formulas?.length !== after.formulas?.length ||
+    !!before.formulas?.some((f, i) => f !== after.formulas?.[i])
+  )
 }
 
 /** What may differ from the opened chart without writing the chart again. */
@@ -135,15 +207,13 @@ export function patchReferences(
   chart: XmlElement,
   before: Chart,
   after: Chart,
-  sameCells: (old: string, next: string) => boolean,
+  workbook: Workbook,
 ): boolean {
   function repoint({ holder, formula }: Reference, next: string): void {
-    const old = formula.text!
     formula.children = [next]
-    if (!sameCells(old, next))
-      holder.children = holder.children.filter(
-        (c) => typeof c === "string" || !c.local.endsWith("Cache"),
-      )
+    holder.children = holder.children.filter(
+      (c) => typeof c === "string" || !c.local.endsWith("Cache") || matchesCache(c, next, workbook),
+    )
   }
   const others = otherReferences(chart, before)
   const series = seriesElements(chart)

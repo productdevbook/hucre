@@ -1240,30 +1240,25 @@ function applyPrintDefinedNames(sheets: Sheet[], namedRanges: NamedRange[]): Nam
     const isPrintArea = nr.name === "_xlnm.Print_Area"
     const isPrintTitles = nr.name === "_xlnm.Print_Titles"
     const sheet = nr.scope !== undefined ? byName.get(nr.scope) : undefined
-    // A name that is a formula has no place in `pageSetup`.
-    const plain = nr.range
-      .split(",")
-      .every((part) => part.includes("!") && !/[()]/.test(stripSheetQualifier(part)))
-    if ((!isPrintArea && !isPrintTitles) || !sheet || !plain) {
+    if ((!isPrintArea && !isPrintTitles) || !sheet) {
+      remaining.push(nr)
+      continue
+    }
+    const parts = printReferences(nr.range)
+    if (!parts) {
       remaining.push(nr)
       continue
     }
 
     const pageSetup = sheet.pageSetup ?? (sheet.pageSetup = {})
     if (isPrintArea) {
-      const area = nr.range
-        .split(",")
-        .map(stripSheetQualifier)
-        .filter((part) => part.length > 0)
-        .join(",")
+      const area = parts.join(",")
       if (area) pageSetup.printArea = area
     } else {
       // Print_Titles packs the repeat-rows and repeat-columns ranges into
       // one comma-separated value, in either order. A row range is all
       // digits ("$1:$1"), a column range all letters ("$A:$A").
-      for (const raw of nr.range.split(",")) {
-        const part = stripSheetQualifier(raw)
-        if (!part) continue
+      for (const part of parts) {
         if (/\d/.test(part)) pageSetup.printTitlesRow = part
         else pageSetup.printTitlesColumn = part
       }
@@ -1273,14 +1268,21 @@ function applyPrintDefinedNames(sheets: Sheet[], namedRanges: NamedRange[]): Nam
   return remaining
 }
 
-/**
- * Drop the `Sheet1!` / `'My Sheet'!` prefix from one range of a defined
- * name, leaving the bare A1 reference that {@link PageSetup} stores.
- */
-function stripSheetQualifier(range: string): string {
-  const trimmed = range.trim()
-  const bang = trimmed.lastIndexOf("!")
-  return bang === -1 ? trimmed : trimmed.slice(bang + 1)
+function printReferences(range: string): string[] | undefined {
+  const parts: string[] = []
+  let quoted = false
+  let start = 0
+  for (let i = 0; i <= range.length; i++) {
+    if (range[i] === "'") quoted = !quoted
+    if (quoted || (i < range.length && range[i] !== ",")) continue
+    const part = range.slice(start, i).trim()
+    const bang = part.lastIndexOf("!")
+    const ref = part.slice(bang + 1)
+    if (bang < 0 || !ref || /[()]/.test(ref)) return undefined
+    parts.push(ref)
+    start = i + 1
+  }
+  return quoted ? undefined : parts
 }
 
 /** Filter sheet infos based on user-specified sheets option */

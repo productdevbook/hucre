@@ -11,7 +11,6 @@ export interface OpenedSheet {
     chart: Chart
     path: string
     snapshot: string
-    cells?: Map<string, string | undefined>
   }[]
   chart: (chart: Chart, path: string, xml: string) => void
   tables: Map<string, string>

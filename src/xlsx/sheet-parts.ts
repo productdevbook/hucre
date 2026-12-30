@@ -43,6 +43,7 @@ export interface SheetParts {
   foreign?: boolean
   charts?: SheetChart[]
   drawingNumber?: number
+  legacyNumber?: number
   drawing?: DrawingParts
   background?: string
   comments?: CommentsResult
@@ -94,8 +95,9 @@ export function prepareSheetParts({ sheets, types, options, saved }: XlsxPackage
     const { sheet, number, result } = entry
     entry.background = paths[number - 1] ?? undefined
     if (result.hasComments && sheet.cells) {
-      entry.comments = writeComments(sheet.cells, number - 1) ?? undefined
-      if (entry.comments) comments.push(number)
+      const index = entry.legacyNumber ?? number
+      entry.comments = writeComments(sheet.cells, index - 1) ?? undefined
+      if (entry.comments) comments.push(index)
     }
     for (const table of result.tables) tables.push(table.globalTableIndex)
   }
@@ -104,7 +106,7 @@ export function prepareSheetParts({ sheets, types, options, saved }: XlsxPackage
 }
 
 function sheetRelationships(entry: SheetParts): string[] {
-  const { result, number, drawing, comments, background } = entry
+  const { result, legacyNumber = entry.number, drawing, comments, background } = entry
   const links: string[] = []
   function add(id: string, kind: string, path: string) {
     links.push(relationship(id, OFFICE_RELS + "/" + kind, "../" + path.slice(3)))
@@ -114,8 +116,8 @@ function sheetRelationships(entry: SheetParts): string[] {
   }
   if (drawing && result.drawingRId) add(result.drawingRId, "drawing", drawing.path)
   if (comments && result.legacyDrawingRId && result.commentsRId) {
-    add(result.legacyDrawingRId, "vmlDrawing", part.vmlPath(number))
-    add(result.commentsRId, "comments", part.commentsPath(number))
+    add(result.legacyDrawingRId, "vmlDrawing", part.vmlPath(legacyNumber))
+    add(result.commentsRId, "comments", part.commentsPath(legacyNumber))
   }
   for (const table of result.tables) add(table.rId, "table", part.tablePath(table.globalTableIndex))
   if (background && result.pictureRId) add(result.pictureRId, "image", background)
@@ -196,8 +198,9 @@ export function addSheetParts(zip: ZipWriter, entry: SheetParts): void {
     zip.add(background, sheet.backgroundImage, { compress: false })
   if (saved && drawing) addDrawing(zip, drawing)
   if (comments) {
-    addXml(zip, part.commentsPath(number), comments.commentsXml)
-    addXml(zip, part.vmlPath(number), comments.vmlXml)
+    const legacyNumber = entry.legacyNumber ?? number
+    addXml(zip, part.commentsPath(legacyNumber), comments.commentsXml)
+    addXml(zip, part.vmlPath(legacyNumber), comments.vmlXml)
   }
   for (let i = 0; i < result.tables.length; i++) {
     const table = sheet.tables![i]

@@ -1,11 +1,10 @@
 // ── Comments & VML Writer ─────────────────────────────────────────────
 // Generates xl/commentsN.xml and xl/drawings/vmlDrawingN.vml for XLSX.
 
-import type { Cell } from "../_types"
-import type { RichTextRun } from "../_types"
+import type { Cell, RichTextRun } from "../_types"
 import { serializeRichTextRuns } from "./worksheet-writer"
 import { MAX_COL_INDEX, MAX_ROW_INDEX } from "../limits"
-import { xmlDocument, xmlElement, xmlEscape } from "../xml/writer"
+import { escapeOoxmlText, xmlDocument, xmlElement, xmlTextElement } from "../xml/writer"
 import { cellRef } from "../_cell-address"
 
 // ── Types ────────────────────────────────────────────────────────────
@@ -88,7 +87,7 @@ function buildCommentsXml(
   // Build <authors> section
   const authorElements: string[] = []
   for (const [authorName] of authorMap) {
-    authorElements.push(xmlElement("author", undefined, xmlEscape(authorName)))
+    authorElements.push(xmlElement("author", undefined, escapeOoxmlText(authorName)))
   }
   const authorsXml = xmlElement("authors", undefined, authorElements)
 
@@ -96,10 +95,9 @@ function buildCommentsXml(
   let commentElements = ""
   for (const entry of entries) {
     const authorId = authorMap.get(entry.author) ?? 0
-    const text = xmlEscape(entry.text)
     const runs = entry.richText
       ? serializeRichTextRuns(entry.richText).join("")
-      : "<r>" + (text ? `<t>${text}</t>` : "<t/>") + "</r>"
+      : `<r>${xmlTextElement(entry.text)}</r>`
     // A cell reference needs no escaping.
     commentElements +=
       `<comment ref="${entry.ref}" authorId="${authorId}"><text>` + runs + "</text></comment>"

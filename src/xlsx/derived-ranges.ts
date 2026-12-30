@@ -33,7 +33,10 @@ export function buildNamedRanges(sheets: WriteSheet[], userRanges?: NamedRange[]
     if (ps.printArea) {
       result.push({
         name: "_xlnm.Print_Area",
-        range: `${qualifier}!${ps.printArea}`,
+        range: ps.printArea
+          .split(",")
+          .map((area) => `${qualifier}!${area.trim()}`)
+          .join(","),
         scope: sheet.name,
       })
     }

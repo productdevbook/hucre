@@ -1,5 +1,5 @@
 // Carries what an opened worksheet links to, and hucre does not model, into the saved package.
-import type { Chart, Sheet, SheetChart } from "../_types"
+import type { Chart, Sheet, SheetChart, Workbook } from "../_types"
 import { xmlEscapeAttr } from "../xml/writer"
 import { parseSax, parseXml, type XmlElement } from "../xml/parser"
 import { allElements as all, childElements, cloneXml, useRelationshipsPrefix } from "../xml/tree"
@@ -15,7 +15,7 @@ import type { XlsxPackage } from "./package-writer"
 import type { SheetParts } from "./sheet-parts"
 import { writeXml, type Node, type OpenedSheet } from "./sheet-capture"
 import * as part from "./package-parts"
-import { cellsAt, chartFormulas, patchable, patchFrame, patchReferences } from "./preserved-chart"
+import { formulasChanged, patchable, patchFrame, patchReferences } from "./preserved-chart"
 import { addXml, OFFICE_RELS, relationship, relationshipsXml } from "./package-parts"
 
 type Entries = ReadonlyMap<string, Uint8Array>
@@ -147,10 +147,9 @@ export function planDrawing(
   entry: SheetParts,
   opened: OpenedSheet,
   path: string,
-  source: Sheet,
-  sheets: Sheet[],
+  workbook: Workbook,
 ): boolean {
-  const current = source.charts ?? []
+  const current = workbook.sheets[entry.number - 1].charts ?? []
   const snapshots = current.map((chart) => JSON.stringify(chart))
   const modeled = !!entry.result.drawingRId
   const unchanged =
@@ -190,12 +189,9 @@ export function planDrawing(
       if (i < 0 || used.has(i)) continue
       const edited = current[i] as Chart
       let patched = shapes[i] === patchable(before)
-      if (patched && String(chartFormulas(edited)) !== String(chartFormulas(before))) {
+      if (patched && formulasChanged(before, edited)) {
         const xml = parseXml(decoder.decode(plan.entries.get(original.path)))
-        patched = patchReferences(xml, before, edited, (old, next) => {
-          const cells = original.cells?.get(old)
-          return cells !== undefined && cells === cellsAt(sheets, next)
-        })
+        patched = patchReferences(xml, before, edited, workbook)
         if (patched) plan.replaced.set(original.path, encoder.encode(declaration + writeXml(xml)))
       }
       // A kind the writer cannot express keeps its original whatever else changed.
@@ -460,7 +456,7 @@ export function planSheet(
     if (fragment.name === "legacyDrawing") continue
     if (fragment.name === "legacyDrawingHF") {
       const vml = planVml(plan, resolvePath(dir, refs[0].target))
-      const to = `xl/drawings/vmlDrawingHF${entry.number}.vml`
+      const to = `xl/drawings/vmlDrawingHF${entry.legacyNumber ?? entry.number}.vml`
       vml.keep()
       reserveBlocks(plan, vml.xml)
       headers.push({ rel: refs[0], to })
@@ -481,7 +477,7 @@ export function planSheet(
   if (controls) {
     const vml = controls
     const own = reserveBlocks(plan, vml.xml)
-    const to = part.vmlPath(entry.number)
+    const to = part.vmlPath(entry.legacyNumber ?? entry.number)
     if (!entry.result.hasComments) legacy = "../" + to.slice(3)
     plan.later.push((pkg) => {
       vml.link(pkg, to)

@@ -13,7 +13,6 @@ import { MACROS } from "./package-parts"
 import { preparePackage, writePackage, type SavedWorkbook } from "./package-writer"
 import { prepareSheetParts } from "./sheet-parts"
 import { openedSheet } from "./sheet-capture"
-import { cellsAt, chartFormulas } from "./preserved-chart"
 import { restoreParts, copyPreserved } from "./preserved-parts"
 
 /** @internal */
@@ -123,14 +122,6 @@ export async function openXlsx(
     rootRels,
   }
   recordOpenedSheets(workbook.sheets)
-  // Series often share their categories, and charts their series.
-  const digests = new Map<string, string | undefined>()
-  for (const sheet of workbook.sheets)
-    for (const chart of sheetViews.get(sheet)?.opened?.charts ?? []) {
-      chart.cells = digests
-      for (const formula of chartFormulas(chart.chart))
-        if (!digests.has(formula)) digests.set(formula, cellsAt(workbook.sheets, formula))
-    }
   Object.defineProperty(rtWorkbook, ROUNDTRIP_STATE, {
     value: state,
     enumerable: false,
@@ -254,7 +245,7 @@ export async function saveXlsx(
     encryption: saveOptions?.encryption,
   }
   const pkg = preparePackage(options, styles, savedWorkbook(workbook, state))
-  const preserved = restoreParts(pkg, sheets, state)
+  const preserved = restoreParts(pkg, workbook, state)
   prepareSheetParts(pkg)
   copyPreserved(pkg, state, preserved)
   return writePackage(pkg)

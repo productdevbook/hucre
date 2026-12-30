@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest"
 import { ZipReader } from "../src/zip/reader"
 import { parseXml } from "../src/xml/parser"
 import { writeXlsx } from "../src/xlsx/writer"
+import { openXlsx, saveXlsx } from "../src/xlsx/roundtrip"
 import { readXlsx } from "../src/xlsx/reader"
 import type { NamedRange } from "../src/_types"
 
@@ -421,3 +422,29 @@ describe("named ranges — reading (round-trip)", () => {
     expect(workbook.namedRanges).toBeUndefined()
   })
 })
+
+it.each([
+  ["a,b", "$A$1:$B$4", "'New, Name'!$A$1:$B$4"],
+  ["a,b", "$A$1:$B$4,$D$2:$E$5", "'New, Name'!$A$1:$B$4,'New, Name'!$D$2:$E$5"],
+  ["O'Brien, Q1", "$A$1:$B$4,$D$2:$E$5", "'New, Name'!$A$1:$B$4,'New, Name'!$D$2:$E$5"],
+])(
+  "keeps local print areas and titles when renaming %s with %s",
+  async (name, printArea, expected) => {
+    const pageSetup = {
+      printArea,
+      printTitlesRow: "$1:$2",
+      printTitlesColumn: "$A:$B",
+    }
+    const bytes = await writeXlsx({ sheets: [{ name, rows: [[1]], pageSetup }] })
+    const book = await openXlsx(bytes)
+    book.sheets[0].name = "New, Name"
+    const saved = await saveXlsx(book)
+    const doc = parseXml(await extractXml(saved, "xl/workbook.xml"))
+    const defs = findChildren(findChild(doc, "definedNames"), "definedName")
+    expect(defs.map((d) => [d.attrs.name, d.attrs.localSheetId, getElementText(d)])).toEqual([
+      ["_xlnm.Print_Area", "0", expected],
+      ["_xlnm.Print_Titles", "0", "'New, Name'!$1:$2,'New, Name'!$A:$B"],
+    ])
+    expect((await readXlsx(saved)).sheets[0].pageSetup).toMatchObject(pageSetup)
+  },
+)
