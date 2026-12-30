@@ -15,6 +15,7 @@ import type {
   NamedRange,
 } from "../_types"
 import { ParseError, ZipError } from "../errors"
+import { recordOpenedValues } from "../_opened-values"
 import { cloneCellStyle } from "../_style"
 import { assertNotEncrypted, readInputToUint8Array } from "../_input"
 import { BufferedZipReader } from "../zip/reader"
@@ -503,6 +504,7 @@ function parseContentXml(
               }
               if (style) cellData.style = cloneCellStyle(style)
 
+              if (readStyles) recordOpenedValues(cellData, value)
               cells.set(`${row},${col}`, cellData)
             }
           }

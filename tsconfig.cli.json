@@ -32,6 +32,7 @@
     "test/xlsx-stream-parity.test.ts",
     "test/indexed-color-palette.test.ts",
     "test/ods-column-default-style.test.ts",
+    "test/ods-row-edits.test.ts",
     "test/write-model.test.ts",
     "test/builder-coverage.test.ts",
     "test/read-dates-serial.test.ts",

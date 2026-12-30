@@ -934,7 +934,9 @@ wins over the row default, which wins over the column default. Repeated
 cells inherit each destination column's format. Trailing empty cells with
 the Calc `Default` style are treated as padding. A saved edit carries
 supported formatting on the cells. It does not preserve style names, the
-parent chains themselves, page setup or settings.xml.
+parent chains themselves, page setup or settings.xml. `writeOds` writes an
+edit made only to `rows` over the unchanged `cells` entry that carries the
+style; an edited entry wins, and a formula entry is left as it is.
 
 See [What ODS carries](../README.md#what-ods-carries) for the consequences
 worth knowing before relying on it.

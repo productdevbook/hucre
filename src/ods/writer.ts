@@ -13,6 +13,7 @@ import type {
   RichTextRun,
 } from "../_types"
 import { MAX_COL_INDEX, MAX_ROW_INDEX } from "../limits"
+import { reconcileRowEdit } from "../_opened-values"
 import { ZipWriter } from "../zip/writer"
 import { validPropertyDate, parseCellKey, validateSheetNames } from "../_validate"
 import { unwrapCellValue } from "../xlsx/hyperlink"
@@ -492,7 +493,8 @@ function rowToOds(
     }
 
     // Get cell override for values, formulas, hyperlinks, styles
-    const cellOverride = sheet.cells?.get(key)
+    const entry = sheet.cells?.get(key)
+    const cellOverride = entry && reconcileRowEdit(entry, row[i])
 
     // The override's value wins, matching resolveRows in the XLSX writer.
     // Reading only from `row` meant an override past the row's last value
