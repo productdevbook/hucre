@@ -76,6 +76,25 @@ describe("ODS rich text", () => {
     expect((await readOds(plain, { readStyles: true })).sheets[0]!.cells).toBeUndefined()
   })
 
+  it("lets a span switch off what the cell switches on", async () => {
+    const styles =
+      textStyle(
+        "off",
+        'fo:font-weight="normal" fo:font-style="normal" style:text-underline-style="none" style:text-line-through-style="none"',
+      ) +
+      textStyle("big", 'fo:font-size="200%"') +
+      '<style:style style:name="all" style:family="table-cell"><style:text-properties fo:font-weight="bold" fo:font-style="italic" style:text-underline-style="solid" style:text-line-through-style="solid"/></style:style>'
+    const bytes = await ods(
+      string(
+        `<text:p>${span("off", span("big", "x"))}${span("missing", "y")}</text:p>`,
+        'table:style-name="all"',
+      ),
+      styles,
+    )
+    const cell = (await readOds(bytes, { readStyles: true })).sheets[0]!.cells!.get("0,0")!
+    expect(cell.richText).toEqual([{ text: "x", font: {} }, { text: "y" }])
+  })
+
   it("survives XLSX and ODS round trips, inside a link too", async () => {
     const richText = [{ text: "Hello " }, { text: "world", font: { italic: true } }]
     const link = { target: "https://example.com" }

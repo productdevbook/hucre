@@ -128,6 +128,25 @@ describe("ODS time cells", () => {
     }
   })
 
+  it("writes elapsed formats and negative clock times as time cells", async () => {
+    const serial = (text: string) => new Date(text)
+    const bytes = await writeOds({
+      sheets: [
+        {
+          name: "S",
+          rows: [[serial("2026-03-04T00:00:00Z"), DATES[2]!, DATES[0]!]],
+          cells: new Map([
+            ["0,0", { style: { numFmt: "[h]:mm" } }],
+            ["0,1", { style: { numFmt: "h:mm" } }],
+            ["0,2", { style: { numFmt: "General", font: { bold: true } } }],
+          ]),
+        },
+      ],
+    })
+    expect(await timeValues(bytes)).toHaveLength(3)
+    expect((await timeValues(bytes)).slice(1)).toEqual(["-PT06H00M00S", "PT12H00M00S"])
+  })
+
   it("keeps a full date shown with a clock format as a date", async () => {
     const bytes = await writeOds({
       sheets: [

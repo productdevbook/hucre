@@ -113,6 +113,74 @@ describe("ODS data validation", () => {
     ])
   })
 
+  it("writes what Excel leaves implicit and skips what is not a range", async () => {
+    const bytes = await writeOds({
+      sheets: [
+        {
+          name: "S",
+          dataValidations: [
+            { type: "list", formula1: '"x,y"', range: "A:A" },
+            { type: "whole", formula1: "1", formula2: "2", range: "2:3" },
+            { type: "decimal", formula1: "5", range: "B1" },
+            { type: "time", operator: "equal", formula1: "0.5", range: "$C$1", errorTitle: "t" },
+            { type: "date", range: "D1", inputTitle: "only a title", errorStyle: "information" },
+            { type: "list", range: "E1" },
+            { type: "none", range: "F1" },
+            { type: "custom", formula1: "1", range: "nonsense B5:A1 " },
+          ],
+        },
+      ],
+    })
+    const found = (await readOds(bytes)).sheets[0]!.dataValidations!
+    expect(found).toEqual([
+      { type: "list", values: ["x", "y"], range: "A1:A1048576" },
+      // The earlier rules win where areas overlap.
+      { type: "whole", operator: "between", formula1: "1", formula2: "2", range: "B2:XFD3" },
+      { type: "decimal", operator: "between", formula1: "5", formula2: "5", range: "B1" },
+      { type: "time", operator: "equal", formula1: "0.5", range: "C1", errorTitle: "t" },
+      { type: "none", range: "D1", inputTitle: "only a title", errorStyle: "information" },
+      { type: "none", range: "E1" },
+      { type: "none", range: "F1" },
+    ])
+  })
+
+  it("reads conditions as other producers spell them", async () => {
+    const read = async (condition: string, base?: string) => {
+      const declaration = declare(condition, base ?? "")
+      const bytes = await fixture(
+        (base === undefined
+          ? declaration.replace(' table:base-cell-address=""', "")
+          : declaration) +
+          '<table:table table:name="S"><table:table-row><table:table-cell table:content-validation-name="v"/></table:table-row></table:table>',
+      )
+      return (await readOds(bytes)).sheets[0]!.dataValidations?.[0]
+    }
+    const rest = { allowBlank: true, range: "A1" }
+    expect(await read("")).toEqual({ type: "none", ...rest })
+    expect(await read("oooc:cell-content-text-length()!=3")).toEqual({
+      type: "textLength",
+      operator: "notEqual",
+      formula1: "3",
+      ...rest,
+    })
+    expect(
+      await read("of:cell-content-is-time() and cell-content-is-not-between(0.25;0.5)"),
+    ).toEqual({ type: "time", operator: "notBetween", formula1: "0.25", formula2: "0.5", ...rest })
+    // Written against B2, so relative references move up and left, or off the sheet.
+    expect(await read("of:is-true-formula([.B2]+[.$C3]+[.D$4]+[.A1])", "S.B2")).toEqual({
+      type: "custom",
+      formula1: "A1+$C2+C$4+#REF!",
+      ...rest,
+    })
+    for (const condition of [
+      "of:cell-content-is-date() and cell-content-is-between(1)",
+      "of:cell-content-is-date() and cell-content()?1",
+      "of:cell-content()=1",
+    ]) {
+      expect(await read(condition)).toBeUndefined()
+    }
+  })
+
   it("drops a condition it cannot express", async () => {
     for (const condition of ["of:something-else()", "of:cell-content-is-date() and nothing"]) {
       const bytes = await fixture(
