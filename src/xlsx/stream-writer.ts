@@ -272,8 +272,6 @@ export interface XlsxWriteStreamWorkbookOptions {
 /** Excel's hard row limit since Excel 2007 (2^20). */
 export const XLSX_MAX_ROWS_PER_SHEET = 1_048_576
 
-/** Flush the XML accumulator once it crosses this many characters. */
-
 // ── Row Serialization Core ──────────────────────────────────────────
 
 interface RowSerializerOptions {

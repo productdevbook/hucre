@@ -31,7 +31,7 @@ import type {
   Sparkline,
   Hyperlink,
 } from "../_types"
-import type { StylesCollector } from "./styles-writer"
+import { BARE_DATE_STYLE, DEFAULT_DATE_FORMAT, type StylesCollector } from "./styles-writer"
 import { dateToSerial } from "../_date"
 import {
   escapeOoxmlText,
@@ -415,7 +415,6 @@ export function createSharedStrings(): SharedStringsCollector {
   return { add, addRich, getAll, getRich, count, total: () => references }
 }
 
-/** Generate xl/sharedStrings.xml */
 /** The shared string table as UTF-8 pieces, so it never exists as one string. */
 export function encodeSharedStrings(sharedStrings: SharedStringsCollector): Uint8Array[] {
   const strings = sharedStrings.getAll()
@@ -892,25 +891,6 @@ export function finishRow(
   const attrs = rowAttributes(index, def, styles)
   return cells.length ? xmlElement("row", attrs, cells) : xmlSelfClose("row", attrs)
 }
-
-// ── Default date format ────────────────────────────────────────────
-
-const DEFAULT_DATE_FORMAT = "yyyy-mm-dd"
-
-/**
- * The style a bare `Date` gets, as one object rather than one per cell.
- *
- * `serializeCell` used to build `{ ...style, numFmt: DEFAULT_DATE_FORMAT }`
- * fresh for every date cell, which defeated the xf identity cache #435
- * added: measured on the 100,000 x 12 benchmark, `registerXf` was called
- * 400,000 times — exactly the date-cell count — with **zero** identity
- * hits, to produce one xf. Every one of those paid for an object, a
- * seven-element key array, a join and a Map lookup.
- *
- * Sharing one frozen object makes the cache hit on the second date cell
- * and every one after it. See #472.
- */
-const BARE_DATE_STYLE: CellStyle = Object.freeze({ numFmt: DEFAULT_DATE_FORMAT })
 
 // ── Cell Serialization ─────────────────────────────────────────────
 

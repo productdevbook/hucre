@@ -283,6 +283,25 @@ export interface StylesCollectorOptions {
   builtinNumFmtIds?: ReadonlyMap<string, number>
 }
 
+// ── Default date format ────────────────────────────────────────────
+
+export const DEFAULT_DATE_FORMAT = "yyyy-mm-dd"
+
+/**
+ * The style a bare `Date` gets, as one object rather than one per cell.
+ *
+ * `serializeCell` used to build `{ ...style, numFmt: DEFAULT_DATE_FORMAT }`
+ * fresh for every date cell, which defeated the xf identity cache #435
+ * added: measured on the 100,000 x 12 benchmark, `registerXf` was called
+ * 400,000 times — exactly the date-cell count — with **zero** identity
+ * hits, to produce one xf. Every one of those paid for an object, a
+ * seven-element key array, a join and a Map lookup.
+ *
+ * Sharing one frozen object makes the cache hit on the second date cell
+ * and every one after it. See #472.
+ */
+export const BARE_DATE_STYLE: CellStyle = Object.freeze({ numFmt: DEFAULT_DATE_FORMAT })
+
 export function createStylesCollector(
   defaultFont?: FontStyle,
   options?: StylesCollectorOptions,
@@ -483,7 +502,11 @@ export function createStylesCollector(
     return derived
   }
 
+  let bareDateXf: number | undefined
+
   function addStyle(style: CellStyle): number {
+    // Frozen and ours, so unlike a caller's style it is safe to cache by identity.
+    if (style === BARE_DATE_STYLE) return (bareDateXf ??= registerXf(style, false))
     return registerXf(style, false)
   }
 
