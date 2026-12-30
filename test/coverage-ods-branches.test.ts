@@ -1436,8 +1436,11 @@ it("resolves column defaults within repeated cells and trims unstyled tails", as
     [null, null],
     [2, 2, 2],
   ])
-  expect([...sheet.cells!.keys()]).toEqual(["0,1", "1,1"])
+  expect([...sheet.cells!.keys()]).toEqual(["0,1", "1,1", "2,1"])
   expect(sheet.cells!.get("0,1")!.style?.font?.bold).toBe(true)
+  expect(sheet.columns?.[1]?.style?.font?.bold).toBe(true)
+  // The column is bold, so a cell that is not has to say so.
+  expect(sheet.cells!.get("2,1")!.style).toEqual({})
   expect((await readOds(bytes)).sheets[0]!.rows).toEqual([[7, 7, 7], [], [2, 2, 2]])
 })
 
