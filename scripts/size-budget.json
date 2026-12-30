@@ -4,19 +4,19 @@
     "gzip": 4019
   },
   "readXlsx (hucre/xlsx)": {
-    "min": 143848,
+    "min": 130153,
     "gzip": 41338
   },
   "read+write xlsx (hucre/xlsx)": {
-    "min": 290611,
+    "min": 259856,
     "gzip": 83380
   },
   "everything (hucre)": {
-    "min": 528357,
-    "gzip": 153802
+    "min": 502946,
+    "gzip": 157000
   },
   "writeXlsx (hucre)": {
-    "min": 154522,
+    "min": 140521,
     "gzip": 46640
   },
   "readOds (hucre/ods)": {
