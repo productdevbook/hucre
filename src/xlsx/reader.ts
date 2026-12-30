@@ -400,7 +400,7 @@ export async function readWorkbookParts(
             if (chartRef.altText) chart.altText = chartRef.altText
             if (chartRef.frameTitle) chart.frameTitle = chartRef.frameTitle
             charts.push(chart)
-            opened?.charts.push({ chart, path: chartRef.path, snapshot: JSON.stringify(chart) })
+            opened?.chart(chart, chartRef.path, chartXml)
           }
           if (charts.length > 0) sheet.charts = charts
         }

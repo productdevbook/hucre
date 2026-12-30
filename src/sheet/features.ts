@@ -359,11 +359,13 @@ export const features: Record<keyof Sheet, Feature | null> = {
       for (const c of sheet.charts!) if (c.anchor) drawing(c.anchor, s)
     },
     refs(sheet, change) {
-      for (const chart of sheet.charts!)
+      for (const chart of sheet.charts!) {
+        if (chart.formulas) chart.formulas = chart.formulas.map(change)
         for (const series of chart.series ?? []) {
           for (const key of ["valuesRef", "categoriesRef", "bubbleSizeRef"] as const)
             if (series[key]) series[key] = change(series[key])
         }
+      }
     },
   },
   threadedComments: { shift: comments },

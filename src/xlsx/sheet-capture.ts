@@ -1,12 +1,19 @@
 // Worksheet XML that hucre does not model, held for saveXlsx. readXlsx never loads this module.
 import type { Chart } from "../_types"
-import type { SaxHandlers } from "../xml/parser"
+import { parseXml, type SaxHandlers } from "../xml/parser"
+import { otherFormulas } from "./preserved-chart"
 import { xmlEscape, xmlEscapeAttr } from "../xml/writer"
 import { allElements, cloneXml, isRelationshipsNamespace, walkScoped } from "../xml/tree"
 
 export interface OpenedSheet {
   fragments: { name: string; node: Node; ignorable: [string, string][] }[]
-  charts: { chart: Chart; path: string; snapshot: string }[]
+  charts: {
+    chart: Chart
+    path: string
+    snapshot: string
+    cells?: Map<string, string | undefined>
+  }[]
+  chart: (chart: Chart, path: string, xml: string) => void
   tables: Map<string, string>
   /** Conditional rules as read, keyed by priority and range. */
   rules: [string, string][]
@@ -147,6 +154,11 @@ export function openedSheet(): OpenedSheet {
   const opened: OpenedSheet = {
     fragments: [],
     charts: [],
+    chart(chart, path, xml) {
+      const formulas = otherFormulas(parseXml(xml), chart)
+      if (formulas.length) chart.formulas = formulas
+      opened.charts.push({ chart, path, snapshot: JSON.stringify(chart) })
+    },
     tables: new Map(),
     rules: [],
     pairs: [],

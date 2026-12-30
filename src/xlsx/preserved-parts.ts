@@ -128,7 +128,10 @@ function restoreSheetParts(
         const n = Number(/^xl\/drawings\/drawing(\d+)\.xml$/i.exec(resolved)?.[1])
         if (n) last = Math.max(last, n)
         if (links) links.hadDrawing = true
-        if (opened && planDrawing(plan, entry, opened, resolved, source[entry.number - 1])) {
+        if (
+          opened &&
+          planDrawing(plan, entry, opened, resolved, source[entry.number - 1], source)
+        ) {
           drop.add(resolved)
           continue
         }

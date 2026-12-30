@@ -721,6 +721,8 @@ interface ChartFields extends ChartFormatting {
 
 /** Chart metadata read from an XLSX chart part and its drawing. */
 export interface Chart extends ChartFields {
+  /** Formulas of an opened chart that no other field holds, such as series names. Sheet edits keep them current. */
+  formulas?: string[]
   /** Distinct chart families in plot order. */
   kinds: ChartKind[]
   /** Total series count across all chart families. */

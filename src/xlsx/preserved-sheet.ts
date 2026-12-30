@@ -15,7 +15,7 @@ import type { XlsxPackage } from "./package-writer"
 import type { SheetParts } from "./sheet-parts"
 import { writeXml, type Node, type OpenedSheet } from "./sheet-capture"
 import * as part from "./package-parts"
-import { patchable, patchFrame, patchReferences, seriesRefs } from "./preserved-chart"
+import { cellsAt, chartFormulas, patchable, patchFrame, patchReferences } from "./preserved-chart"
 import { addXml, OFFICE_RELS, relationship, relationshipsXml } from "./package-parts"
 
 type Entries = ReadonlyMap<string, Uint8Array>
@@ -148,6 +148,7 @@ export function planDrawing(
   opened: OpenedSheet,
   path: string,
   source: Sheet,
+  sheets: Sheet[],
 ): boolean {
   const current = source.charts ?? []
   const snapshots = current.map((chart) => JSON.stringify(chart))
@@ -169,18 +170,32 @@ export function planDrawing(
   })
   const used = new Set<number>()
   const kept = new Map<string, ((anchor: XmlElement) => void) | undefined>()
-  for (const original of opened.charts) {
-    let same = equal.get(original.snapshot)?.shift()
+  const shapes = current.map((chart) => patchable(chart as Chart))
+  // Sheet operations replace the chart objects, so fall back on what they leave alone.
+  const matches = opened.charts.map((original, i) => {
+    const at = current.indexOf(original.chart)
+    if (at >= 0) return at
+    return shapes[i] === patchable(JSON.parse(original.snapshot)) ? i : -1
+  })
+  for (const [index, original] of opened.charts.entries()) {
+    let same = equal.get(original.snapshot)?.find((i) => !used.has(i))
     let frame: ((anchor: XmlElement) => void) | undefined
     if (same === undefined) {
-      const i = current.indexOf(original.chart)
+      const before: Chart = JSON.parse(original.snapshot)
+      let i = matches[index]
+      if (i < 0) {
+        const shape = patchable(before)
+        i = shapes.findIndex((other, j) => other === shape && !used.has(j) && !matches.includes(j))
+      }
       if (i < 0 || used.has(i)) continue
       const edited = current[i] as Chart
-      const before: Chart = JSON.parse(original.snapshot)
-      let patched = patchable(edited) === patchable(before)
-      if (patched && seriesRefs(edited) !== seriesRefs(before)) {
+      let patched = shapes[i] === patchable(before)
+      if (patched && String(chartFormulas(edited)) !== String(chartFormulas(before))) {
         const xml = parseXml(decoder.decode(plan.entries.get(original.path)))
-        patched = patchReferences(xml, before, edited)
+        patched = patchReferences(xml, before, edited, (old, next) => {
+          const cells = original.cells?.get(old)
+          return cells !== undefined && cells === cellsAt(sheets, next)
+        })
         if (patched) plan.replaced.set(original.path, encoder.encode(declaration + writeXml(xml)))
       }
       // A kind the writer cannot express keeps its original whatever else changed.
