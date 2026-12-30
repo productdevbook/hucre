@@ -455,13 +455,6 @@ const DEFAULT_DATE_FORMAT = "yyyy-mm-dd"
 const BARE_DATE_STYLE: CellStyle = Object.freeze({ numFmt: DEFAULT_DATE_FORMAT })
 
 /**
- * Derived date styles for cells that *do* carry a style, keyed by that
- * style's identity — same reasoning, one step further out. A `WeakMap`
- * so a style object the caller drops does not keep an entry alive.
- */
-const DATE_STYLE_CACHE = /* @__PURE__ */ new WeakMap<CellStyle, CellStyle>()
-
-/**
  * Error tokens Excel stores with `t="e"` in a formula's cached result but
  * that are not in `EXCEL_ERRORS`. That set also decides whether a plain
  * string *value* is an error, so widening it would turn a cell holding the
@@ -954,25 +947,15 @@ export function serializeCell(
 
   // A cached Date uses the same serial as a plain Date. Without a date
   // format a reader sees only a number, losing the result's type.
-  // Both branches reuse one object per distinct input so the xf identity
-  // cache can hit; building a fresh one per cell is what made this the
-  // hottest thing in the writer. See #472.
+  // Both branches hand the xf identity cache, where it is on, one object per
+  // distinct input. See #472.
   if (
     (value instanceof Date || (formula != null && formulaResult instanceof Date)) &&
     !effectiveStyle?.numFmt
   ) {
-    if (!effectiveStyle) {
-      effectiveStyle = BARE_DATE_STYLE
-    } else {
-      const cached = DATE_STYLE_CACHE.get(effectiveStyle)
-      if (cached) {
-        effectiveStyle = cached
-      } else {
-        const derived: CellStyle = { ...effectiveStyle, numFmt: DEFAULT_DATE_FORMAT }
-        DATE_STYLE_CACHE.set(effectiveStyle, derived)
-        effectiveStyle = derived
-      }
-    }
+    effectiveStyle = effectiveStyle
+      ? styles.dateStyle(effectiveStyle, DEFAULT_DATE_FORMAT)
+      : BARE_DATE_STYLE
   }
 
   if (resolved.checkbox) {

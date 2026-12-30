@@ -212,6 +212,8 @@ function borderKey(b: BorderStyle): string {
 export interface StylesCollector {
   /** Register a cell style, return its xf index */
   addStyle(style: CellStyle): number
+  /** `style` with the number format a date cell without one needs. */
+  dateStyle(style: CellStyle, numFmt: string): CellStyle
   /**
    * Register a cell style and tag the resulting xf with the Excel 2024
    * checkbox feature complement. Returns the xf index. Same `style` is
@@ -470,6 +472,17 @@ export function createStylesCollector(
     return id
   }
 
+  const dateStyles = reuseStyleIdentity ? new WeakMap<CellStyle, CellStyle>() : undefined
+
+  function dateStyle(style: CellStyle, numFmt: string): CellStyle {
+    let derived = dateStyles?.get(style)
+    if (!derived) {
+      derived = { ...style, numFmt }
+      dateStyles?.set(style, derived)
+    }
+    return derived
+  }
+
   function addStyle(style: CellStyle): number {
     return registerXf(style, false)
   }
@@ -696,6 +709,7 @@ export function createStylesCollector(
 
   return {
     addStyle,
+    dateStyle,
     addCheckboxStyle,
     addNumFmt,
     addDxf,
