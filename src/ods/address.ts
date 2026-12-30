@@ -4,10 +4,16 @@
 export const addressList = (list: string): string[] => list.match(/(?:'[^']*'|[^ '])+/g) ?? []
 
 /** `B:C` and `2:3` as the cells they cover, which is all an address can name. */
-export const fullRange = (range: string): string =>
-  range
+export function fullRange(range: string): string {
+  // Cell letters may be lower case in the model, a sheet name before `!` not.
+  const at = range.lastIndexOf("!") + 1
+  const cells = range
+    .slice(at)
+    .toUpperCase()
     .replace(/^(\$?)([A-Z]{1,3}):(\$?)([A-Z]{1,3})$/, "$1$2$11:$3$4$31048576")
     .replace(/^(\$?)(\d+):(\$?)(\d+)$/, "$1A$1$2:$3XFD$3$4")
+  return range.slice(0, at) + cells
+}
 
 /** The sheet an address is on and its range in A1 form, without the sheet. */
 export function splitAddress(address: string): { sheet: string; cells: string[] } {

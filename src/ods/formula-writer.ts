@@ -87,7 +87,7 @@ function odfReference(match: RegExpExecArray, names?: ReadonlySet<string>): stri
   }
   let first = quotedOrBare ?? dotted
   // `Rate.Q1` may be a sheet and a cell, unless the workbook declares the name.
-  if (dotted !== undefined && names?.has(match[0].toLowerCase())) return undefined
+  if (dotted !== undefined && names?.has(match[0].split(":")[0]!.toLowerCase())) return undefined
   // A quoted name with brackets can only be another workbook's.
   if (first?.includes("[")) return undefined
   let last = bare ?? endSheet
@@ -133,7 +133,14 @@ export function excelFormulaToOds(
     }
     const start = scanner.at
     if ((match = eat(scanner, REFERENCE))) {
-      const reference = odfReference(match, names)
+      // A declared `Rate.Q2` after a colon is a name, not the end of the range.
+      const colon = names ? match[0].lastIndexOf(":") : -1
+      if (colon >= 0 && names!.has(match[0].slice(colon + 1).toLowerCase())) {
+        REFERENCE.lastIndex = start
+        match = REFERENCE.exec(formula.slice(0, start + colon))
+        scanner.at = start + (match?.[0].length ?? 0)
+      }
+      const reference = match ? odfReference(match, names) : undefined
       if (reference !== undefined) {
         emit(reference, true, true)
         continue
