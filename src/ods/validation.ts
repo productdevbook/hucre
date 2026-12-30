@@ -190,16 +190,35 @@ export function createValidationWriter(
         rowCount = Math.max(rowCount, r2 + 1)
         colCount = Math.max(colCount, c2 + 1)
       }
+      // Rows are asked for in order, so only areas starting or ending here change the answer.
+      const starts = rects.map((_, i) => i).sort((a, b) => rects[a]!.r1 - rects[b]!.r1 || a - b)
+      let next = 0
       let at = -1
+      let active: number[] = []
       let covering: Rect[] = []
       return {
         rowCount,
         colCount,
         startsAt: (row) => edges.has(row),
         row(row) {
+          if (row < at) {
+            next = 0
+            active = []
+            covering = []
+          }
           if (row !== at) {
             at = row
-            covering = rects.filter((rect) => rect.r1 <= row && row <= rect.r2)
+            const kept = active.filter((i) => rects[i]!.r2 >= row)
+            let changed = kept.length !== active.length
+            while (next < starts.length && rects[starts[next]!]!.r1 <= row) {
+              const i = starts[next++]!
+              if (rects[i]!.r2 < row) continue
+              kept.push(i)
+              changed = true
+            }
+            active = kept
+            // The first area declared wins where two overlap.
+            if (changed) covering = active.sort((a, b) => a - b).map((i) => rects[i]!)
           }
           return covering
         },

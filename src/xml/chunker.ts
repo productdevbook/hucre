@@ -16,6 +16,14 @@ export class XmlChunker {
     return this.flush()
   }
 
+  /** Release whatever is still buffered as text, for a caller that places it later. */
+  take(): string {
+    const text = this.pending.join("")
+    this.pending = []
+    this.size = 0
+    return text
+  }
+
   /** Encode and release whatever is still buffered. */
   flush(): Uint8Array | undefined {
     if (this.size === 0) return undefined

@@ -15,11 +15,20 @@ import type {
 } from "../_types"
 import { dateToSerial } from "../_date"
 import { MAX_COL_INDEX, MAX_ROW_INDEX } from "../limits"
+import { isoDate } from "../_iso"
 import { reconcileRowEdit } from "../_opened-values"
 import { ZipWriter } from "../zip/writer"
 import { validPropertyDate, parseCellKey, validateSheetNames } from "../_validate"
 import { unwrapCellValue } from "../xlsx/hyperlink"
-import { dropIllegalXmlChars, xmlDocument, xmlElement, xmlSelfClose } from "../xml/writer"
+import {
+  dropIllegalXmlChars,
+  xmlDeclaration,
+  xmlDocument,
+  xmlElement,
+  xmlEscapeAttr,
+  xmlSelfClose,
+} from "../xml/writer"
+import { XmlChunker } from "../xml/chunker"
 import { toRanges } from "../cell-utils"
 import { splitInlineCellsInSheets, toCellValues } from "../_inline-cells"
 
@@ -77,7 +86,8 @@ export function formatNumberDisplay(value: number): string {
 function formatOdsDate(date: Date): string {
   // Preserve milliseconds and four-digit years in every ODS writer.
   // Extended XML years omit the "+" and any padding beyond four digits.
-  const iso = date.toISOString().replace(/\.000Z$/, "Z")
+  const full = isoDate(date)
+  const iso = full.endsWith(".000Z") ? full.slice(0, -5) + "Z" : full
   const year = date.getUTCFullYear()
   if (year > 9999) return year + iso.slice(7)
   if (year < 0) return "-" + String(-year).padStart(4, "0") + iso.slice(7)
@@ -224,6 +234,9 @@ function cellTextP(
 ): string {
   const runs = ctx?.cellOverride?.richText
   const hyperlink = ctx?.cellOverride?.hyperlink
+  if (!runs && !hyperlink) {
+    return display ? `<text:p>${odsEscape(display)}</text:p>` : "<text:p/>"
+  }
 
   let content = runs && runs.length > 0 ? richTextSpans(runs, collector) : odsEscape(display)
   if (hyperlink) {
@@ -283,27 +296,26 @@ export function cellToOds(
   ctx: CellContext | undefined,
   collector: StyleCollector,
 ): string {
-  const attrs: Record<string, string> = {}
-  const children: string[] = []
+  let attrs = ""
 
   if (ctx?.styleName) {
-    attrs["table:style-name"] = ctx.styleName
+    attrs += ` table:style-name="${xmlEscapeAttr(ctx.styleName)}"`
   }
   if (ctx?.validation) {
-    attrs["table:content-validation-name"] = ctx.validation
+    attrs += ` table:content-validation-name="${xmlEscapeAttr(ctx.validation)}"`
   }
   if (ctx?.colSpan && ctx.colSpan > 1) {
-    attrs["table:number-columns-spanned"] = String(ctx.colSpan)
+    attrs += ` table:number-columns-spanned="${ctx.colSpan}"`
   }
   if (ctx?.rowSpan && ctx.rowSpan > 1) {
-    attrs["table:number-rows-spanned"] = String(ctx.rowSpan)
+    attrs += ` table:number-rows-spanned="${ctx.rowSpan}"`
   }
 
   const formula = ctx?.cellOverride?.formula
   if (formula) {
     const translated = excelFormulaToOds(formula)
     if (translated === undefined) value ??= ctx.cellOverride!.formulaResult ?? null
-    else attrs["table:formula"] = translated
+    else attrs += ` table:formula="${xmlEscapeAttr(translated)}"`
   }
 
   // Hyperlink
@@ -315,76 +327,64 @@ export function cellToOds(
   // cell — the text simply vanished from content.xml. The runs win over
   // `value` the same way they do in the XLSX writer. See #405.
   if (richText && richText.length > 0) {
-    attrs["office:value-type"] = "string"
-    children.push(cellTextP("", ctx, collector))
-    return xmlElement("table:table-cell", attrs, children)
+    return textCell(attrs + ' office:value-type="string"', cellTextP("", ctx, collector))
   }
 
   if (value === null || value === undefined) {
     // A hyperlink with its own display text still has something to show in
     // an otherwise empty cell; a bare target has no anchor text to use.
     if (hyperlink?.display !== undefined) {
-      attrs["office:value-type"] = "string"
-      children.push(cellTextP("", ctx, collector))
-      return xmlElement("table:table-cell", attrs, children)
+      return textCell(attrs + ' office:value-type="string"', cellTextP("", ctx, collector))
     }
-    if (Object.keys(attrs).length === 0) {
-      return xmlSelfClose("table:table-cell")
-    }
-    return xmlElement("table:table-cell", attrs, children)
+    return `<table:table-cell${attrs}/>`
   }
 
   if (typeof value === "string") {
-    attrs["office:value-type"] = "string"
-    children.push(cellTextP(value, ctx, collector))
-    return xmlElement("table:table-cell", attrs, children)
+    return textCell(attrs + ' office:value-type="string"', cellTextP(value, ctx, collector))
   }
 
   if (typeof value === "number") {
     // NaN / Infinity are not valid ODF floats — office:value="NaN" makes
     // LibreOffice read garbage. The XLSX writer already emits an empty
     // cell for these; ODS never got the same treatment. See #364.
-    if (!Number.isFinite(value)) {
-      return xmlElement("table:table-cell", attrs, [])
-    }
-    attrs["office:value-type"] = "float"
-    attrs["office:value"] = String(value)
-    children.push(cellTextP(formatNumberDisplay(value), ctx, collector))
-    return xmlElement("table:table-cell", attrs, children)
+    if (!Number.isFinite(value)) return `<table:table-cell${attrs}/>`
+    return textCell(
+      `${attrs} office:value-type="float" office:value="${value}"`,
+      cellTextP(formatNumberDisplay(value), ctx, collector),
+    )
   }
 
   if (typeof value === "boolean") {
-    attrs["office:value-type"] = "boolean"
-    attrs["office:boolean-value"] = value ? "true" : "false"
-    children.push(cellTextP(value ? "TRUE" : "FALSE", ctx, collector))
-    return xmlElement("table:table-cell", attrs, children)
+    return textCell(
+      `${attrs} office:value-type="boolean" office:boolean-value="${value ? "true" : "false"}"`,
+      cellTextP(value ? "TRUE" : "FALSE", ctx, collector),
+    )
   }
 
   if (value instanceof Date) {
     // An unparseable Date produced office:date-value="NaN-NaN-NaNT..."
     // — a corrupt file rather than an error. Emit an empty cell, the same
     // way non-finite numbers are handled. See #364.
-    if (Number.isNaN(value.getTime())) {
-      return xmlElement("table:table-cell", attrs, [])
-    }
+    if (Number.isNaN(value.getTime())) return `<table:table-cell${attrs}/>`
     if (ctx?.time) {
       const time = formatOdsTime(dateToSerial(value))
-      attrs["office:value-type"] = "time"
-      attrs["office:time-value"] = time.value
-      children.push(cellTextP(time.text, ctx, collector))
-      return xmlElement("table:table-cell", attrs, children)
+      return textCell(
+        `${attrs} office:value-type="time" office:time-value="${time.value}"`,
+        cellTextP(time.text, ctx, collector),
+      )
     }
     const dateStr = formatOdsDateValue(value)
-    attrs["office:value-type"] = "date"
-    attrs["office:date-value"] = dateStr
-    children.push(cellTextP(dateStr, ctx, collector))
-    return xmlElement("table:table-cell", attrs, children)
+    return textCell(
+      `${attrs} office:value-type="date" office:date-value="${dateStr}"`,
+      cellTextP(dateStr, ctx, collector),
+    )
   }
 
-  if (Object.keys(attrs).length === 0) {
-    return xmlSelfClose("table:table-cell")
-  }
-  return xmlElement("table:table-cell", attrs, children)
+  return `<table:table-cell${attrs}/>`
+}
+
+function textCell(attrs: string, text: string): string {
+  return `<table:table-cell${attrs}>${text}</table:table-cell>`
 }
 
 // ── Merge helpers ───────────────────────────────────────────────────
@@ -512,8 +512,11 @@ function rowToOds(
   lastExtraCol: number,
   attrs: Record<string, string> | undefined,
   areas: ReturnType<SheetValidations["row"]> = [],
+  styleNames: Map<CellStyle, string>,
 ): string {
-  const cellElements: string[] = []
+  let cells = ""
+  const merged = mergeMap.starts.size > 0
+  const keyed = merged || !!sheet.cells
 
   // Trim only plain trailing blanks. Overrides and covered cells may
   // extend a row beyond its last value, even on a sheet with no grid.
@@ -524,10 +527,10 @@ function rowToOds(
 
   let i = 0
   while (i <= lastMeaningful) {
-    const key = `${rowIndex},${i}`
+    const key = keyed ? `${rowIndex},${i}` : ""
 
     // Check if this cell is covered by a merge
-    if (mergeMap.covered.has(key)) {
+    if (merged && mergeMap.covered.has(key)) {
       const name = validationAt(areas, i)
       let count = 1
       while (
@@ -540,13 +543,13 @@ function rowToOds(
       const covered: Record<string, string> = {}
       if (name) covered["table:content-validation-name"] = name
       if (count > 1) covered["table:number-columns-repeated"] = String(count)
-      cellElements.push(xmlSelfClose("table:covered-table-cell", covered))
+      cells += xmlSelfClose("table:covered-table-cell", covered)
       i += count
       continue
     }
 
     // Get cell override for values, formulas, hyperlinks, styles
-    const entry = sheet.cells?.get(key)
+    const entry = keyed ? sheet.cells?.get(key) : undefined
     const cellOverride = entry && reconcileRowEdit(entry, row[i])
 
     // The override's value wins, matching resolveRows in the XLSX writer.
@@ -556,29 +559,34 @@ function rowToOds(
     const cell =
       cellOverride?.value !== undefined ? cellOverride.value : i < row.length ? row[i] : null
 
-    // Build cell context
-    const ctx: CellContext = {}
-    if (cellOverride) ctx.cellOverride = cellOverride
+    const mergeInfo = merged ? mergeMap.starts.get(key) : undefined
+    const validation = areas.length ? validationAt(areas, i) : undefined
 
-    // Merge span
-    const mergeInfo = mergeMap.starts.get(key)
-    if (mergeInfo) {
-      ctx.colSpan = mergeInfo.colSpan
-      ctx.rowSpan = mergeInfo.rowSpan
+    let ctx: CellContext | undefined
+    if (cellOverride || mergeInfo) {
+      ctx = {
+        cellOverride,
+        colSpan: mergeInfo?.colSpan,
+        rowSpan: mergeInfo?.rowSpan,
+      }
     }
 
-    const validation = validationAt(areas, i)
-
-    // Style from cell override
-    const { style, time } = odsCellStyle(cell ?? null, cellOverride?.style)
-    if (time) ctx.time = true
-    if (style) {
-      const name = getOrCreateStyleName(styleCollector, style)
-      if (name) ctx.styleName = name
+    // Only a date or an override can carry a style.
+    if (cellOverride?.style || cell instanceof Date) {
+      const { style, time } = odsCellStyle(cell ?? null, cellOverride?.style)
+      if (time) (ctx ??= {}).time = true
+      if (style) {
+        let name = styleNames.get(style)
+        if (name === undefined) {
+          name = getOrCreateStyleName(styleCollector, style)
+          styleNames.set(style, name)
+        }
+        if (name) (ctx ??= {}).styleName = name
+      }
     }
 
     if (cell === null || cell === undefined) {
-      if (Object.keys(ctx).length === 0 && !ctx.cellOverride && !mergeInfo) {
+      if (!ctx) {
         // Plain empty cell — count consecutive empties
         let count = 1
         // A run of blanks ends where the validation over it changes.
@@ -590,8 +598,8 @@ function rowToOds(
         while (
           i + count <= end &&
           (i + count >= row.length || row[i + count] === null || row[i + count] === undefined) &&
-          !mergeMap.covered.has(`${rowIndex},${i + count}`) &&
-          !mergeMap.starts.has(`${rowIndex},${i + count}`) &&
+          !(merged && mergeMap.covered.has(`${rowIndex},${i + count}`)) &&
+          !(merged && mergeMap.starts.has(`${rowIndex},${i + count}`)) &&
           !sheet.cells?.has(`${rowIndex},${i + count}`)
         ) {
           count++
@@ -599,20 +607,22 @@ function rowToOds(
         const blank: Record<string, string> = {}
         if (validation) blank["table:content-validation-name"] = validation
         if (count > 1) blank["table:number-columns-repeated"] = String(count)
-        cellElements.push(xmlSelfClose("table:table-cell", blank))
+        cells += xmlSelfClose("table:table-cell", blank)
         i += count
         continue
       }
     }
 
-    if (validation) ctx.validation = validation
-    cellElements.push(cellToOds(cell, ctx, styleCollector))
+    if (validation) (ctx ??= {}).validation = validation
+    cells += cellToOds(cell, ctx, styleCollector)
     i++
   }
 
   // ODF requires at least one cell in a row.
-  if (cellElements.length === 0) cellElements.push(xmlSelfClose("table:table-cell"))
-  return xmlElement("table:table-row", attrs, cellElements)
+  cells ||= "<table:table-cell/>"
+  return attrs
+    ? xmlElement("table:table-row", attrs, cells)
+    : `<table:table-row>${cells}</table:table-row>`
 }
 
 // ── content.xml ─────────────────────────────────────────────────────
@@ -648,7 +658,8 @@ function tableStyleName(
     : undefined
 }
 
-function writeContentXml(options: WriteOptions): string {
+/** content.xml in encoded pieces, so a large sheet is never one string. */
+function writeContentXml(options: WriteOptions): Uint8Array[] {
   const { sheets } = options
 
   const styleCollector = createStyleCollector()
@@ -656,15 +667,20 @@ function writeContentXml(options: WriteOptions): string {
     (formula) => excelFormulaToOds(formula)?.slice("of:=".length),
     odsEscape,
   )
-  const tableElements: string[] = []
+  const styleNames = new Map<CellStyle, string>()
   const names = groupNamedRanges(options.namedRanges)
   const layouts = new Map<string, string>()
 
   // First pass: collect styles and build table XML (deferred because styles go before body)
-  const sheetXmlParts: string[][] = []
+  const bodies: Array<{ chunks: Uint8Array[]; rest: string }> = []
 
   for (const sheet of sheets) {
-    const children: string[] = []
+    const chunker = new XmlChunker()
+    const body: Uint8Array[] = []
+    const emit = (xml: string) => {
+      const chunk = chunker.push(xml)
+      if (chunk) body.push(chunk)
+    }
 
     // Resolve rows from rows or data
     let rows: CellValue[][] = []
@@ -724,13 +740,12 @@ function writeContentXml(options: WriteOptions): string {
       rowCount = Math.max(rowCount, 1)
       if (!columns.length) columns.push(xmlSelfClose("table:table-column"))
     }
-    children.push(...columns)
+    for (const column of columns) emit(column)
     const isGap = (r: number) => r >= rows.length && !lastCols.has(r)
     const emptyRow: CellValue[] = []
-    let titleStart = 0
     for (let r = 0; r < rowCount; r++) {
-      if (r === titleRows?.[0]) titleStart = children.length
-      else if (titleRows && r === titleRows[1] + 1) wrapHeader(children, titleStart, "rows")
+      if (r === titleRows?.[0]) emit("<table:table-header-rows>")
+      else if (titleRows && r === titleRows[1] + 1) emit("</table:table-header-rows>")
       const attrs = rowAttrs.get(r)
       // A distant cell can leave a gap of nearly a million rows. Keep
       // their positions without buffering one XML element per empty row.
@@ -751,13 +766,23 @@ function writeContentXml(options: WriteOptions): string {
         if (areas.length) {
           const repeated =
             r > first ? { ...attrs, "table:number-rows-repeated": String(r - first + 1) } : attrs
-          children.push(
-            rowToOds(emptyRow, first, sheet, mergeMap, styleCollector, -1, repeated, areas),
+          emit(
+            rowToOds(
+              emptyRow,
+              first,
+              sheet,
+              mergeMap,
+              styleCollector,
+              -1,
+              repeated,
+              areas,
+              styleNames,
+            ),
           )
           continue
         }
         if (r > first) {
-          children.push(
+          emit(
             xmlElement(
               "table:table-row",
               { ...attrs, "table:number-rows-repeated": String(r - first + 1) },
@@ -769,41 +794,57 @@ function writeContentXml(options: WriteOptions): string {
       }
       const row = rows[r] ?? emptyRow
       const last = lastCols.get(r) ?? -1
-      children.push(rowToOds(row, r, sheet, mergeMap, styleCollector, last, attrs, valid.row(r)))
+      emit(rowToOds(row, r, sheet, mergeMap, styleCollector, last, attrs, valid.row(r), styleNames))
     }
 
-    if (titleRows?.[1] === rowCount - 1) wrapHeader(children, titleStart, "rows")
+    if (titleRows?.[1] === rowCount - 1) emit("</table:table-header-rows>")
 
-    appendNames(children, names.get(sheet.name))
-    sheetXmlParts.push(children)
+    const sheetNames: string[] = []
+    appendNames(sheetNames, names.get(sheet.name))
+    for (const xml of sheetNames) emit(xml)
+    bodies.push({ chunks: body, rest: chunker.take() })
   }
 
   // Now build the final XML with styles collected during serialization
+  // Small sheets share pieces: the compressor is slow on thousands of tiny ones.
+  const tables: Uint8Array[] = []
+  const out = new XmlChunker()
+  const add = (xml: string) => {
+    const chunk = out.push(xml)
+    if (chunk) tables.push(chunk)
+  }
   for (let i = 0; i < sheets.length; i++) {
-    tableElements.push(
-      xmlElement(
-        "table:table",
-        {
-          "table:name": sheets[i].name,
-          "table:style-name": tableStyleName(sheets[i], i, layouts),
-          "table:print-ranges": printRanges(sheets[i]),
-        },
-        sheetXmlParts[i],
-      ),
-    )
+    const open = xmlSelfClose("table:table", {
+      "table:name": sheets[i].name,
+      "table:style-name": tableStyleName(sheets[i], i, layouts),
+      "table:print-ranges": printRanges(sheets[i]),
+    })
+    const { chunks, rest } = bodies[i]
+    if (!chunks.length && !rest) {
+      add(open)
+      continue
+    }
+    add(open.slice(0, -2) + ">")
+    if (chunks.length) {
+      const before = out.flush()
+      if (before) tables.push(before)
+      for (const chunk of chunks) tables.push(chunk)
+    }
+    add(rest)
+    add("</table:table>")
   }
 
   // Workbook names follow every table in the spreadsheet epilogue.
-  appendNames(tableElements, names.get(undefined))
+  const epilogue: string[] = []
+  appendNames(epilogue, names.get(undefined))
+  for (const xml of epilogue) add(xml)
   const filters = databaseRanges(
     sheets,
     (range, sheet) => excelRangeToOdsAddress(range, rangeLocator(sheet))?.address,
   )
-  if (filters) tableElements.push(filters)
-  // The grammar puts the validations before the first table.
-  if (validations.element()) tableElements.unshift(validations.element())
-  const spreadsheetBody = xmlElement("office:spreadsheet", undefined, tableElements)
-  const body = xmlElement("office:body", undefined, spreadsheetBody)
+  if (filters) add(filters)
+  const last = out.flush()
+  if (last) tables.push(last)
 
   // Build automatic styles from collected styles. Per ODS spec the data
   // styles (`<number:*-style>`) MUST appear before any `<style:style>`
@@ -819,30 +860,37 @@ function writeContentXml(options: WriteOptions): string {
       ? xmlElement("office:automatic-styles", undefined, allStyleParts)
       : xmlElement("office:automatic-styles", undefined, "")
 
-  // Build content sections in order per ODS spec:
-  // office:scripts, office:font-face-decls, office:automatic-styles, office:body
-  const contentParts: string[] = []
-  contentParts.push(xmlSelfClose("office:scripts"))
-  contentParts.push(xmlElement("office:font-face-decls", undefined, ""))
-  contentParts.push(styleXml)
-  contentParts.push(body)
+  const root = xmlSelfClose("office:document-content", {
+    "xmlns:office": NS_OFFICE,
+    "xmlns:table": NS_TABLE,
+    "xmlns:text": NS_TEXT,
+    "xmlns:style": NS_STYLE,
+    "xmlns:fo": NS_FO,
+    "xmlns:number": NS_NUMBER,
+    "xmlns:svg": NS_SVG,
+    "xmlns:xlink": NS_XLINK,
+    "xmlns:of": NS_OF,
+    "office:version": "1.3",
+  }).slice(0, -2)
+  // Sections in ODS spec order: scripts, font-face-decls, automatic-styles, body.
+  const head =
+    xmlDeclaration() +
+    `${root}>` +
+    xmlSelfClose("office:scripts") +
+    xmlElement("office:font-face-decls", undefined, "") +
+    styleXml +
+    "<office:body>"
 
-  return xmlDocument(
-    "office:document-content",
-    {
-      "xmlns:office": NS_OFFICE,
-      "xmlns:table": NS_TABLE,
-      "xmlns:text": NS_TEXT,
-      "xmlns:style": NS_STYLE,
-      "xmlns:fo": NS_FO,
-      "xmlns:number": NS_NUMBER,
-      "xmlns:svg": NS_SVG,
-      "xmlns:xlink": NS_XLINK,
-      "xmlns:of": NS_OF,
-      "office:version": "1.3",
-    },
-    contentParts,
-  )
+  // The grammar puts the validations before the first table.
+  const declared = validations.element()
+  if (!declared && !tables.length) {
+    return [encoder.encode(head + "<office:spreadsheet/></office:body></office:document-content>")]
+  }
+  return [
+    encoder.encode(head + "<office:spreadsheet>" + declared),
+    ...tables,
+    encoder.encode("</office:spreadsheet></office:body></office:document-content>"),
+  ]
 }
 
 // ── meta.xml ────────────────────────────────────────────────────────
@@ -1014,7 +1062,7 @@ export async function writeOds(options: WriteOptions): Promise<WriteOutput> {
   zip.add("META-INF/manifest.xml", encoder.encode(writeManifestXml()))
 
   // content.xml — main spreadsheet data
-  zip.add("content.xml", encoder.encode(writeContentXml(options)))
+  zip.add("content.xml", writeContentXml(options))
 
   // meta.xml — document metadata
   zip.add("meta.xml", encoder.encode(writeMetaXml(options.properties)))
