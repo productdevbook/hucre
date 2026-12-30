@@ -55,7 +55,7 @@ export async function openXlsx(
   input: Uint8Array | ArrayBuffer,
   options?: ReadOptions,
 ): Promise<RoundtripWorkbook> {
-  let data = input instanceof Uint8Array ? input : new Uint8Array(input)
+  let data = ArrayBuffer.isView(input) ? input : new Uint8Array(input)
 
   if (isOle2Container(data)) {
     if (options?.password) {

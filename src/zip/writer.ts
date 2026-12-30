@@ -100,7 +100,7 @@ export class ZipWriter {
     }
     this.paths.add(path)
     const compress = options?.compress ?? true
-    this.entries.push({ path, parts: data instanceof Uint8Array ? [data] : data, compress })
+    this.entries.push({ path, parts: Array.isArray(data) ? data : [data as Uint8Array], compress })
   }
 
   /** Build the ZIP archive */

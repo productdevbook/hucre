@@ -1,47 +1,64 @@
 import { ZipError } from "../errors"
+import { CRC32_INIT, crc32Final, crc32Update } from "./deflate"
 
-const GZIP_HEADER = 10
 const GZIP_TRAILER = 8
 
-/**
- * Raw DEFLATE of `source`, with the input's CRC-32 left in `out.crc`. Both come
- * from the platform's gzip encoder, whose body is the deflate-raw stream and
- * whose trailer holds the checksum, so no byte is summed in JavaScript.
- */
+// RFC 1952 optional fields may cross any number of output chunks.
+function* gzipHeader(): Generator<void, void, number> {
+  for (const byte of [31, 139, 8]) {
+    if ((yield) !== byte) throw new ZipError("Invalid gzip header from CompressionStream")
+  }
+  const flags = yield
+  if (flags & 224) throw new ZipError("Reserved gzip flags from CompressionStream")
+  for (let i = 0; i < 6; i++) yield
+  if (flags & 4) {
+    const length = (yield) | ((yield) << 8)
+    for (let i = 0; i < length; i++) yield
+  }
+  for (const flag of [8, 16]) {
+    if (flags & flag) while (yield) continue
+  }
+  if (flags & 2) {
+    yield
+    yield
+  }
+}
+
 export async function* deflateWithCrc(
   source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
   out: { crc: number },
 ): AsyncGenerator<Uint8Array> {
-  const cs = new CompressionStream("gzip")
+  let cs: CompressionStream
+  let raw = false
+  let crc = CRC32_INIT
+  try {
+    cs = new CompressionStream("gzip")
+  } catch {
+    cs = new CompressionStream("deflate-raw")
+    raw = true
+  }
   const writer = cs.writable.getWriter()
-
-  let pumpError: unknown
+  let failure: { reason: unknown } | undefined
   const pump = (async () => {
     try {
       for await (const chunk of source) {
-        // `ready` is what makes the producer wait when the consumer
-        // stops pulling — this is the backpressure hinge.
         await writer.ready
-        await writer.write(chunk as unknown as BufferSource)
+        if (raw) crc = crc32Update(crc, chunk)
+        await writer.write(chunk as BufferSource)
       }
       await writer.close()
-    } catch (err) {
-      pumpError = err
-      try {
-        await writer.abort(err)
-      } catch {
-        // Already errored — nothing to salvage.
-      }
+    } catch (reason) {
+      failure = { reason }
+      await writer.abort(reason).catch(() => {})
     }
   })()
 
   const reader = cs.readable.getReader()
+  const header = gzipHeader()
+  header.next()
+  let inHeader = true
   let drained = false
-  let header = 0
-  let flags = 0
-  // The trailer may straddle chunks, so hold back until 8 bytes follow.
-  const held: Uint8Array[] = []
-  let heldBytes = 0
+  let tail: Uint8Array = new Uint8Array(0)
   try {
     for (;;) {
       const { done, value } = await reader.read()
@@ -49,43 +66,42 @@ export async function* deflateWithCrc(
         drained = true
         break
       }
-      let chunk = value as Uint8Array
-      if (header < GZIP_HEADER) {
-        const skip = Math.min(GZIP_HEADER - header, chunk.length)
-        if (header <= 3 && header + skip > 3) flags = chunk[3 - header]!
-        header += skip
-        chunk = chunk.subarray(skip)
+      if (!value.length) continue
+      if (raw) {
+        yield value
+        continue
       }
-      if (chunk.length === 0) continue
-      held.push(chunk)
-      heldBytes += chunk.length
-      while (heldBytes - held[0]!.length >= GZIP_TRAILER) {
-        heldBytes -= held[0]!.length
-        yield held.shift()!
+      let start = 0
+      while (inHeader && start < value.length) {
+        inHeader = !header.next(value[start++]!).done
+      }
+      if (start === value.length) continue
+      const chunk = start ? value.subarray(start) : value
+      // Release all but the last eight bytes even if the producer pauses.
+      if (chunk.length >= GZIP_TRAILER) {
+        if (tail.length) yield tail
+        tail = new Uint8Array(chunk.subarray(-GZIP_TRAILER))
+        if (chunk.length > GZIP_TRAILER) yield chunk.subarray(0, -GZIP_TRAILER)
+      } else {
+        const joined = new Uint8Array(tail.length + chunk.length)
+        joined.set(tail)
+        joined.set(chunk, tail.length)
+        tail = joined.slice(-GZIP_TRAILER)
+        if (joined.length > GZIP_TRAILER) yield joined.subarray(0, -GZIP_TRAILER)
       }
     }
+  } catch (error) {
+    throw failure ? failure.reason : error
   } finally {
-    if (!drained) {
-      try {
-        await reader.cancel()
-      } catch {
-        // Consumer walked away; the pump rejection is swallowed above.
-      }
-    }
+    if (!drained) await reader.cancel().catch(() => {})
   }
 
   await pump
-  if (pumpError) throw pumpError
-  // Optional header fields would have shifted the body; no gzip encoder sets them here.
-  if (flags !== 0) throw new ZipError("Unsupported gzip header from CompressionStream")
-
-  const tail = new Uint8Array(heldBytes)
-  let offset = 0
-  for (const chunk of held) {
-    tail.set(chunk, offset)
-    offset += chunk.length
+  if (failure) throw failure.reason
+  if (raw) out.crc = crc32Final(crc)
+  else {
+    if (tail.length < GZIP_TRAILER)
+      throw new ZipError("Truncated gzip stream from CompressionStream")
+    out.crc = new DataView(tail.buffer, tail.byteOffset).getUint32(0, true)
   }
-  if (tail.length < GZIP_TRAILER) throw new ZipError("Truncated gzip stream from CompressionStream")
-  out.crc = new DataView(tail.buffer).getUint32(tail.length - GZIP_TRAILER, true)
-  if (tail.length > GZIP_TRAILER) yield tail.subarray(0, -GZIP_TRAILER)
 }

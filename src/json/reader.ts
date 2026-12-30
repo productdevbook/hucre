@@ -3,6 +3,7 @@
 // into tabular { data, headers }.
 
 import type { CellValue, Sheet, Workbook } from "../_types"
+import { isUint8Array } from "../_input"
 import { ParseError } from "../errors"
 import { collectHeaders, flattenValue, type FlattenOptions } from "./flatten"
 
@@ -239,7 +240,7 @@ export function jsonToWorkbook(
   options?: JsonToWorkbookOptions,
 ): Workbook {
   let value: unknown = input
-  if (typeof input === "string" || input instanceof Uint8Array) {
+  if (typeof input === "string" || isUint8Array(input)) {
     const text = toString(input)
     if (text.trim() === "") return { sheets: [] }
     try {

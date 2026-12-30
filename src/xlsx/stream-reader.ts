@@ -554,7 +554,7 @@ export async function* streamXlsxRows(
 ): AsyncGenerator<StreamRow, void, undefined> {
   // Normalize input to Uint8Array for ZIP central directory parsing.
   let data: Uint8Array
-  if (input instanceof Uint8Array) {
+  if (ArrayBuffer.isView(input)) {
     data = input
   } else if (input instanceof ArrayBuffer) {
     data = new Uint8Array(input)

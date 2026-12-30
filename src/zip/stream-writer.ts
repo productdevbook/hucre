@@ -90,7 +90,7 @@ export interface ZipStreamOptions {
 
 /** Normalize entry data into an async chunk source. */
 async function* toChunks(data: ZipStreamData): AsyncGenerator<Uint8Array> {
-  if (data instanceof Uint8Array) {
+  if (ArrayBuffer.isView(data)) {
     if (data.length > 0) yield data
     return
   }
@@ -327,7 +327,7 @@ export async function* zipStreamChunks(
 
     if (
       method === METHOD_STORE &&
-      entry.data instanceof Uint8Array &&
+      ArrayBuffer.isView(entry.data) &&
       entry.data.length < MAX_UINT32
     ) {
       const data = entry.data
