@@ -499,7 +499,18 @@ export async function visitXmlChildrenStream(
   builder.finish()
 }
 
-function documentBuilder(visit?: (child: XmlElement) => void) {
+/** A tree builder that drops each closed element `consume` takes, so it is never retained. */
+export function createTreeBuilder(consume: (el: XmlElement, ancestors: XmlElement[]) => boolean): {
+  handlers: SaxHandlers
+  finish: () => XmlElement
+} {
+  return documentBuilder(undefined, consume)
+}
+
+function documentBuilder(
+  visit?: (child: XmlElement) => void,
+  consume?: (el: XmlElement, ancestors: XmlElement[]) => boolean,
+) {
   const root: XmlElement = {
     tag: "",
     local: "",
@@ -532,6 +543,7 @@ function documentBuilder(visit?: (child: XmlElement) => void) {
       }
       stack.pop()
       if (visit && stack[stack.length - 1] === documentElement) visit(el)
+      if (consume?.(el, stack)) stack[stack.length - 1].children.pop()
     },
     onText(text) {
       const parent = stack[stack.length - 1]

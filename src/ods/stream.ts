@@ -2,12 +2,13 @@
 // Yields rows one at a time from an ODS file via SAX parsing.
 
 import type { CellValue, ReadInput, StreamRow } from "../_types"
-import { ParseError, XmlError, ZipError } from "../errors"
+import { ParseError, ZipError } from "../errors"
 import { assertNotEncrypted, readInputToUint8Array } from "../_input"
 import { ZipStreamReader } from "../zip/stream-reader"
 import { ZipReader } from "../zip/reader"
-import { createSaxDecoder, type SaxHandlers } from "../xml/parser"
-import { clampRepeat, decodeOdsCell } from "./cell-decoder"
+import type { XmlElement } from "../xml/parser"
+import { decodeOdsCell } from "./cell-decoder"
+import { createContentParser, extractTextAndHyperlink } from "./content"
 import { MAX_COL_INDEX, MAX_ROW_INDEX } from "../limits"
 
 // ── Helpers ──────────────────────────────────────────────────────────
@@ -44,6 +45,33 @@ export interface OdsStreamReadOptions {
  */
 export type OdsStreamRow = StreamRow
 
+const isTable = (child: XmlElement | string): boolean =>
+  typeof child !== "string" && child.local === "table"
+
+function rowValues(row: XmlElement): CellValue[] {
+  const values: CellValue[] = []
+  // Calc can pad every row to the last column. Materialize only the holes
+  // that precede an actual value.
+  let pendingNulls = 0
+  for (const cell of row.children) {
+    if (typeof cell === "string") continue
+    const covered = cell.local === "covered-table-cell"
+    if (!covered && cell.local !== "table-cell") continue
+    const repeat = Math.min(
+      Number(cell.attrs["table:number-columns-repeated"] ?? "1"),
+      MAX_COL_INDEX + 1,
+    )
+    const value = covered ? null : decodeOdsCell(cell.attrs, extractTextAndHyperlink(cell).text)
+    if (value === null) pendingNulls += repeat > 0 ? Math.ceil(repeat) : 0
+    else {
+      for (; pendingNulls > 0; pendingNulls--) values.push(null)
+      for (let i = 0; i < repeat; i++)
+        values.push(i && value instanceof Date ? new Date(value) : value)
+    }
+  }
+  return values
+}
+
 async function* parseContentRows(
   stream: ReadableStream<Uint8Array>,
   options?: OdsStreamReadOptions,
@@ -60,196 +88,39 @@ async function* parseContentRows(
   const wanted = options?.sheets?.length ? new Set(options.sheets) : undefined
   const maxRows = options?.maxRows ?? 0
   let emitted = 0
-  const tags: string[] = []
-
-  let inBody = false
-  let spreadsheetDepth = 0
-  let skippedTableDepth = 0
-  let inTable = false
-  let inRow = false
-  let inCell = false
-  let inP = false
-  let cellDepth = 0
-
+  let table: XmlElement | undefined
   let sheetIndex = -1
+  let selected = false
   let currentRowIndex = -1
-  let cellRepeat = 1
-  let rowRepeat = 1
-  let currentCells: CellValue[] = []
-  let pendingNulls = 0
-  let cellText = ""
-  /**
-   * How many `<text:p>` this cell has opened.
-   *
-   * The batch reader builds a cell's text as
-   * `paragraphs.map(collectText).join("\n")`, so consecutive paragraphs
-   * are separated by a newline. Streaming has no array to join — the
-   * text accumulates as it arrives — so the separator has to be written
-   * when the *second* and later paragraphs open. A count rather than a
-   * "is cellText empty" test, because an empty paragraph is still a
-   * line: `join("\n")` over `["a", "", "b"]` is `"a\n\nb"`.
-   */
-  let cellParagraphs = 0
-  let cellAttrs: Record<string, string> = {}
 
-  const handlers: SaxHandlers = {
-    onOpenTag(tag, attrs) {
-      tags.push(tag)
-      if (skippedTableDepth) return
-      const local = tag.includes(":") ? tag.slice(tag.indexOf(":") + 1) : tag
+  const parser = createContentParser((row, at, spreadsheet) => {
+    if (at !== table) {
+      table = at
+      // The table being read is the last one the spreadsheet holds so far.
+      sheetIndex = spreadsheet.children.filter(isTable).length - 1
+      selected =
+        !wanted ||
+        wanted.has(sheetIndex) ||
+        wanted.has(table.attrs["table:name"] ?? `Sheet${sheetIndex + 1}`)
+      currentRowIndex = -1
+    }
+    if (!selected) return
 
-      switch (local) {
-        case "body":
-          inBody = true
-          break
-        case "spreadsheet":
-          if (inBody) spreadsheetDepth = tags.length
-          break
-        case "table":
-          // An embedded chart can have its own data table. Only direct
-          // children of office:spreadsheet count toward sheet indices.
-          if (!spreadsheetDepth || tags.length !== spreadsheetDepth + 1) {
-            skippedTableDepth = tags.length
-          } else {
-            sheetIndex++
-            inTable =
-              !wanted ||
-              wanted.has(sheetIndex) ||
-              wanted.has(attrs["table:name"] ?? `Sheet${sheetIndex + 1}`)
-            if (!inTable) skippedTableDepth = tags.length
-            currentRowIndex = -1
-          }
-          break
-        case "table-row":
-          if (inTable) {
-            inRow = true
-            // Clamp against a hostile huge number-rows-repeated on a row.
-            rowRepeat = Math.min(
-              Number(attrs["table:number-rows-repeated"] ?? "1"),
-              MAX_ROW_INDEX + 1,
-            )
-            currentCells = []
-            pendingNulls = 0
-          }
-          break
-        case "table-cell":
-          if (inRow) {
-            inCell = true
-            cellRepeat = Math.min(
-              Number(attrs["table:number-columns-repeated"] ?? "1"),
-              MAX_COL_INDEX + 1,
-            )
-            cellText = ""
-            cellParagraphs = 0
-            cellAttrs = attrs
-            cellDepth = tags.length
-          }
-          break
-        case "covered-table-cell":
-          if (inRow) {
-            const repeat = Math.min(
-              Number(attrs["table:number-columns-repeated"] ?? "1"),
-              MAX_COL_INDEX + 1,
-            )
-            pendingNulls += repeat > 0 ? Math.ceil(repeat) : 0
-          }
-          break
-        case "p":
-          // Only direct paragraphs belong to the cell. Drawings and
-          // annotations can contain their own paragraphs.
-          if (inCell && tags.length === cellDepth + 1) {
-            // A cell's paragraphs are its lines. The batch reader joins
-            // them with "\n"; here the newline goes in as each paragraph
-            // after the first opens. Without it a two-paragraph cell —
-            // which is how SheetJS and LibreOffice spell a line break,
-            // where hucre spells it `<text:line-break/>` — came back with
-            // the lines run together. See #464.
-            if (cellParagraphs > 0) cellText += "\n"
-            cellParagraphs++
-            inP = true
-          }
-          break
-        // Text content special elements — mirror collectText() in reader.ts so
-        // the streaming and batch readers return the same string for a cell.
-        case "s":
-          if (inP && inCell) {
-            cellText += " ".repeat(clampRepeat(attrs["text:c"]))
-          }
-          break
-        case "line-break":
-          if (inP && inCell) cellText += "\n"
-          break
-        case "tab":
-          if (inP && inCell) cellText += "\t"
-          break
-      }
-    },
+    // Clamp against a hostile huge number-rows-repeated on a row.
+    const repeat = Math.min(
+      Number(row.attrs["table:number-rows-repeated"] ?? "1"),
+      MAX_ROW_INDEX + 1,
+    )
+    const values = rowValues(row)
+    // Keep each repeat as a run. Expand only on consumer demand,
+    // including when maxRows stops in the middle of a run.
+    if (values.length > 0) {
+      completedRows.push({ index: currentRowIndex + 1, sheetIndex, values, repeat })
+    }
+    currentRowIndex += repeat
+  })
+  const feed = parser.feed
 
-    onText(text) {
-      if (!skippedTableDepth && inP && inCell) {
-        cellText += text
-      }
-    },
-
-    onCloseTag(tag) {
-      const expected = tags.pop()
-      if (tag !== expected) throw new XmlError(`Unexpected closing tag </${tag}>`)
-      if (skippedTableDepth) {
-        if (tags.length < skippedTableDepth) skippedTableDepth = 0
-        return
-      }
-
-      const local = tag.includes(":") ? tag.slice(tag.indexOf(":") + 1) : tag
-
-      switch (local) {
-        case "p":
-          if (tags.length === cellDepth) inP = false
-          break
-        case "table-cell":
-          if (inCell) {
-            const value = decodeOdsCell(cellAttrs, cellText)
-            // Calc can pad every row to the last column. Materialize
-            // only the holes that precede an actual value.
-            if (value === null) pendingNulls += cellRepeat > 0 ? Math.ceil(cellRepeat) : 0
-            else {
-              for (let i = 0; i < pendingNulls; i++) currentCells.push(null)
-              pendingNulls = 0
-              for (let i = 0; i < cellRepeat; i++)
-                currentCells.push(i && value instanceof Date ? new Date(value) : value)
-            }
-            inCell = false
-          }
-          break
-        case "table-row":
-          if (inRow) {
-            // Keep each repeat as a run. Expand only on consumer demand,
-            // including when maxRows stops in the middle of a run.
-            if (currentCells.length > 0) {
-              completedRows.push({
-                index: currentRowIndex + 1,
-                sheetIndex,
-                values: currentCells,
-                repeat: rowRepeat,
-              })
-            }
-            currentRowIndex += rowRepeat
-            inRow = false
-          }
-          break
-        case "table":
-          inTable = false
-          break
-        case "spreadsheet":
-          spreadsheetDepth = 0
-          break
-        case "body":
-          inBody = false
-          break
-      }
-    },
-  }
-
-  const feed = createSaxDecoder(handlers, true)
   const reader = stream.getReader()
   try {
     for (;;) {
@@ -275,8 +146,7 @@ async function* parseContentRows(
       }
     }
     feed()
-    if (tags.length)
-      throw new XmlError(`Unexpected end of document: unclosed element <${tags[tags.length - 1]}>`)
+    parser.finish()
   } finally {
     await reader.cancel().catch(() => {})
     reader.releaseLock()
