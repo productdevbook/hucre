@@ -9,7 +9,7 @@ import type { CellStyle } from "../src/_types"
 // checks rots the moment someone widens the model, and a *narrower*
 // contract than the code delivers is just as misleading as a wider one.
 //
-// So this suite pins the table in both directions: the six documented
+// So this suite pins the table in both directions: the documented
 // facets must survive, and the undocumented ones must not silently start
 // surviving without the README catching up. If you widen the ODS model —
 // please do, it is deliberately narrow — move the entry here and in the
@@ -26,15 +26,14 @@ const style: CellStyle = {
     italic: true,
     size: 14,
     color: { rgb: "FF0000" },
-    // documented as not carried:
     name: "Courier New",
     underline: true,
     strikethrough: true,
   },
   fill: { type: "pattern", pattern: "solid", fgColor: { rgb: "FFFF00" } },
-  // documented as not carried:
   border: { top: { style: "thick" }, bottom: { style: "thin" } },
   alignment: { horizontal: "center", vertical: "top", wrapText: true, indent: 2 },
+  // documented as not carried:
   protection: { locked: false },
 }
 
@@ -45,7 +44,7 @@ const roundTrip = async (cell: unknown): Promise<CellStyle | undefined> => {
   return (await readOds(buf, { readStyles: true })).sheets[0].cells?.get("0,0")?.style
 }
 
-describe("the six facets the README documents", () => {
+describe("the facets the README documents", () => {
   it("all survive a write and read", async () => {
     const back = await roundTrip({ value: 1, style })
     expect(back?.font?.bold).toBe(true)
@@ -54,17 +53,21 @@ describe("the six facets the README documents", () => {
     expect(back?.font?.color?.rgb).toBe("FF0000")
     expect(back?.fill && "fgColor" in back.fill ? back.fill.fgColor?.rgb : undefined).toBe("FFFF00")
     expect(back?.numFmt).toBe("0.00%")
+    expect(back?.font?.name).toBe("Courier New")
+    expect(back?.font?.underline).toBe(true)
+    expect(back?.font?.strikethrough).toBe(true)
+    expect(back?.border).toEqual({
+      top: { style: "thick", color: { rgb: "000000" } },
+      bottom: { style: "thin", color: { rgb: "000000" } },
+    })
+    expect(back?.alignment).toEqual({ horizontal: "center", vertical: "top", wrapText: true })
   })
 })
 
 describe("the facets the README says are not carried", () => {
   it("are still not carried — update the README before this test", async () => {
     const back = await roundTrip({ value: 1, style })
-    expect(back?.font?.name).toBeUndefined()
-    expect(back?.font?.underline).toBeUndefined()
-    expect(back?.font?.strikethrough).toBeUndefined()
-    expect(back?.border).toBeUndefined()
-    expect(back?.alignment).toBeUndefined()
+    expect(back?.alignment?.indent).toBeUndefined()
     expect(back?.protection).toBeUndefined()
   })
 
@@ -73,12 +76,12 @@ describe("the facets the README says are not carried", () => {
     // comes back with nothing rather than with a blank definition. Worth
     // pinning because "the style is there but empty" and "there is no
     // style" behave differently for a caller checking `style !== undefined`.
-    const back = await roundTrip({ value: 1, style: { border: { top: { style: "thick" } } } })
+    const back = await roundTrip({ value: 1, style: { protection: { locked: false } } })
     expect(back).toBeUndefined()
   })
 
   it("collapse two styles that differ only in an unsupported facet", async () => {
-    // The dedupe key hashes the six supported facets only, so these two
+    // The dedupe key covers the supported facets only, so these two
     // share one definition. Documented in the README as a consequence;
     // pinned here so it stays a known trade-off rather than a surprise.
     const buf = await writeOds({
@@ -87,14 +90,8 @@ describe("the facets the README says are not carried", () => {
           name: "S",
           rows: [[1, 2]],
           cells: new Map([
-            [
-              "0,0",
-              { value: 1, style: { font: { bold: true }, border: { top: { style: "thick" } } } },
-            ],
-            [
-              "0,1",
-              { value: 2, style: { font: { bold: true }, border: { top: { style: "thin" } } } },
-            ],
+            ["0,0", { value: 1, style: { font: { bold: true }, protection: { locked: false } } }],
+            ["0,1", { value: 2, style: { font: { bold: true }, protection: { hidden: true } } }],
           ]),
         },
       ] as never,
@@ -102,8 +99,8 @@ describe("the facets the README says are not carried", () => {
     const cells = (await readOds(buf, { readStyles: true })).sheets[0].cells
     expect(cells?.get("0,0")?.style?.font?.bold).toBe(true)
     expect(cells?.get("0,1")?.style?.font?.bold).toBe(true)
-    expect(cells?.get("0,0")?.style?.border).toBeUndefined()
-    expect(cells?.get("0,1")?.style?.border).toBeUndefined()
+    expect(cells?.get("0,0")?.style?.protection).toBeUndefined()
+    expect(cells?.get("0,1")?.style?.protection).toBeUndefined()
   })
 })
 
@@ -127,14 +124,14 @@ describe("the README says so", () => {
   it("carries the fidelity table", () => {
     const text = readme()
     expect(text).toContain("#### What ODS carries")
-    expect(text).toContain("**six facets only**")
+    expect(text).toContain("**these cell style facets**")
   })
 
   it("qualifies the comparison-table row rather than claiming a bare Yes", () => {
     const text = readme()
     expect(text).toMatch(/\*\*ODS support\*\*\s*\|\s*Yes<sup>§<\/sup>/)
     expect(text).toMatch(
-      /§ ODS supports [^§]*named ranges and six style\s+facets\. Saving can discard borders/,
+      /§ ODS supports [^§]*named ranges, cell styles[^§]*\. Saving can discard freeze panes/,
     )
     expect(text).toMatch(/ODS → ODS edit can\s+drop unmodeled content/)
     expect(text).not.toMatch(/ODS → ODS is\s+lossless/)

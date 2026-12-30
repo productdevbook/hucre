@@ -73,9 +73,24 @@ const hucre = await import(dist)
 // three writers, because they build the document differently.
 
 const STYLE = {
-  font: { bold: true, italic: true, size: 14, color: { rgb: "FF0000" } },
+  font: {
+    name: "Courier New",
+    bold: true,
+    italic: true,
+    size: 14,
+    underline: "double",
+    strikethrough: true,
+    color: { rgb: "FF0000" },
+  },
   fill: { type: "pattern", pattern: "solid", fgColor: { rgb: "FFFF00" } },
-  alignment: { horizontal: "center" },
+  border: {
+    top: { style: "double" },
+    right: { style: "dashDot" },
+    diagonal: { style: "thin" },
+    diagonalUp: true,
+    diagonalDown: true,
+  },
+  alignment: { horizontal: "fill", vertical: "center", wrapText: true },
 }
 
 const NUMBER_FORMATS = [
@@ -137,11 +152,17 @@ async function documents() {
           name: "Data",
           rows,
           cells,
-          columns: [{ width: 20 }, { width: 10 }],
+          columns: [{ width: 20 }, { width: 10, hidden: true }],
+          rowDefs: new Map([
+            [0, { height: 30 }],
+            [1, { hidden: true }],
+            [100, { height: 30, hidden: true }],
+          ]),
           merges: ["A1:B1"],
         },
         {
           name: "Second Sheet",
+          hidden: true,
           rows: [
             [17, 7],
             [10, 0, 100],

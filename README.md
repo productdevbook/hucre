@@ -111,8 +111,8 @@ enforced by nothing.
 emits no `rank` / `percent` / `bottom` or `aboveAverage` / `equalAverage` /
 `stdDev` attributes), and `timePeriod` rules are dropped on read.
 
-§ ODS supports cell values, formulas, merges, named ranges and six style
-facets. Saving can discard borders, alignment, column widths, freeze panes,
+§ ODS supports cell values, formulas, merges, named ranges, cell styles,
+column and row sizes and hidden rows, columns and sheets. Saving can discard freeze panes,
 validation, images and page setup. See [What ODS carries](#what-ods-carries).
 
 ### vs Libraries in Other Languages
@@ -784,35 +784,34 @@ ODS reads and writes a subset of the format. Even an ODS → ODS edit can
 drop unmodeled content. The [compatibility guide](docs/SPEC-PLAN.md)
 links to application tests and lists their limits.
 
-|                                                                  | ODS                                                                                         |
-| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| Cell values — string, number, boolean, date                      | yes                                                                                         |
-| Formulas, including the `of:=` translation                       | yes                                                                                         |
-| Merged cells                                                     | yes                                                                                         |
-| Cell styles                                                      | **six facets only**: bold, italic, font size, font colour, background colour, number format |
-| Document properties                                              | six fields: title, subject, creator, description, keywords, created                         |
-| Borders, alignment, font name, underline, strikethrough          | no                                                                                          |
-| Column widths, row heights, row formats, hidden rows and columns | no                                                                                          |
-| Freeze and split panes, sheet views, tab colour                  | no                                                                                          |
-| Data validation, conditional formatting, auto-filter             | no                                                                                          |
-| Named ranges                                                     | Workbook and sheet-local ranges, including relative base cells                              |
-| Tables, images, page setup, sheet protection                     | no                                                                                          |
-| Hidden sheets                                                    | no                                                                                          |
+|                                                                 | ODS                                                                                                                                                                              |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Cell values — string, number, boolean, date                     | yes                                                                                                                                                                              |
+| Formulas, including the `of:=` translation                      | yes                                                                                                                                                                              |
+| Merged cells                                                    | yes                                                                                                                                                                              |
+| Cell styles                                                     | **these cell style facets**: font name, size, colour, bold, italic, underline, strikethrough, background colour, borders, horizontal and vertical alignment, wrap, number format |
+| Document properties                                             | six fields: title, subject, creator, description, keywords, created                                                                                                              |
+| Column widths, row heights, hidden rows, columns and sheets     | yes, with the [limits](docs/PARITY.md#ods)                                                                                                                                       |
+| Row and column formats as such, indent, rotation, shrink to fit | no                                                                                                                                                                               |
+| Freeze and split panes, sheet views, tab colour                 | no                                                                                                                                                                               |
+| Data validation, conditional formatting, auto-filter            | no                                                                                                                                                                               |
+| Named ranges                                                    | Workbook and sheet-local ranges, including relative base cells                                                                                                                   |
+| Tables, images, page setup, sheet protection                    | no                                                                                                                                                                               |
 
 Unsupported properties are dropped silently during conversion.
 
 Two consequences worth knowing before you rely on it:
 
 - Two cell styles that differ _only_ in an unsupported property (say two
-  different borders) are treated as the same style and share one
-  definition.
+  different indents) may be written as two identical definitions.
 - A cell styled entirely with unsupported properties gets no style
   reference at all, rather than an empty one.
 
 Use `readOds(bytes, { readStyles: true })` to resolve named styles from
-`styles.xml` and automatic styles from `content.xml`. A cell's own style
-wins over the row default, which wins over the column default. The
-reader does not follow parent style chains or import page setup.
+`styles.xml` and automatic styles from `content.xml`, including their
+parent style chains. A cell's own style wins over the row default, which
+wins over the column default. Sizes and hidden flags are read without
+`readStyles`. Page setup is not imported.
 
 ### Read, edit, write
 

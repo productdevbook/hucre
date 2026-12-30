@@ -31,6 +31,7 @@ import {
   excelFormulaToOds,
   odsEscape,
 } from "./writer"
+import { lengthFromChars } from "./units"
 
 const encoder = /* @__PURE__ */ new TextEncoder()
 
@@ -144,13 +145,19 @@ async function* contentChunks(
     )
   }
 
+  // ODF requires both a column and a row once a table has either.
+  let empty = true
   if (columns?.some((c) => c.header !== undefined)) {
+    empty = false
     yield* push(serializeRow(columns.map((c) => c.header ?? null)))
   }
 
   for await (const row of rows) {
+    if (empty && !colCount) yield* push("<table:table-column/>")
+    empty = false
     yield* push(serializeRow(row))
   }
+  if (empty && colCount) yield* push(serializeRow([]))
 
   yield* push("</table:table></office:spreadsheet></office:body></office:document-content>")
 
@@ -167,12 +174,9 @@ function automaticStyles(columns?: Array<{ header?: string; width?: number }>): 
   const parts: string[] = []
   columns?.forEach((col, i) => {
     if (col.width === undefined) return
-    // ODF column widths are a physical measure; the same 7px-per-character
-    // approximation the buffered writer uses, at 96 DPI.
-    const inches = (col.width * 7 + 5) / 96
     parts.push(
       `<style:style style:name="co${i + 1}" style:family="table-column">` +
-        `<style:table-column-properties style:column-width="${inches.toFixed(4)}in"/>` +
+        `<style:table-column-properties style:column-width="${lengthFromChars(col.width)}"/>` +
         "</style:style>",
     )
   })
@@ -192,7 +196,7 @@ function serializeRow(row: OdsWriteRow): string {
         : serializeCell(cell as CellValue),
     )
   }
-  return `<table:table-row>${cells.join("")}</table:table-row>`
+  return `<table:table-row>${cells.join("") || "<table:table-cell/>"}</table:table-row>`
 }
 
 /**

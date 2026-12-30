@@ -18,14 +18,14 @@ import { ZipWriter } from "../zip/writer"
 import {
   MIMETYPE,
   cellToOds,
-  createStyleCollector,
-  getOrCreateStyleName,
   writeManifestXml,
   writeMetaXml,
   writeSettingsXml,
   writeStylesXml,
 } from "./writer"
 import type { CellContext } from "./writer"
+import { createStyleCollector, getOrCreateStyleName } from "./style-writer"
+import { lengthFromChars } from "./units"
 
 const encoder = /* @__PURE__ */ new TextEncoder()
 
@@ -119,7 +119,9 @@ export class OdsStreamWriter {
       cells.push(cellToOds(value, ctx, this.collector))
     }
 
-    this.rowFragments.push(`<table:table-row>${cells.join("")}</table:table-row>`)
+    this.rowFragments.push(
+      `<table:table-row>${cells.join("") || "<table:table-cell/>"}</table:table-row>`,
+    )
   }
 
   /**
@@ -177,7 +179,9 @@ export class OdsStreamWriter {
    */
   private contentXml(): string {
     const columnElements: string[] = []
-    const count = Math.max(this.maxCols, this.columns?.length ?? 0)
+    // ODF requires both a column and a row once a table has either.
+    const used = this.maxCols > 0 || this.rowFragments.length > 0 || !!this.columns?.length
+    const count = Math.max(this.maxCols, this.columns?.length ?? 0, used ? 1 : 0)
     for (let i = 0; i < count; i++) {
       const width = this.columns?.[i]?.width
       columnElements.push(
@@ -191,7 +195,9 @@ export class OdsStreamWriter {
 
     const table = xmlElement("table:table", { "table:name": this.sheetName }, [
       ...columnElements,
-      ...this.rowFragments,
+      ...(used && !this.rowFragments.length
+        ? ["<table:table-row><table:table-cell/></table:table-row>"]
+        : this.rowFragments),
     ])
     const body = xmlElement(
       "office:body",
@@ -220,13 +226,10 @@ export class OdsStreamWriter {
   private columnStyleName(index: number, width: number): string {
     const name = `co${index + 1}`
     if (!this.columnStyles.has(name)) {
-      // ODF column widths are a physical measure; the same
-      // 7px-per-character approximation the buffered writer uses.
-      const inches = (width * 7 + 5) / 96
       this.columnStyles.set(
         name,
         `<style:style style:name="${name}" style:family="table-column">` +
-          `<style:table-column-properties style:column-width="${inches.toFixed(4)}in"/>` +
+          `<style:table-column-properties style:column-width="${lengthFromChars(width)}"/>` +
           "</style:style>",
       )
     }

@@ -208,6 +208,117 @@ async function checkRelativeOdsNames() {
   console.log("  ok   Calc ODS workbook and local names relative to B2 after edit (17 → 21)")
 }
 
+// What a CSV cannot show: sizes, hidden flags and cell formats, as Calc
+// keeps them in ODS and as it converts them to XLSX.
+async function checkOdsLayoutAndStyles() {
+  const color = { rgb: "000000" }
+  const red = { rgb: "FF0000" }
+  const styles = [
+    { font: { name: "Courier New", underline: true, strikethrough: true } },
+    { font: { name: "Arial", underline: "double" } },
+    ...[
+      "hair",
+      "thin",
+      "medium",
+      "thick",
+      "double",
+      "dotted",
+      "dashed",
+      "mediumDashed",
+      "dashDot",
+      "mediumDashDot",
+      "dashDotDot",
+      "mediumDashDotDot",
+    ].map((style) => ({ border: { top: { style, color: red }, left: { style, color } } })),
+    { border: { diagonal: { style: "thin", color }, diagonalUp: true, diagonalDown: true } },
+    ...["left", "center", "right", "justify", "fill"].map((horizontal) => ({
+      alignment: { horizontal },
+    })),
+    ...["top", "center", "bottom"].map((vertical) => ({ alignment: { vertical } })),
+    { alignment: { wrapText: true } },
+  ]
+  const original = await writeOds({
+    sheets: [
+      {
+        name: "Layout",
+        rows: [styles.map((_, i) => i), [1], [2], [3]],
+        cells: new Map(styles.map((style, i) => [`0,${i}`, { style }])),
+        columns: [{ width: 30 }, { width: 5 }, { hidden: true }, { width: 12, hidden: true }],
+        rowDefs: new Map([
+          [1, { height: 40 }],
+          [2, { hidden: true }],
+        ]),
+      },
+      { name: "Hidden", rows: [[1]], hidden: true },
+    ],
+  })
+
+  const sheets = (await readOds(resaveOds("layout.ods", original), { readStyles: true })).sheets
+  const [layout] = sheets
+  deepStrictEqual(
+    styles.map((_, i) => layout.cells.get(`0,${i}`).style),
+    styles,
+  )
+  // Calc states a width on every column, so only the set ones are compared.
+  deepStrictEqual(
+    [0, 1, 3].map((i) => layout.columns[i].width),
+    [30, 5, 12],
+  )
+  deepStrictEqual(
+    layout.columns.slice(0, 4).map((column) => column.hidden),
+    [undefined, undefined, true, true],
+  )
+  deepStrictEqual(
+    [...layout.rowDefs],
+    [
+      [1, { height: 40 }],
+      [2, { hidden: true }],
+    ],
+  )
+  deepStrictEqual(
+    sheets.map((sheet) => sheet.hidden),
+    [undefined, true],
+  )
+
+  const input = join(work, "layout.ods")
+  const output = join(work, "layout")
+  const converted = spawnSync(
+    soffice,
+    [
+      `-env:UserInstallation=${pathToFileURL(join(work, "profile")).href}`,
+      "--headless",
+      "--norestore",
+      "--convert-to",
+      "xlsx",
+      "--outdir",
+      output,
+      input,
+    ],
+    { stdio: "inherit" },
+  )
+  if (converted.error) throw converted.error
+  const xlsx = await readXlsx(readFileSync(join(output, "layout.xlsx")), { readStyles: true })
+  const [sheet, hidden] = xlsx.sheets
+  styles.forEach((want, i) => {
+    const got = sheet.cells.get(`0,${i}`).style
+    for (const key of ["name", "underline", "strikethrough"]) {
+      if (want.font) deepStrictEqual(got.font[key], want.font[key])
+    }
+    for (const side of ["top", "left", "diagonal"]) {
+      deepStrictEqual(got.border?.[side]?.style, want.border?.[side]?.style)
+    }
+    for (const [key, value] of Object.entries(want.alignment ?? {})) {
+      deepStrictEqual(got.alignment[key], value)
+    }
+  })
+  deepStrictEqual(
+    [sheet.columns[2].hidden, sheet.columns[3].hidden, hidden.hidden],
+    [true, true, true],
+  )
+  deepStrictEqual([sheet.rowDefs.get(1).height, sheet.rowDefs.get(2).hidden], [40, true])
+  console.log("  ok   Calc ODS sizes, hidden flags and cell formats, resaved and as XLSX")
+}
+
 try {
   const paths = []
   for (const [name, , write] of cases) {
@@ -268,6 +379,7 @@ try {
   deepStrictEqual(await Array.fromAsync(streamOdsRows(saved), (row) => row.values), dates)
   console.log("  ok   Calc ODS dates via readOds and streamOdsRows")
 
+  await checkOdsLayoutAndStyles()
   await checkOdsFormulaEdit()
   await checkRelativeOdsNames()
 

@@ -15,13 +15,28 @@ import type {
   NamedRange,
 } from "../_types"
 import { ParseError, ZipError } from "../errors"
+import { cloneCellStyle } from "../_style"
 import { assertNotEncrypted, readInputToUint8Array } from "../_input"
 import { BufferedZipReader } from "../zip/reader"
 import { decodePart } from "../_decode"
 import { parseXml, type XmlElement } from "../xml/parser"
 import { parseRangeFilter } from "../_cell-ref"
 import { clampRepeat, decodeOdsCell, parseOdsDateTime } from "./cell-decoder"
-import { MAX_COL_INDEX, MAX_REPEAT_COUNT, MAX_ROW_INDEX, MAX_TOTAL_CELLS } from "../limits"
+import { MAX_COL_INDEX, MAX_ROW_INDEX, MAX_TOTAL_CELLS } from "../limits"
+import {
+  isHidden,
+  layoutBudget,
+  layoutOf,
+  tableColumns,
+  type LayoutFamily,
+  type LayoutStyles,
+  parseCellStyles,
+  parseLayoutStyles,
+  readColumnDefaultStyles,
+  readColumns,
+  toRowDefs,
+  type RowRun,
+} from "./style-reader"
 
 export { parseOdsDateTime }
 
@@ -58,274 +73,8 @@ function* tableRows(table: XmlElement) {
   }
 }
 
-// ── Style Parsing ───────────────────────────────────────────────────
-
-interface OdsStyleDef {
-  bold?: boolean
-  italic?: boolean
-  fontSize?: number
-  fontColor?: string // hex with '#' prefix
-  backgroundColor?: string // hex with '#' prefix
-  /** Excel-style number format reconstructed from a data style */
-  numFmt?: string
-}
-
-function parseStyles(doc: XmlElement, stylesXml?: string): Map<string, OdsStyleDef> {
-  const styles = new Map<string, OdsStyleDef>()
-
-  // Common styles in styles.xml precede automatic styles in content.xml.
-  // Read data styles across both blocks before resolving any cell style.
-  // The parsed trees are private to this read, and later definitions win.
-  const common = stylesXml === undefined ? undefined : findChild(parseXml(stylesXml), "styles")
-  const automatic = findChild(doc, "automatic-styles")
-  const definitions = common ?? automatic
-  if (!definitions) return styles
-  if (common && automatic) common.children = common.children.concat(automatic.children)
-
-  const dataStyleMap = parseDataStyles(definitions)
-  const styleElements = findChildren(definitions, "style")
-  for (const styleEl of styleElements) {
-    const family = styleEl.attrs["style:family"]
-    if (family !== "table-cell") continue
-
-    const name = styleEl.attrs["style:name"]
-    if (!name) continue
-
-    const def: OdsStyleDef = {}
-
-    // Parse text properties
-    const textProps = findChild(styleEl, "text-properties")
-    if (textProps) {
-      if (textProps.attrs["fo:font-weight"] === "bold") {
-        def.bold = true
-      }
-      if (textProps.attrs["fo:font-style"] === "italic") {
-        def.italic = true
-      }
-      const fontSize = textProps.attrs["fo:font-size"]
-      if (fontSize) {
-        // Parse "12pt" → 12
-        const match = fontSize.match(/^(\d+(?:\.\d+)?)/)
-        if (match) def.fontSize = parseFloat(match[1])
-      }
-      const color = textProps.attrs["fo:color"]
-      if (color) {
-        def.fontColor = color
-      }
-    }
-
-    // Parse cell properties (background)
-    const cellProps = findChild(styleEl, "table-cell-properties")
-    if (cellProps) {
-      const bgColor = cellProps.attrs["fo:background-color"]
-      if (bgColor && bgColor !== "transparent") {
-        def.backgroundColor = bgColor
-      }
-    }
-
-    // Resolve `style:data-style-name` to an Excel-style format code
-    const dataStyleRef = styleEl.attrs["style:data-style-name"]
-    if (dataStyleRef) {
-      const numFmt = dataStyleMap.get(dataStyleRef)
-      if (numFmt) def.numFmt = numFmt
-    }
-
-    styles.set(name, def)
-  }
-
-  return styles
-}
-
-// ── Data-style (number format) parsing ──────────────────────────────
-
-/**
- * Parse `<number:number-style>`, `<number:percentage-style>`,
- * `<number:date-style>`, `<number:time-style>`, and
- * `<number:currency-style>` elements into Excel-compatible format codes.
- */
-function parseDataStyles(autoStyles: XmlElement): Map<string, string> {
-  const out = new Map<string, string>()
-  /** style name → the sections it maps to, by `<style:map>` condition */
-  const mapped = new Map<string, XmlElement[]>()
-
-  for (const child of autoStyles.children) {
-    if (typeof child === "string") continue
-    const local = child.local
-    const name = child.attrs["style:name"]
-    if (!name) continue
-
-    if (!/^(number|percentage|currency|date|text|time)-style$/.test(local)) continue
-    const code = serializeDataStyleChildren(child)
-    if (!code) continue
-    out.set(name, code)
-
-    const maps = findChildren(child, "map")
-    if (maps.length) mapped.set(name, maps)
-    else mapped.delete(name) // An automatic style may replace a mapped common style.
-  }
-
-  // Reassemble Excel's `positive;negative;zero` from the styles a
-  // `<style:map>` chains together. The style a cell points at holds the
-  // negative section, and the maps name the styles for the other two — the
-  // inverse of what getOrCreateDataStyleName writes, and of what
-  // LibreOffice writes.
-  for (const [name, maps] of mapped) {
-    let positive: string | undefined
-    let zero: string | undefined
-    for (const { attrs } of maps) {
-      const condition = attrs["style:condition"] ?? ""
-      const code = out.get(attrs["style:apply-style-name"]!)
-      if (!code) continue
-      if (condition.includes(">")) positive = code
-      else if (condition.includes("=")) zero = code
-    }
-    // Without a section for the values the main style does not cover, the
-    // maps describe something this reader cannot express — keep the main
-    // style's own code rather than inventing sections around it.
-    if (!positive) continue
-    const negative = out.get(name)!
-    out.set(name, zero ? `${positive};${negative};${zero}` : `${positive};${negative}`)
-  }
-
-  return out
-}
-
-/**
- * The integer half of a number format, from the digit counts ODF gives.
- *
- * `min-integer-digits="0"` means no digit is mandatory — `#` — and one
- * or more means that many `0`s. Grouping needs three positions before
- * the separator, so a single mandatory digit is `#,##0` and two is
- * `#,#00`.
- */
-function integerPattern(minInteger: number, grouping: boolean): string {
-  const mandatory = "0".repeat(minInteger)
-  return grouping ? "#," + mandatory.padStart(3, "#") : mandatory || "#"
-}
-
-function formatCount(raw: string | undefined, fallback: number): number {
-  if (raw === undefined) return fallback
-  const n = parseInt(raw, 10)
-  return Number.isFinite(n) ? Math.min(Math.max(n, 0), MAX_REPEAT_COUNT) : fallback
-}
-
 function directText(el: XmlElement): string {
   return el.children.filter((c) => typeof c === "string").join("")
-}
-
-function serializeDataStyleChildren(el: XmlElement): string {
-  const bracketDuration =
-    el.local === "time-style" && el.attrs["number:truncate-on-overflow"] === "false"
-  let out = ""
-  for (const child of el.children) {
-    if (typeof child === "string") continue
-    const local = child.local
-    const long = child.attrs["number:style"] === "long"
-    if (local === "number") {
-      const maxDecimals = formatCount(child.attrs["number:decimal-places"], 0)
-      // Absent means every decimal is shown, which is what this reader
-      // assumed before it read the attribute at all — so a file written
-      // by a tool that omits it reads exactly as it used to.
-      const minDecimals = Math.min(
-        formatCount(child.attrs["number:min-decimal-places"], maxDecimals),
-        maxDecimals,
-      )
-      const minInteger = formatCount(child.attrs["number:min-integer-digits"], 1)
-      const grouping = child.attrs["number:grouping"] === "true"
-
-      // `0` is a digit always shown and `#` one shown only when there is
-      // something to show, so the two counts are the difference between
-      // `0.00` and `#.##`. See #535, which recorded this as a loss.
-      out += integerPattern(minInteger, grouping)
-      if (maxDecimals > 0) {
-        out += `.${"0".repeat(minDecimals)}${"#".repeat(maxDecimals - minDecimals)}`
-      }
-    } else if (local === "scientific-number") {
-      // `<number:scientific-number number:decimal-places="2"
-      //  number:min-integer-digits="1" number:min-exponent-digits="2"/>`
-      // is Excel's `0.00E+00`. The sign is always written: ODF has no
-      // attribute for a bare `E00`, and Excel's own scientific formats
-      // all carry one.
-      const decimals = formatCount(child.attrs["number:decimal-places"], 0)
-      const integerDigits = formatCount(child.attrs["number:min-integer-digits"], 1) || 1
-      const exponentDigits = formatCount(child.attrs["number:min-exponent-digits"], 2) || 2
-      // `##0` is engineering notation — the exponent steps in threes so
-      // the integer part stays between 1 and 999. The interval is the
-      // width of the run; the mandatory digits sit at its right.
-      const interval = formatCount(child.attrs["number:exponent-interval"], 1) || 1
-      const optional = Math.max(interval - integerDigits, 0)
-      // `E+` forces a sign on a positive exponent, `E-` shows one only
-      // when the exponent is negative. Absent means not forced.
-      const sign = child.attrs["number:forced-exponent-sign"] === "true" ? "+" : "-"
-
-      out +=
-        "#".repeat(optional) +
-        "0".repeat(integerDigits) +
-        (decimals > 0 ? `.${"0".repeat(decimals)}` : "") +
-        `E${sign}${"0".repeat(exponentDigits)}`
-    } else if (local === "text-content") {
-      // The placeholder for the cell's own text — Excel's `@`.
-      out += "@"
-    } else if (local === "currency-symbol" || local === "text") {
-      const text = directText(child)
-      // Currency symbols and multi-character literals need quotes.
-      out += local === "text" && /^[\s\-/:.,()%]$/.test(text) ? text : `"${text}"`
-    } else if (local === "year") {
-      out += long ? "yyyy" : "yy"
-    } else if (local === "month") {
-      const textual = child.attrs["number:textual"] === "true"
-      out += textual ? (long ? "mmmm" : "mmm") : long ? "mm" : "m"
-    } else if (local === "day") {
-      out += long ? "dd" : "d"
-    } else if (local === "day-of-week") {
-      out += long ? "dddd" : "ddd"
-    } else if (local === "hours") {
-      const tok = long ? "hh" : "h"
-      out += bracketDuration && !out.includes("[") ? `[${tok}]` : tok
-    } else if (local === "minutes") {
-      out += long ? "mm" : "m"
-    } else if (local === "seconds") {
-      out += long ? "ss" : "s"
-      // `number:decimal-places` on seconds is Excel's `ss.0` / `ss.00`.
-      const places = formatCount(child.attrs["number:decimal-places"], 0)
-      if (places > 0) out += `.${"0".repeat(places)}`
-    } else if (local === "am-pm") {
-      out += "AM/PM"
-    }
-  }
-  if (el.local === "percentage-style" && !out.endsWith("%")) out += "%"
-  return out
-}
-
-function odsColor(value: string) {
-  return { rgb: value.replace(/^#/, "").toUpperCase() }
-}
-
-/** Convert a parsed ODS style def into a CellStyle */
-function odsStyleToCellStyle(def: OdsStyleDef): CellStyle {
-  const style: CellStyle = {}
-
-  if (def.bold || def.italic || def.fontSize || def.fontColor) {
-    style.font = {}
-    if (def.bold) style.font.bold = true
-    if (def.italic) style.font.italic = true
-    if (def.fontSize) style.font.size = def.fontSize
-    if (def.fontColor) style.font.color = odsColor(def.fontColor)
-  }
-
-  if (def.backgroundColor) {
-    style.fill = {
-      type: "pattern",
-      pattern: "solid",
-      fgColor: odsColor(def.backgroundColor),
-    }
-  }
-
-  if (def.numFmt) {
-    style.numFmt = def.numFmt
-  }
-
-  return style
 }
 
 // ── Hyperlink Parsing ───────────────────────────────────────────────
@@ -447,24 +196,6 @@ function odsFormulaToExcel(formula: string): string {
 
 // ── Content XML Parsing ─────────────────────────────────────────────
 
-// Keep only resolved defaults. A repeated cell may span columns with
-// different styles, so resolve its fallback by destination column.
-function readColumnDefaultStyles(table: XmlElement, styles: Map<string, OdsStyleDef>) {
-  const out: OdsStyleDef[] = []
-  let index = 0
-  for (const column of findChildren(table, "table-column")) {
-    const style = styles.get(column.attrs["table:default-cell-style-name"]!)
-    const end = Math.min(
-      MAX_COL_INDEX + 1,
-      index + (Math.ceil(Number(column.attrs["table:number-columns-repeated"])) || 1),
-    )
-    if (style) for (let i = index; i < end; i++) out[i] = style
-    index = Math.max(index + 1, end)
-    if (index > MAX_COL_INDEX) break
-  }
-  return out
-}
-
 // Scope comes from the containing table, even when the address points
 // to another sheet. Only range names have a cell-range-address.
 function readNamedRanges(parent: XmlElement, out: NamedRange[], scope?: string): void {
@@ -516,12 +247,26 @@ function odsAddressToExcelRange(address: string): string | undefined {
   return `${qualifier}!${a[3]}:${b[3]}`
 }
 
+/** Whether a table, column or row names a layout style content.xml lacks. */
+function lacksLayoutStyle(doc: XmlElement, layouts: LayoutStyles): boolean {
+  const lacks = (family: LayoutFamily, el: XmlElement) =>
+    el.attrs["table:style-name"] !== undefined && !layoutOf(layouts, family, el)
+  const body = findChild(doc, "body")
+  const spreadsheet = body && findChild(body, "spreadsheet")
+  for (const table of spreadsheet ? findChildren(spreadsheet, "table") : []) {
+    if (lacks("table", table)) return true
+    for (const column of tableColumns(table)) if (lacks("table-column", column)) return true
+    for (const row of tableRows(table)) if (lacks("table-row", row)) return true
+  }
+  return false
+}
+
 function parseContentXml(
-  xml: string,
+  doc: XmlElement,
+  layouts: LayoutStyles,
   options?: ReadOptions,
-  stylesXml?: string,
+  stylesDoc?: XmlElement,
 ): { sheets: Sheet[]; namedRanges?: NamedRange[] } {
-  const doc = parseXml(xml)
   const sheets: Sheet[] = []
 
   const range = options?.range === undefined ? undefined : parseRangeFilter(options.range)
@@ -529,7 +274,8 @@ function parseContentXml(
 
   // Parse styles for use when readStyles is enabled
   const readStyles = options?.readStyles ?? false
-  const styleDefs = readStyles ? parseStyles(doc, stylesXml) : new Map<string, OdsStyleDef>()
+  const styleDefs = readStyles ? parseCellStyles(doc, stylesDoc) : new Map<string, CellStyle>()
+  const budget = layoutBudget()
 
   // Navigate: document-content > body > spreadsheet > table
   const body = findChild(doc, "body")
@@ -569,6 +315,7 @@ function parseContentXml(
 
     let pendingEmptyRows = 0
     let maxWidth = 0
+    const rowRuns: RowRun[] = []
 
     // `maxRows` and `range` are on the shared `ReadOptions`, whose doc makes
     // no format-specific claim — but this reader used to read neither, so a
@@ -587,6 +334,12 @@ function parseContentXml(
       if (!(rowRepeat > 0)) continue
 
       const rowStyle = tableRow.attrs["table:default-cell-style-name"]
+      const height = layoutOf(layouts, "table-row", tableRow)?.height
+      const hidden = isHidden(tableRow)
+      if (height !== undefined || hidden) {
+        const start = rows.length + pendingEmptyRows
+        rowRuns.push({ start, count: rowRepeat, height, hidden })
+      }
       // Collect cell entries with their repeat counts first,
       // so we can trim trailing nulls before expanding
       const cellEntries: Array<{
@@ -595,7 +348,7 @@ function parseContentXml(
         colSpan: number
         rowSpan: number
         // Undefined inherits the column. Null suppresses inheritance.
-        style?: OdsStyleDef | null
+        style?: CellStyle | null
         formula?: string
         hyperlink?: Hyperlink
       }> = []
@@ -748,7 +501,7 @@ function parseContentXml(
               if (entry.hyperlink) {
                 cellData.hyperlink = { ...entry.hyperlink }
               }
-              if (style) cellData.style = odsStyleToCellStyle(style)
+              if (style) cellData.style = cloneCellStyle(style)
 
               cells.set(`${row},${col}`, cellData)
             }
@@ -760,6 +513,12 @@ function parseContentXml(
     }
 
     const sheet: Sheet = { name, rows }
+
+    if (layoutOf(layouts, "table", table)?.hidden) sheet.hidden = true
+    const columns = readColumns(table, layouts, maxWidth, budget)
+    if (columns) sheet.columns = columns
+    const rowDefs = toRowDefs(rowRuns, rows.length, maxRowsLimit, budget)
+    if (rowDefs) sheet.rowDefs = rowDefs
 
     if (merges.length > 0) {
       sheet.merges = merges
@@ -853,9 +612,16 @@ export async function readOds(input: ReadInput, options?: ReadOptions): Promise<
     throw new ParseError("Invalid ODS: missing content.xml")
   }
   const contentXml = await extract("content.xml")
-  const stylesXml =
-    options?.readStyles && zip.has("styles.xml") ? await extract("styles.xml") : undefined
-  const { sheets, namedRanges } = parseContentXml(contentXml, options, stylesXml)
+  const doc = parseXml(contentXml)
+  const parseStylesXml = async () =>
+    zip.has("styles.xml") ? parseXml(await extract("styles.xml")) : undefined
+  let stylesDoc = options?.readStyles ? await parseStylesXml() : undefined
+  const layouts = parseLayoutStyles(doc, "automatic-styles")
+  if (lacksLayoutStyle(doc, layouts)) {
+    stylesDoc ??= await parseStylesXml()
+    if (stylesDoc) parseLayoutStyles(stylesDoc, "styles", layouts)
+  }
+  const { sheets, namedRanges } = parseContentXml(doc, layouts, options, stylesDoc)
 
   // 4. Parse meta.xml (optional)
   let properties: WorkbookProperties | undefined

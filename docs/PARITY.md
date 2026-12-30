@@ -825,17 +825,55 @@ and a custom `m/d/yyyy` loses the locale behaviour on those id-14 cells.
 An ODS round trip preserves only the modeled fields. Saving a workbook
 can discard content even if the input and output are both ODS.
 
-Carried: cell values, formulas (including cross-sheet references), merges,
-hyperlinks on any cell type, rich text, multi-section number formats,
-document properties (six fields), and six style facets — bold, italic,
-font size, font colour, background colour, number format.
+Carried in both directions: cell values, formulas (including cross-sheet
+references), merges, hyperlinks on any cell type, rich text on write,
+multi-section number formats, document properties (six fields), column
+widths, row heights, hidden rows, columns and sheets, and these cell style
+facets: font name, size, colour, bold, italic, underline, strikethrough,
+background colour, borders (diagonals included), horizontal and vertical
+alignment, wrap and number format.
 
-Not modelled in **either** direction: borders, alignment, font name,
-underline, strikethrough, column widths, row heights, row formats, hidden
-rows and columns, freeze and split panes, data validation, conditional
-formatting, auto-filter, tables, images, page setup, sheet protection,
-tab colour, hidden sheets, and `time` cells (which read back as the raw
-ISO duration string).
+Not carried in **either** direction: row and column formats as such
+(`RowDef.style`, `ColumnDef.style`; the reader applies ODF column and row
+default styles to cells), default row height and column width, outline
+levels, auto width, superscript and subscript, indent, text rotation, shrink
+to fit, reading direction, cell protection, freeze and split panes, sheet
+views and tab colour, data validation, conditional formatting, auto-filter,
+tables, images, page setup, sheet protection, and `time` cells (which read
+back as the raw ISO duration string). The reader does not read rich text
+runs.
+
+`writeOds` writes sizes and hidden flags. `writeOdsStream` and
+`OdsStreamWriter` write column widths only; `OdsStreamWriter` also writes
+cell styles. `streamOdsRows` yields values, hidden rows and sheets included.
+
+Sizes and styles that come back changed:
+
+| what                                                    | comes back as                                       |
+| ------------------------------------------------------- | --------------------------------------------------- |
+| `veryHidden` sheet                                      | `hidden`; ODF has one kind of hidden sheet          |
+| underline `singleAccounting` / `doubleAccounting`       | `true` / `"double"`                                 |
+| alignment `centerContinuous` / `distributed`            | `center` / `justify`                                |
+| alignment `general`, vertical `justify` / `distributed` | unset                                               |
+| border `slantDashDot`                                   | `mediumDashDot`                                     |
+| a border or theme colour with no RGB                    | black border; theme and indexed colours are dropped |
+| pattern and gradient fills                              | a solid fill of the foreground colour, or none      |
+
+Column widths are converted at 7px per character plus 5px, at 96 DPI, and
+rounded to 0.01 characters. Row heights are points. The reader reports a row
+height only when the file does not mark it optimal. A visible column run that
+reaches column 1,024 is grid padding and is kept only as far as the data.
+`rowDefs` cover every row up to the last value. Past the data, one workbook
+gets at most 65,536 `rowDefs` and 65,536 `columns` entries, so a hidden or
+sized run down to the end of the grid is cut there.
+
+A row hidden by a filter is read as `hidden` and saved as collapsed. Editing
+the structure of `sheet.rows` directly (`shift`, `pop`, `splice`, `sort`) does
+not move or remove `cells` entries; use the sheet-operation helpers.
+
+Borders are written as `solid`, `dotted` and `dashed`, and as LibreOffice's
+`double-thin`, `dash-dot` and `dash-dot-dot`, which XSL does not define.
+LibreOffice 25.8 exports an XSL `double` border to XLSX as a single line.
 
 Workbook and sheet-local ranges use `<table:named-expressions>`.
 A local block belongs to the table identified by `NamedRange.scope`.
@@ -890,12 +928,13 @@ the code fell through to the plain-number branch, so `0.00E+00` became
 
 With `readStyles: true`, the ODS reader opens `styles.xml` when present
 and resolves common cell and number styles. Automatic styles in
-`content.xml` take precedence. An explicit cell style wins over the row
-default, which wins over the column default. Repeated cells inherit each
-destination column's format. Trailing empty cells with the Calc
-`Default` style are treated as padding. A saved edit carries supported
-formatting on the cells. It does not preserve style names, parent style
-chains, page setup or settings.xml.
+`content.xml` take precedence. Parent style chains are applied, child over
+parent; the family's `style:default-style` is not. An explicit cell style
+wins over the row default, which wins over the column default. Repeated
+cells inherit each destination column's format. Trailing empty cells with
+the Calc `Default` style are treated as padding. A saved edit carries
+supported formatting on the cells. It does not preserve style names, the
+parent chains themselves, page setup or settings.xml.
 
 See [What ODS carries](../README.md#what-ods-carries) for the consequences
 worth knowing before relying on it.

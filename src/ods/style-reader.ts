@@ -1,0 +1,572 @@
+// ODF styles: table-cell properties and data styles, plus the column, row
+// and table properties that are layout rather than cell format.
+
+import type { BorderSide, BorderLineStyle, CellStyle, FontStyle, Sheet } from "../_types"
+import type { XmlElement } from "../xml/parser"
+import { MAX_COL_INDEX, MAX_REPEAT_COUNT, MAX_ROW_INDEX } from "../limits"
+import { charsFromLength, pointsFromLength } from "./units"
+
+function findChild(el: XmlElement, localName: string): XmlElement | undefined {
+  for (const child of el.children) {
+    if (typeof child !== "string" && child.local === localName) return child
+  }
+  return undefined
+}
+
+function elements(el: XmlElement | undefined): XmlElement[] {
+  return el ? el.children.filter((child) => typeof child !== "string") : []
+}
+
+function directText(el: XmlElement): string {
+  return el.children.filter((c) => typeof c === "string").join("")
+}
+
+// ── Cell styles ─────────────────────────────────────────────────────
+
+type Attrs = Record<string, string>
+
+/** Attributes accumulated down a parent chain, child over parent. */
+export interface Resolved {
+  text: Attrs
+  cell: Attrs
+  paragraph: Attrs
+  dataStyle?: string
+}
+
+const SIDES = ["top", "right", "bottom", "left"] as const
+
+const TEXT_ATTRS = [
+  "style:font-name",
+  "fo:font-family",
+  "fo:font-size",
+  "fo:font-weight",
+  "fo:font-style",
+  "style:text-underline-style",
+  "style:text-underline-type",
+  "style:text-line-through-style",
+  "fo:color",
+]
+const CELL_ATTRS = [
+  "fo:background-color",
+  ...SIDES.map((side) => `fo:border-${side}`),
+  "style:diagonal-bl-tr",
+  "style:diagonal-tl-br",
+  "style:repeat-content",
+  "style:text-align-source",
+  "style:vertical-align",
+  "fo:wrap-option",
+]
+const PARAGRAPH_ATTRS = ["fo:text-align"]
+
+// Only what `toCellStyle` reads is carried down, so a long chain of styles
+// with foreign attributes does not grow with its length.
+function pick(into: Attrs, from: Attrs | undefined, names: string[]): void {
+  if (!from) return
+  for (const name of names) if (from[name] !== undefined) into[name] = from[name]
+}
+
+export function inheritStyle(parent: Resolved | undefined, el: XmlElement): Resolved {
+  const own = (name: string) => findChild(el, name)?.attrs
+  const text = own("text-properties")
+  const cell = own("table-cell-properties")
+  const out: Resolved = {
+    text: { ...parent?.text },
+    cell: { ...parent?.cell },
+    paragraph: { ...parent?.paragraph },
+    dataStyle: el.attrs["style:data-style-name"] ?? parent?.dataStyle,
+  }
+  // Either spelling of the family replaces whichever the parent used.
+  if (text?.["style:font-name"] !== undefined || text?.["fo:font-family"] !== undefined) {
+    delete out.text["style:font-name"]
+    delete out.text["fo:font-family"]
+  }
+  pick(out.text, text, TEXT_ATTRS)
+  const shorthand = cell?.["fo:border"]
+  if (shorthand !== undefined) {
+    for (const side of SIDES) out.cell[`fo:border-${side}`] = shorthand
+  }
+  pick(out.cell, cell, CELL_ATTRS)
+  pick(out.paragraph, own("paragraph-properties"), PARAGRAPH_ATTRS)
+  return out
+}
+
+function color(value: string) {
+  return { rgb: value.replace(/^#/, "").toUpperCase() }
+}
+
+// `fo:border` is XSL's "width style colour". LibreOffice also writes
+// fine-dashed, double-thin, dash-dot and dash-dot-dot.
+function borderSide(value: string | undefined): BorderSide | undefined {
+  if (!value) return undefined
+  let width = 0.74
+  let line: string | undefined
+  let rgb: string | undefined
+  for (const token of value.trim().split(/\s+/)) {
+    if (token.startsWith("#")) rgb = token
+    else if (/^[\d.]/.test(token)) width = pointsFromLength(token) ?? width
+    else if (token === "thin") width = 0.74
+    else if (token === "medium") width = 1.76
+    else if (token === "thick") width = 2.49
+    else line = token
+  }
+  if (!line || line === "none" || line === "hidden") return undefined
+
+  const heavy = width >= 1.25
+  let style: BorderLineStyle
+  if (line.startsWith("double")) style = "double"
+  else if (line === "dotted") style = "dotted"
+  else if (line === "dashed" || line === "fine-dashed") style = heavy ? "mediumDashed" : "dashed"
+  else if (line === "dash-dot") style = heavy ? "mediumDashDot" : "dashDot"
+  else if (line === "dash-dot-dot") style = heavy ? "mediumDashDotDot" : "dashDotDot"
+  else if (width < 0.3) style = "hair"
+  else style = width < 1.25 ? "thin" : width < 2.1 ? "medium" : "thick"
+  return rgb ? { style, color: color(rgb) } : { style }
+}
+
+function toFont(attrs: Attrs, faces: Map<string, string>): FontStyle | undefined {
+  const font: FontStyle = {}
+  const family = faces.get(attrs["style:font-name"]!) ?? attrs["fo:font-family"]
+  const name = (family ?? attrs["style:font-name"])?.replace(/^(['"])(.*)\1$/, "$2")
+  if (name) font.name = name
+  // A percentage is relative to the parent's size, which is not modelled.
+  const size = pointsFromLength(attrs["fo:font-size"])
+  if (size) font.size = size
+  if (attrs["fo:font-weight"] === "bold") font.bold = true
+  if (attrs["fo:font-style"] === "italic") font.italic = true
+  const underline = attrs["style:text-underline-style"]
+  if (underline && underline !== "none") {
+    font.underline = attrs["style:text-underline-type"] === "double" ? "double" : true
+  }
+  const through = attrs["style:text-line-through-style"]
+  if (through && through !== "none") font.strikethrough = true
+  if (attrs["fo:color"]) font.color = color(attrs["fo:color"])
+  return Object.keys(font).length ? font : undefined
+}
+
+function toCellStyle(
+  { text, cell, paragraph, dataStyle }: Resolved,
+  faces: Map<string, string>,
+  numberFormats: Map<string, string>,
+): CellStyle {
+  const style: CellStyle = {}
+  const font = toFont(text, faces)
+  if (font) style.font = font
+
+  const background = cell["fo:background-color"]
+  if (background && background !== "transparent") {
+    style.fill = { type: "pattern", pattern: "solid", fgColor: color(background) }
+  }
+
+  const border: NonNullable<CellStyle["border"]> = {}
+  for (const side of SIDES) {
+    const value = borderSide(cell[`fo:border-${side}`])
+    if (value) border[side] = value
+  }
+  const up = borderSide(cell["style:diagonal-bl-tr"])
+  const down = borderSide(cell["style:diagonal-tl-br"])
+  if (up || down) {
+    border.diagonal = up ?? down
+    if (up) border.diagonalUp = true
+    if (down) border.diagonalDown = true
+  }
+  if (Object.keys(border).length) style.border = border
+
+  const alignment: NonNullable<CellStyle["alignment"]> = {}
+  if (cell["style:repeat-content"] === "true") alignment.horizontal = "fill"
+  else if (cell["style:text-align-source"] !== "value-type") {
+    const align = paragraph["fo:text-align"]
+    if (align === "start" || align === "left") alignment.horizontal = "left"
+    else if (align === "end" || align === "right") alignment.horizontal = "right"
+    else if (align === "center" || align === "justify") alignment.horizontal = align
+  }
+  const vertical = cell["style:vertical-align"]
+  if (vertical === "top" || vertical === "bottom") alignment.vertical = vertical
+  else if (vertical === "middle") alignment.vertical = "center"
+  if (cell["fo:wrap-option"] === "wrap") alignment.wrapText = true
+  if (Object.keys(alignment).length) style.alignment = alignment
+
+  const numFmt = numberFormats.get(dataStyle!)
+  if (numFmt) style.numFmt = numFmt
+  return style
+}
+
+/**
+ * Every named table-cell style, with its parent chain applied. Automatic
+ * styles in content.xml win over common styles of the same name, but a
+ * parent is always a common style (ODF 1.3 §19.510).
+ */
+export function parseCellStyles(
+  doc: XmlElement,
+  stylesDoc: XmlElement | undefined,
+): Map<string, CellStyle> {
+  const faces = new Map<string, string>()
+  for (const root of [stylesDoc, doc]) {
+    for (const face of elements(root && findChild(root, "font-face-decls"))) {
+      const family = face.attrs["svg:font-family"]
+      if (family) faces.set(face.attrs["style:name"]!, family)
+    }
+  }
+
+  const common = elements(stylesDoc && findChild(stylesDoc, "styles"))
+  const automatic = elements(findChild(doc, "automatic-styles"))
+  const numberFormats = parseDataStyles(common.concat(automatic))
+  const cellStyles = (list: XmlElement[]) => {
+    const out = new Map<string, XmlElement>()
+    for (const el of list) {
+      const name = el.attrs["style:name"]
+      if (name && el.local === "style" && el.attrs["style:family"] === "table-cell") {
+        out.set(name, el)
+      }
+    }
+    return out
+  }
+  const parents = cellStyles(common)
+  const named = new Map([...parents, ...cellStyles(automatic)])
+
+  // Iterative, so a hostile chain cannot exhaust the stack, and each
+  // element is folded once. A cycle ends where it closes.
+  const resolved = new Map<XmlElement, Resolved>()
+  const out = new Map<string, CellStyle>()
+  for (const [name, el] of named) {
+    const chain = new Set<XmlElement>()
+    let at: XmlElement | undefined = el
+    while (at && !resolved.has(at) && !chain.has(at)) {
+      chain.add(at)
+      const parent: string | undefined = at.attrs["style:parent-style-name"]
+      at = parent === undefined ? undefined : (parents.get(parent) ?? named.get(parent))
+    }
+    let value = at && resolved.get(at)
+    for (const link of [...chain].reverse()) resolved.set(link, (value = inheritStyle(value, link)))
+    out.set(name, toCellStyle(resolved.get(el)!, faces, numberFormats))
+  }
+  return out
+}
+
+// ── Columns, rows and tables ────────────────────────────────────────
+
+export interface LayoutStyle {
+  /** Column width in characters */
+  width?: number
+  /** Row height in points, only when the file fixes it */
+  height?: number
+  /** A table that is not displayed */
+  hidden?: boolean
+}
+
+export type LayoutFamily = "table-column" | "table-row" | "table"
+
+/** Keyed by family and name: style names are only unique within a family. */
+export type LayoutStyles = Map<string, LayoutStyle>
+
+export function layoutOf(
+  layouts: LayoutStyles,
+  family: LayoutFamily,
+  el: XmlElement,
+): LayoutStyle | undefined {
+  return layouts.get(`${family}/${el.attrs["table:style-name"]}`)
+}
+
+function toLayout(family: string, el: XmlElement): LayoutStyle | undefined {
+  if (family === "table-column") {
+    const width = charsFromLength(
+      findChild(el, "table-column-properties")?.attrs["style:column-width"],
+    )
+    return { width }
+  }
+  if (family === "table-row") {
+    const attrs = findChild(el, "table-row-properties")?.attrs
+    // An optimal height follows the content; Calc states one on every row.
+    if (attrs?.["style:use-optimal-row-height"] === "true") return {}
+    return { height: pointsFromLength(attrs?.["style:row-height"]) }
+  }
+  if (family === "table") {
+    const display = findChild(el, "table-properties")?.attrs["table:display"]
+    return { hidden: display === "false" }
+  }
+}
+
+/** Adds the layout styles of one block of `doc`; names already present win. */
+export function parseLayoutStyles(
+  doc: XmlElement,
+  block: "automatic-styles" | "styles",
+  out: LayoutStyles = new Map(),
+): LayoutStyles {
+  for (const el of elements(findChild(doc, block))) {
+    const name = el.attrs["style:name"]
+    const family = el.attrs["style:family"]!
+    if (!name || el.local !== "style" || out.has(`${family}/${name}`)) continue
+    const layout = toLayout(family, el)
+    if (layout) out.set(`${family}/${name}`, layout)
+  }
+  return out
+}
+
+export function isHidden(el: XmlElement): boolean {
+  const visibility = el.attrs["table:visibility"]
+  return visibility === "collapse" || visibility === "filter"
+}
+
+/** Columns in grid order, through the header and outline wrappers. */
+export function* tableColumns(table: XmlElement): Generator<XmlElement> {
+  const stack = [table.children.values()]
+  while (stack.length) {
+    const { value, done } = stack[stack.length - 1]!.next()
+    if (done) stack.pop()
+    else if (typeof value !== "string") {
+      const tag = value.local
+      if (tag === "table-column") yield value
+      else if (
+        tag === "table-header-columns" ||
+        tag === "table-columns" ||
+        tag === "table-column-group"
+      )
+        stack.push(value.children.values())
+    }
+  }
+}
+
+function* columnRuns(table: XmlElement) {
+  let start = 0
+  for (const column of tableColumns(table)) {
+    const repeat = Math.ceil(Number(column.attrs["table:number-columns-repeated"])) || 1
+    const end = Math.min(MAX_COL_INDEX + 1, start + Math.max(repeat, 1))
+    yield { column, start, end }
+    start = end
+    if (start > MAX_COL_INDEX) break
+  }
+}
+
+// Keep only resolved defaults. A repeated cell may span columns with
+// different styles, so resolve its fallback by destination column.
+export function readColumnDefaultStyles(
+  table: XmlElement,
+  styles: Map<string, CellStyle>,
+): CellStyle[] {
+  const out: CellStyle[] = []
+  for (const { column, start, end } of columnRuns(table)) {
+    const style = styles.get(column.attrs["table:default-cell-style-name"]!)
+    if (style) for (let i = start; i < end; i++) out[i] = style
+  }
+  return out
+}
+
+// Spreadsheet applications pad the grid to its last column, 1024 in older
+// ones. A visible run reaching that far says nothing about the empty part.
+const PADDED_GRID_COLUMNS = 1024
+
+/**
+ * `columns` and `rowDefs` entries a workbook may still get beyond its data.
+ * Shared by all sheets, so that many small repeats cannot multiply it.
+ */
+export interface LayoutBudget {
+  columns: number
+  rows: number
+}
+
+export const layoutBudget = (): LayoutBudget => ({ columns: 65_536, rows: 65_536 })
+
+export function readColumns(
+  table: XmlElement,
+  layouts: LayoutStyles,
+  dataWidth: number,
+  budget: LayoutBudget,
+): Sheet["columns"] {
+  const out: NonNullable<Sheet["columns"]> = []
+  for (const { column, start, end } of columnRuns(table)) {
+    const width = layoutOf(layouts, "table-column", column)?.width
+    const hidden = isHidden(column)
+    if (width === undefined && !hidden) continue
+    const last = !hidden && end >= PADDED_GRID_COLUMNS ? Math.min(end, dataWidth) : end
+    for (let i = start; i < last; i++) {
+      const extra = i + 1 - Math.max(dataWidth, out.length)
+      if (extra > budget.columns) break
+      if (extra > 0) budget.columns -= extra
+      while (out.length < i) out.push({})
+      out[i] = { ...(width !== undefined && { width }), ...(hidden && { hidden }) }
+    }
+  }
+  return out.length ? out : undefined
+}
+
+export interface RowRun {
+  start: number
+  count: number
+  height?: number
+  hidden?: boolean
+}
+
+export function toRowDefs(
+  runs: RowRun[],
+  rowCount: number,
+  maxRows: number,
+  budget: LayoutBudget,
+): Sheet["rowDefs"] {
+  const out: NonNullable<Sheet["rowDefs"]> = new Map()
+  const limit = Math.min(maxRows, MAX_ROW_INDEX + 1)
+  for (const { start, count, height, hidden } of runs) {
+    for (let row = start; row < Math.min(start + count, limit); row++) {
+      if (row >= rowCount) {
+        if (!budget.rows) break
+        budget.rows--
+      }
+      out.set(row, { ...(height !== undefined && { height }), ...(hidden && { hidden }) })
+    }
+  }
+  return out.size ? out : undefined
+}
+
+// ── Data-style (number format) parsing ──────────────────────────────
+
+/**
+ * Parse `<number:number-style>`, `<number:percentage-style>`,
+ * `<number:date-style>`, `<number:time-style>`, and
+ * `<number:currency-style>` elements into Excel-compatible format codes.
+ */
+function parseDataStyles(definitions: XmlElement[]): Map<string, string> {
+  const out = new Map<string, string>()
+  /** style name → the sections it maps to, by `<style:map>` condition */
+  const mapped = new Map<string, XmlElement[]>()
+
+  for (const child of definitions) {
+    const local = child.local
+    const name = child.attrs["style:name"]
+    if (!name) continue
+
+    if (!/^(number|percentage|currency|date|text|time)-style$/.test(local)) continue
+    const code = serializeDataStyleChildren(child)
+    if (!code) continue
+    out.set(name, code)
+
+    const maps = elements(child).filter((el) => el.local === "map")
+    if (maps.length) mapped.set(name, maps)
+    else mapped.delete(name) // An automatic style may replace a mapped common style.
+  }
+
+  // Reassemble Excel's `positive;negative;zero` from the styles a
+  // `<style:map>` chains together. The style a cell points at holds the
+  // negative section, and the maps name the styles for the other two — the
+  // inverse of what getOrCreateDataStyleName writes, and of what
+  // LibreOffice writes.
+  for (const [name, maps] of mapped) {
+    let positive: string | undefined
+    let zero: string | undefined
+    for (const { attrs } of maps) {
+      const condition = attrs["style:condition"] ?? ""
+      const code = out.get(attrs["style:apply-style-name"]!)
+      if (!code) continue
+      if (condition.includes(">")) positive = code
+      else if (condition.includes("=")) zero = code
+    }
+    // Without a section for the values the main style does not cover, the
+    // maps describe something this reader cannot express — keep the main
+    // style's own code rather than inventing sections around it.
+    if (!positive) continue
+    const negative = out.get(name)!
+    out.set(name, zero ? `${positive};${negative};${zero}` : `${positive};${negative}`)
+  }
+
+  return out
+}
+
+/**
+ * The integer half of a number format, from the digit counts ODF gives.
+ *
+ * `min-integer-digits="0"` means no digit is mandatory — `#` — and one
+ * or more means that many `0`s. Grouping needs three positions before
+ * the separator, so a single mandatory digit is `#,##0` and two is
+ * `#,#00`.
+ */
+function integerPattern(minInteger: number, grouping: boolean): string {
+  const mandatory = "0".repeat(minInteger)
+  return grouping ? "#," + mandatory.padStart(3, "#") : mandatory || "#"
+}
+
+function formatCount(raw: string | undefined, fallback: number): number {
+  if (raw === undefined) return fallback
+  const n = parseInt(raw, 10)
+  return Number.isFinite(n) ? Math.min(Math.max(n, 0), MAX_REPEAT_COUNT) : fallback
+}
+
+function serializeDataStyleChildren(el: XmlElement): string {
+  const bracketDuration =
+    el.local === "time-style" && el.attrs["number:truncate-on-overflow"] === "false"
+  let out = ""
+  for (const child of el.children) {
+    if (typeof child === "string") continue
+    const local = child.local
+    const long = child.attrs["number:style"] === "long"
+    if (local === "number") {
+      const maxDecimals = formatCount(child.attrs["number:decimal-places"], 0)
+      // Absent means every decimal is shown, which is what this reader
+      // assumed before it read the attribute at all — so a file written
+      // by a tool that omits it reads exactly as it used to.
+      const minDecimals = Math.min(
+        formatCount(child.attrs["number:min-decimal-places"], maxDecimals),
+        maxDecimals,
+      )
+      const minInteger = formatCount(child.attrs["number:min-integer-digits"], 1)
+      const grouping = child.attrs["number:grouping"] === "true"
+
+      // `0` is a digit always shown and `#` one shown only when there is
+      // something to show, so the two counts are the difference between
+      // `0.00` and `#.##`. See #535, which recorded this as a loss.
+      out += integerPattern(minInteger, grouping)
+      if (maxDecimals > 0) {
+        out += `.${"0".repeat(minDecimals)}${"#".repeat(maxDecimals - minDecimals)}`
+      }
+    } else if (local === "scientific-number") {
+      // `<number:scientific-number number:decimal-places="2"
+      //  number:min-integer-digits="1" number:min-exponent-digits="2"/>`
+      // is Excel's `0.00E+00`. The sign is always written: ODF has no
+      // attribute for a bare `E00`, and Excel's own scientific formats
+      // all carry one.
+      const decimals = formatCount(child.attrs["number:decimal-places"], 0)
+      const integerDigits = formatCount(child.attrs["number:min-integer-digits"], 1) || 1
+      const exponentDigits = formatCount(child.attrs["number:min-exponent-digits"], 2) || 2
+      // `##0` is engineering notation — the exponent steps in threes so
+      // the integer part stays between 1 and 999. The interval is the
+      // width of the run; the mandatory digits sit at its right.
+      const interval = formatCount(child.attrs["number:exponent-interval"], 1) || 1
+      const optional = Math.max(interval - integerDigits, 0)
+      // `E+` forces a sign on a positive exponent, `E-` shows one only
+      // when the exponent is negative. Absent means not forced.
+      const sign = child.attrs["number:forced-exponent-sign"] === "true" ? "+" : "-"
+
+      out +=
+        "#".repeat(optional) +
+        "0".repeat(integerDigits) +
+        (decimals > 0 ? `.${"0".repeat(decimals)}` : "") +
+        `E${sign}${"0".repeat(exponentDigits)}`
+    } else if (local === "text-content") {
+      // The placeholder for the cell's own text — Excel's `@`.
+      out += "@"
+    } else if (local === "currency-symbol" || local === "text") {
+      const text = directText(child)
+      // Currency symbols and multi-character literals need quotes.
+      out += local === "text" && /^[\s\-/:.,()%]$/.test(text) ? text : `"${text}"`
+    } else if (local === "year") {
+      out += long ? "yyyy" : "yy"
+    } else if (local === "month") {
+      const textual = child.attrs["number:textual"] === "true"
+      out += textual ? (long ? "mmmm" : "mmm") : long ? "mm" : "m"
+    } else if (local === "day") {
+      out += long ? "dd" : "d"
+    } else if (local === "day-of-week") {
+      out += long ? "dddd" : "ddd"
+    } else if (local === "hours") {
+      const tok = long ? "hh" : "h"
+      out += bracketDuration && !out.includes("[") ? `[${tok}]` : tok
+    } else if (local === "minutes") {
+      out += long ? "mm" : "m"
+    } else if (local === "seconds") {
+      out += long ? "ss" : "s"
+      // `number:decimal-places` on seconds is Excel's `ss.0` / `ss.00`.
+      const places = formatCount(child.attrs["number:decimal-places"], 0)
+      if (places > 0) out += `.${"0".repeat(places)}`
+    } else if (local === "am-pm") {
+      out += "AM/PM"
+    }
+  }
+  if (el.local === "percentage-style" && !out.endsWith("%")) out += "%"
+  return out
+}
