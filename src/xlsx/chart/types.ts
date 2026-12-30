@@ -320,9 +320,9 @@ export interface ChartMarker {
   symbol?: ChartMarkerSymbol
   /** Marker size in points from 2 to 72. */
   size?: number
-  /** Marker fill. Only RGB colors are written. */
+  /** Marker fill as RGB or a theme reference. */
   fill?: ChartColor
-  /** Marker outline. Only RGB colors are written. */
+  /** Marker outline as RGB or a theme reference. */
   line?: ChartColor
 }
 
@@ -354,17 +354,17 @@ export interface ChartProtection {
 }
 
 export interface ChartView3D {
-  /** Rotation around the X axis in degrees from -90 to 90. */
+  /** Rotation around the X axis in degrees from -90 to 90. Excel uses 15 for most families. */
   rotX?: number
   /** Height as a percentage of chart width from 5 to 500. */
   hPercent?: number
-  /** Rotation around the Y axis in degrees from 0 to 360. */
+  /** Rotation around the Y axis in degrees from 0 to 360. Excel uses 20 for most families. */
   rotY?: number
   /** Depth as a percentage of chart width from 20 to 2000. */
   depthPercent?: number
   /** Use right-angle axes, suppressing perspective. */
   rAngAx?: boolean
-  /** Perspective from 0 (orthographic) to 240. */
+  /** Perspective from 0 (orthographic) to 240. Excel uses 30. */
   perspective?: number
 }
 
@@ -437,9 +437,9 @@ export interface ChartDataPoint {
   explosion?: number
   /** Render the bubble with a 3D effect. Defaults to false. */
   bubble3D?: boolean
-  /** Point fill. Only RGB colors are written. */
+  /** Point fill as RGB or a theme reference. */
   fillColor?: ChartColor
-  /** Point outline. Only RGB colors are written. */
+  /** Point outline as RGB or a theme reference. */
   borderColor?: ChartColor
   /** Outline width in points from 0.25 to 13.5. */
   borderWidth?: number
@@ -450,7 +450,7 @@ export interface ChartDataPoint {
 }
 
 interface SeriesLine {
-  /** Stroke color. Only RGB colors are written. */
+  /** Stroke color as RGB or a theme reference. */
   lineColor?: ChartColor
   /** Stroke width in points from 0.25 to 13.5. */
   lineWidth?: number
@@ -681,7 +681,7 @@ interface ChartFields extends ChartFormatting {
   hiLowLines?: boolean
   /** Connect neighboring categories on stacked bars and columns. */
   serLines?: boolean
-  /** Doughnut hole as a percentage of the radius from 10 to 90. Defaults to 50. */
+  /** Doughnut hole as a percentage of the radius written from 10 to 90, read from 1 to 99. Defaults to 50. */
   holeSize?: number
   /** Clockwise angle of the first pie or doughnut slice in degrees from twelve o'clock. */
   firstSliceAng?: number

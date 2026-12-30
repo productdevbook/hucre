@@ -24,10 +24,10 @@ import {
   VALID_LINE_COMPOUNDS,
   normalizeChartColor,
 } from "./shape"
-import { applyOverride, elementText, findChild, formulaText } from "./util"
-import { chartValue, cloneFields, readFields, writeFields, type Override } from "./fields"
+import { chartText, applyOverride, elementText, findChild, formulaText } from "./util"
+import { chartValue, decode, writeFields, type Override } from "./fields"
 import { buildSeriesDataLabels, parseDataLabels, resolveSeriesDataLabels } from "./dataLabels"
-import { buildSeriesMarker, cloneMarker, parseMarker } from "./marker"
+import { buildSeriesMarker, cloneMarker, parseMarker, readMarker } from "./marker"
 import type { CloneChartSeriesOverride } from "../chart-clone"
 import {
   buildAllErrorBars,
@@ -35,10 +35,10 @@ import {
   buildShape3D,
   buildTrendlines,
   parseBubbleSizeRef,
-  parseDataPoints,
-  parseErrorBars,
+  readDataPoint,
+  readErrorBars,
   parseShape3D,
-  parseTrendlines,
+  readTrendline,
   explosionFields,
   seriesFlag,
   resolveDataPoints,
@@ -51,7 +51,6 @@ const smoothFields = {
   smooth: {
     read: seriesFlag.read,
     normalize: (value: unknown) => (value === undefined ? undefined : Boolean(value)),
-    clone: seriesFlag.normalize,
   },
 }
 
@@ -68,36 +67,65 @@ export interface SeriesOptions extends Omit<
 
 export function parseSeries(ser: XmlElement, kind: ChartKind, index: number): ChartSeriesInfo {
   const out: ChartSeriesInfo = { kind, index }
-  setDefined(out, "name", parseSeriesName(ser))
-  setDefined(
-    out,
-    "valuesRef",
-    formulaText(findChild(ser, "val")) ?? formulaText(findChild(ser, "yVal")),
-  )
-  setDefined(
-    out,
-    "categoriesRef",
-    formulaText(findChild(ser, "cat")) ?? formulaText(findChild(ser, "xVal")),
-  )
-  setDefined(out, "color", parseSeriesColor(ser))
-  const dLbls = findChild(ser, "dLbls")
-  if (dLbls) setDefined(out, "dataLabels", parseDataLabels(dLbls))
   const line = kind === "line" || kind === "line3D" || kind === "scatter"
   const bar = kind === "bar" || kind === "bar3D"
+  const supportsTrends = line || bar || kind === "area" || kind === "area3D" || kind === "bubble"
+  let tx: XmlElement | undefined
+  let val: XmlElement | undefined
+  let yVal: XmlElement | undefined
+  let cat: XmlElement | undefined
+  let xVal: XmlElement | undefined
+  let spPr: XmlElement | undefined
+  let dLbls: XmlElement | undefined
+  let marker: XmlElement | undefined
+  let smooth: XmlElement | undefined
+  let invertIfNegative: XmlElement | undefined
+  let explosion: XmlElement | undefined
+  let points: ChartSeriesInfo["dataPoints"]
+  let trends: ChartSeriesInfo["trendlines"]
+  let errors: ChartSeriesInfo["errorBars"]
+  for (const child of ser.children) {
+    if (typeof child === "string") continue
+    const tag = child.local
+    if (tag === "tx") tx ??= child
+    else if (tag === "val") val ??= child
+    else if (tag === "yVal") yVal ??= child
+    else if (tag === "cat") cat ??= child
+    else if (tag === "xVal") xVal ??= child
+    else if (tag === "spPr") spPr ??= child
+    else if (tag === "dLbls") dLbls ??= child
+    else if (tag === "marker") marker ??= child
+    else if (tag === "smooth") smooth ??= child
+    else if (tag === "invertIfNegative") invertIfNegative ??= child
+    else if (tag === "explosion") explosion ??= child
+    else if (tag === "dPt") {
+      const point = readDataPoint(child)
+      if (point) (points ??= []).push(point)
+    } else if (supportsTrends && tag === "trendline") {
+      const trend = readTrendline(child)
+      if (trend) (trends ??= []).push(trend)
+    } else if (supportsTrends && tag === "errBars") {
+      const error = readErrorBars(child)
+      if (error) (errors ??= []).push(error)
+    }
+  }
+  if (tx) setDefined(out, "name", readSeriesName(tx))
+  setDefined(out, "valuesRef", formulaText(val) ?? formulaText(yVal))
+  setDefined(out, "categoriesRef", formulaText(cat) ?? formulaText(xVal))
+  if (spPr) setDefined(out, "color", parseSolidFill(spPr, "series"))
+  if (dLbls) setDefined(out, "dataLabels", parseDataLabels(dLbls))
   if (line) {
-    readFields(ser, smoothFields, out)
-    setDefined(out, "stroke", parseSeriesStroke(ser))
-    setDefined(out, "marker", parseMarker(ser))
+    setDefined(out, "smooth", decode(smooth, seriesFlag))
+    if (spPr) setDefined(out, "stroke", readStroke(spPr))
+    if (marker) setDefined(out, "marker", readMarker(marker))
   }
-  if (bar) readFields(ser, invertFields, out)
+  if (bar) setDefined(out, "invertIfNegative", decode(invertIfNegative, seriesFlag))
   if (kind === "pie" || kind === "pie3D" || kind === "doughnut" || kind === "ofPie") {
-    readFields(ser, explosionFields, out)
+    setDefined(out, "explosion", decode(explosion, explosionFields.explosion))
   }
-  setDefined(out, "dataPoints", parseDataPoints(ser))
-  if (line || bar || kind === "area" || kind === "area3D" || kind === "bubble") {
-    setDefined(out, "trendlines", parseTrendlines(ser))
-    setDefined(out, "errorBars", parseErrorBars(ser))
-  }
+  if (points) out.dataPoints = points
+  if (trends) out.trendlines = trends
+  if (errors) out.errorBars = errors
   if (kind === "bubble") setDefined(out, "bubbleSizeRef", parseBubbleSizeRef(ser))
   if (kind === "bar3D") setDefined(out, "shape3D", parseShape3D(ser))
   return out
@@ -105,7 +133,10 @@ export function parseSeries(ser: XmlElement, kind: ChartKind, index: number): Ch
 
 export function parseSeriesName(ser: XmlElement): string | undefined {
   const tx = findChild(ser, "tx")
-  if (!tx) return undefined
+  return tx && readSeriesName(tx)
+}
+
+function readSeriesName(tx: XmlElement) {
   const literal = findChild(tx, "v")
   const name = literal && elementText(literal).trim()
   if (name) return name
@@ -129,7 +160,11 @@ export function parseSeriesColor(ser: XmlElement): ChartColor | undefined {
 
 export function parseSeriesStroke(ser: XmlElement): ChartLineStroke | undefined {
   const spPr = findChild(ser, "spPr")
-  const line = spPr && findChild(spPr, "ln")
+  return spPr && readStroke(spPr)
+}
+
+function readStroke(spPr: XmlElement) {
+  const line = findChild(spPr, "ln")
   if (!line) return undefined
   const out: ChartLineStroke = {}
   setDefined(out, "width", parseLineWidth(line))
@@ -140,8 +175,8 @@ export function parseSeriesStroke(ser: XmlElement): ChartLineStroke | undefined 
 }
 
 function seriesRef(tag: string, ref: string, sheetName: string): string {
-  if (!ref.includes("!")) ref = `${quoteSheetName(sheetName)}!${ref}`
-  const formula = xmlElement("c:f", undefined, xmlEscape(ref))
+  if (!ref.includes("!")) ref = `${quoteSheetName(chartText(sheetName))}!${ref}`
+  const formula = xmlElement("c:f", undefined, xmlEscape(chartText(ref)))
   const wrapper = tag === "cat" ? "c:strRef" : "c:numRef"
   return xmlElement("c:" + tag, undefined, xmlElement(wrapper, undefined, formula))
 }
@@ -156,7 +191,9 @@ export function buildSeries(
   const children: string[] = [chartValue("idx", index), chartValue("order", index)]
   if (series.name) {
     children.push(
-      xmlElement("c:tx", undefined, [xmlElement("c:v", undefined, xmlEscape(series.name))]),
+      xmlElement("c:tx", undefined, [
+        xmlElement("c:v", undefined, xmlEscape(chartText(series.name))),
+      ]),
     )
   }
   const spPr = buildSeriesSpPr(series.color, options.stroke)
@@ -249,19 +286,21 @@ export function mergeSeries(
   setDefined(out, "categories", applyOverride(src?.categoriesRef, ov?.categories))
   setDefined(out, "color", applyOverride(src?.color, ov?.color))
   setDefined(out, "dataLabels", resolveSeriesDataLabels(src?.dataLabels, ov?.dataLabels))
-  const source = src ?? {}
-  cloneFields(smoothFields, source, ov, out)
+  if (applyOverride(src?.smooth, ov?.smooth) === true) out.smooth = true
   const stroke = applyOverride(src?.stroke, ov?.stroke)
   if (stroke) setDefined(out, "stroke", cloneStroke(stroke))
   const marker = applyOverride(src?.marker, ov?.marker)
   if (marker) setDefined(out, "marker", cloneMarker(marker))
-  cloneFields(effects, source, ov, out)
+  if (applyOverride(src?.invertIfNegative, ov?.invertIfNegative) === true)
+    out.invertIfNegative = true
+  const explosion = applyOverride(src?.explosion, ov?.explosion)
+  if (explosion !== undefined && Number.isFinite(explosion) && explosion > 0)
+    out.explosion = explosion
   setDefined(out, "dataPoints", resolveDataPoints(src?.dataPoints, ov?.dataPoints))
   setDefined(out, "trendlines", resolveTrendlines(src?.trendlines, ov?.trendlines))
   setDefined(out, "errorBars", resolveErrorBars(src?.errorBars, ov?.errorBars))
-  const bubbleSize = ov && Object.hasOwn(ov, "bubbleSize") ? ov.bubbleSize : src?.bubbleSizeRef
+  const bubbleSize = applyOverride(src?.bubbleSizeRef, ov?.bubbleSize)
   if (typeof bubbleSize === "string") out.bubbleSize = bubbleSize
-  const shape = ov && Object.hasOwn(ov, "shape3D") ? (ov.shape3D ?? undefined) : src?.shape3D
-  setDefined(out, "shape3D", shape)
+  setDefined(out, "shape3D", applyOverride(src?.shape3D, ov?.shape3D))
   return out
 }

@@ -18,7 +18,7 @@ import { resolveCloneDataTable } from "./chart/dataTable"
 import { resolveChartDataLabels } from "./chart/dataLabels"
 import { cloneChartSettings } from "./chart/chartSpace"
 
-/** Omitted fields inherit. Explicit undefined clears bubbleSize and shape3D. */
+/** Omitted and undefined fields inherit. Pass null to remove a setting. */
 export interface CloneChartSeriesOverride extends FormattingOverrides<Omit<ChartSeries, "values">> {
   /** A1 range for numeric values, required if the source has no values reference. */
   values?: string

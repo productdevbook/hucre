@@ -1,4 +1,4 @@
-import { property, type Property } from "./format"
+import { property, cloneFormat } from "./format"
 import { chartValue, type Reader } from "./fields"
 import type {
   AxisFormatting,
@@ -12,6 +12,7 @@ import type {
 import type { XmlElement } from "../../xml/parser"
 import { xmlElement, xmlSelfClose, xmlEscape } from "../../xml/writer"
 import {
+  chartText,
   findChild,
   applyOverride,
   readBoolVal,
@@ -42,6 +43,7 @@ import {
   parseFontSizeFromDefRPr,
   parseFontFamilyFromDefRPr,
   resolveTitleDefRPr,
+  resolveParagraphDefRPr,
   resolveTxPrDefRPr,
 } from "./text"
 
@@ -66,35 +68,13 @@ function runStyle(kind: RunKind | "table") {
   const title = kind === "title" || kind === "axisTitle"
   const prefix = kind === "entry" || kind === "data" || kind === "table" ? undefined : kind
   const compact = prefix === "legend" ? undefined : prefix
-  const bool = compact ? parseBoolAttr : readBoolVal
   const table = kind === "table"
-  function readFlag(raw: string) {
-    const value = bool(raw)
-    return table ? value : value || undefined
-  }
-  const fontSize = property(
-    prefix ? `${prefix}FontSize` : "fontSize",
-    parseFontSizeFromDefRPr,
-    normalizeTitleFontSize,
-  )
-  const bold = property(
-    prefix ? `${prefix}Bold` : "bold",
-    (el) => readFlag(el.attrs.b),
-    normalizeBoolFlag,
-  )
-  const italic = property(
-    prefix ? `${prefix}Italic` : "italic",
-    (el) => readFlag(el.attrs.i),
-    normalizeBoolFlag,
-  )
-  const underline = property(
-    prefix ? `${prefix}Underline` : "underline",
-    (el) => (table ? readUnderlineToken(el.attrs.u) : el.attrs.u === "sng" || undefined),
-    normalizeBoolFlag,
-  )
+  const fontSize = property(prefix ? `${prefix}FontSize` : "fontSize", normalizeTitleFontSize)
+  const bold = property(prefix ? `${prefix}Bold` : "bold", normalizeBoolFlag)
+  const italic = property(prefix ? `${prefix}Italic` : "italic", normalizeBoolFlag)
+  const underline = property(prefix ? `${prefix}Underline` : "underline", normalizeBoolFlag)
   const strikethrough = property(
     compact ? `${compact}Strike` : kind === "legend" ? "legendStrikethrough" : "strikethrough",
-    (el) => el.attrs.strike === "sngStrike" || undefined,
     normalizeBoolFlag,
   )
   const color = property(
@@ -105,26 +85,20 @@ function runStyle(kind: RunKind | "table") {
         : kind === "entry"
           ? "color"
           : "fontColor",
-    (el) => parseSolidFill(el, kind === "entry" ? "entry" : "chart"),
     normalizeChartColor,
   )
-  const fontFamily = property(
-    prefix ? `${prefix}FontFamily` : "fontFamily",
-    parseFontFamilyFromDefRPr,
-    normalizeFontFamily,
-  )
+  const fontFamily = property(prefix ? `${prefix}FontFamily` : "fontFamily", normalizeFontFamily)
 
   // The models expose different key orders for the same run.
-  const ordered: Property<unknown>[] = [fontSize]
-  if (kind === "data" || table) ordered.push(color)
-  ordered.push(bold, italic)
-  if (compact) ordered.push(color)
-  if (title) ordered.push(strikethrough, underline)
-  else ordered.push(underline, strikethrough)
-  if (kind === "legend" || kind === "entry") ordered.push(color)
-  ordered.push(fontFamily)
-  return {
-    ordered,
+  const ordered: (keyof Run)[] = ["fontSize"]
+  if (kind === "data" || table) ordered.push("color")
+  ordered.push("bold", "italic")
+  if (compact) ordered.push("color")
+  if (title) ordered.push("strikethrough", "underline")
+  else ordered.push("underline", "strikethrough")
+  if (kind === "legend" || kind === "entry") ordered.push("color")
+  ordered.push("fontFamily")
+  const style = {
     fontSize,
     bold,
     italic,
@@ -132,8 +106,8 @@ function runStyle(kind: RunKind | "table") {
     strikethrough,
     color,
     fontFamily,
-    locate: title ? resolveTitleDefRPr : resolveTxPrDefRPr,
   }
+  return { ...style, ordered: ordered.map((name) => ({ name, ...style[name] })) }
 }
 
 const runs = {
@@ -146,21 +120,48 @@ const runs = {
   table: runStyle("table"),
 }
 
-export function readRunField<T>(
-  host: XmlElement,
-  kind: RunKind | "table",
-  select: (style: { [K in keyof Run]-?: Property<Run[K]> }) => Property<T>,
-): T | undefined {
-  const style = runs[kind]
-  const parent = kind === "legend" ? findChild(host, "legend") : host
-  const el = parent && style.locate(parent)
-  return el && select(style).read(el)
+type ReadKind = RunKind | "table"
+
+function readFlag(raw: string, kind: ReadKind) {
+  if (kind === "table") return readBoolVal(raw)
+  if (kind === "entry" || kind === "legend" || kind === "data") return readBoolVal(raw) || undefined
+  return parseBoolAttr(raw) || undefined
 }
 
-export function parseRun(host: XmlElement, out: RunFields, kind: RunKind | "table"): void {
-  const style = runs[kind]
-  const el = style.locate(host)
-  if (el) for (const field of style.ordered) field.parse(el, out)
+const runReaders: { [K in keyof Run]-?: (el: XmlElement, kind: ReadKind) => Run[K] } = {
+  fontSize: parseFontSizeFromDefRPr,
+  bold: (el, kind) => readFlag(el.attrs.b, kind),
+  italic: (el, kind) => readFlag(el.attrs.i, kind),
+  underline: (el, kind) =>
+    kind === "table" ? readUnderlineToken(el.attrs.u) : el.attrs.u === "sng" || undefined,
+  strikethrough: (el) => el.attrs.strike === "sngStrike" || undefined,
+  color: (el, kind) => parseSolidFill(el, kind === "entry" ? "series" : "chart"),
+  fontFamily: parseFontFamilyFromDefRPr,
+}
+
+function runElement(host: XmlElement, kind: ReadKind) {
+  return kind === "title" || kind === "axisTitle"
+    ? resolveTitleDefRPr(host)
+    : resolveTxPrDefRPr(host)
+}
+
+export function readRunField<K extends keyof Run>(
+  host: XmlElement,
+  kind: ReadKind,
+  key: K,
+): Run[K] {
+  const parent = kind === "legend" ? findChild(host, "legend") : host
+  const el = parent && runElement(parent, kind)
+  return el && (runReaders[key](el, kind) as Run[K])
+}
+
+export function parseRun(host: XmlElement, out: RunFields, kind: ReadKind): void {
+  readRun(runElement(host, kind), out, kind)
+}
+
+export function readRun(el: XmlElement | undefined, out: RunFields, kind: ReadKind): void {
+  if (!el) return
+  for (const { name, key } of runs[kind].ordered) setDefined(out, key, runReaders[name](el, kind))
 }
 
 export { normalizeTitleFontSize }
@@ -192,7 +193,7 @@ export function cloneRun(
   out: RunFields,
   kind: RunKind,
 ): void {
-  for (const field of runs[kind].ordered) field.clone(source, override, out)
+  cloneFormat(runs[kind].ordered, source, override, out)
 }
 
 function buildRun(run: Run, kind: RunKind, withText?: string) {
@@ -207,7 +208,7 @@ function buildRun(run: Run, kind: RunKind, withText?: string) {
   else if (!title && kind !== "label" && run.underline === false) attrs += ' u="none"'
   if (run.strikethrough === true) attrs += ' strike="sngStrike"'
   let children = run.color === undefined ? "" : buildSolidFill(run.color)
-  if (run.fontFamily) children += xmlSelfClose("a:latin", { typeface: run.fontFamily })
+  if (run.fontFamily) children += xmlSelfClose("a:latin", { typeface: chartText(run.fontFamily) })
   const defaults = children ? `<a:defRPr${attrs}>${children}</a:defRPr>` : `<a:defRPr${attrs}/>`
   const paragraph = `<a:pPr>${defaults}</a:pPr>`
   if (withText === undefined) return paragraph + '<a:endParaRPr lang="en-US"/>'
@@ -215,7 +216,11 @@ function buildRun(run: Run, kind: RunKind, withText?: string) {
     ? `<a:rPr lang="en-US"${attrs}>${children}</a:rPr>`
     : `<a:rPr lang="en-US"${attrs}/>`
   return (
-    paragraph + "<a:r>" + runProps + xmlElement("a:t", undefined, xmlEscape(withText)) + "</a:r>"
+    paragraph +
+    "<a:r>" +
+    runProps +
+    xmlElement("a:t", undefined, xmlEscape(chartText(withText))) +
+    "</a:r>"
   )
 }
 
@@ -259,8 +264,10 @@ export function parseTitle(chartEl: XmlElement): string | undefined {
   const title = findChild(chartEl, "title")
   if (!title) return undefined
   const tx = findChild(title, "tx")
-  if (!tx) return undefined
-  const rich = findChild(tx, "rich")
+  return tx && titleText(tx, findChild(tx, "rich"))
+}
+
+function titleText(tx: XmlElement, rich: XmlElement | undefined) {
   if (rich) {
     const parts: string[] = []
     collectTextRuns(rich, parts)
@@ -291,13 +298,20 @@ export function parseOverlay(parent: XmlElement): true | undefined {
   return readBoolVal(findChild(parent, "overlay")?.attrs.val) || undefined
 }
 
-export function parseTitleStyle(host: XmlElement, out: TitleFields, kind: TitleKind): void {
+export function readTitle(
+  host: XmlElement,
+  out: TitleFields & { title?: string },
+  kind: TitleKind,
+): void {
   const title = findChild(host, "title")
   if (!title) return
+  const tx = findChild(title, "tx")
+  const rich = tx && findChild(tx, "rich")
+  if (tx) setDefined(out, "title", titleText(tx, rich))
   const { rotation, layout, overlay } = titles[kind]
   if (kind === "title") setDefined(out, overlay, parseOverlay(title))
-  setDefined(out, rotation, parseTitleRotation(host))
-  parseRun(host, out, kind)
+  setDefined(out, rotation, parseRotation(rich))
+  if (rich) readRun(resolveParagraphDefRPr(rich), out, kind)
   if (kind === "axisTitle") setDefined(out, overlay, parseOverlay(title))
   setDefined(out, layout, parseManualLayout(title))
   parseShape(title, out, kind)
@@ -357,17 +371,13 @@ export function buildTitle(title: string, source: TitleFields, kind: TitleKind):
   return xmlElement("c:title", undefined, titleChildren)
 }
 
-export const parseTitleFontSize: Reader<number> = (host) =>
-  readRunField(host, "title", (style) => style.fontSize)
-export const parseTitleBold: Reader<boolean> = (host) =>
-  readRunField(host, "title", (style) => style.bold)
-export const parseTitleItalic: Reader<boolean> = (host) =>
-  readRunField(host, "title", (style) => style.italic)
-export const parseTitleColor: Reader<ChartColor> = (host) =>
-  readRunField(host, "title", (style) => style.color)
+export const parseTitleFontSize: Reader<number> = (host) => readRunField(host, "title", "fontSize")
+export const parseTitleBold: Reader<boolean> = (host) => readRunField(host, "title", "bold")
+export const parseTitleItalic: Reader<boolean> = (host) => readRunField(host, "title", "italic")
+export const parseTitleColor: Reader<ChartColor> = (host) => readRunField(host, "title", "color")
 export const parseTitleStrike: Reader<boolean> = (host) =>
-  readRunField(host, "title", (style) => style.strikethrough)
+  readRunField(host, "title", "strikethrough")
 export const parseTitleUnderline: Reader<boolean> = (host) =>
-  readRunField(host, "title", (style) => style.underline)
+  readRunField(host, "title", "underline")
 export const parseTitleFontFamily: Reader<string> = (host) =>
-  readRunField(host, "title", (style) => style.fontFamily)
+  readRunField(host, "title", "fontFamily")

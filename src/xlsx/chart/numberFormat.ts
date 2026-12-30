@@ -1,7 +1,7 @@
 import type { XmlElement } from "../../xml/parser"
 import { xmlSelfClose } from "../../xml/writer"
 import type { ChartAxisNumberFormat } from "./types"
-import { findChild } from "./util"
+import { chartText, findChild } from "./util"
 
 export function parseNumberFormat(
   el: XmlElement,
@@ -31,7 +31,7 @@ export function buildNumberFormat(
   if (fmt)
     children.push(
       xmlSelfClose("c:numFmt", {
-        formatCode: fmt.formatCode,
+        formatCode: chartText(fmt.formatCode),
         sourceLinked: fmt.sourceLinked ? 1 : 0,
       }),
     )

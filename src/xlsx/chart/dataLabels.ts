@@ -2,7 +2,7 @@ import type { ChartColor, ChartDataLabels, ChartDataLabelsInfo, WriteChartKind }
 import type { XmlElement } from "../../xml/parser"
 import { xmlElement, xmlEscape } from "../../xml/writer"
 import { parseShape, buildShape } from "./shape"
-import { elementText, findChild, readBoolAttr } from "./util"
+import { chartText, elementText, findChild, readBoolAttr } from "./util"
 import { parseRun, readRunField, buildTxPr } from "./title"
 import type { SheetChart } from "../../_types"
 import { parseNumberFormat, buildNumberFormat } from "./numberFormat"
@@ -54,19 +54,17 @@ export function parseDataLabels(el: XmlElement): ChartDataLabelsInfo | undefined
 }
 
 export const parseDataLabelsFontSize: Reader<number> = (host) =>
-  readRunField(host, "data", (style) => style.fontSize)
+  readRunField(host, "data", "fontSize")
 export const parseDataLabelsFontColor: Reader<ChartColor> = (host) =>
-  readRunField(host, "data", (style) => style.color)
-export const parseDataLabelsBold: Reader<boolean> = (host) =>
-  readRunField(host, "data", (style) => style.bold)
-export const parseDataLabelsItalic: Reader<boolean> = (host) =>
-  readRunField(host, "data", (style) => style.italic)
+  readRunField(host, "data", "color")
+export const parseDataLabelsBold: Reader<boolean> = (host) => readRunField(host, "data", "bold")
+export const parseDataLabelsItalic: Reader<boolean> = (host) => readRunField(host, "data", "italic")
 export const parseDataLabelsUnderline: Reader<boolean> = (host) =>
-  readRunField(host, "data", (style) => style.underline)
+  readRunField(host, "data", "underline")
 export const parseDataLabelsStrikethrough: Reader<boolean> = (host) =>
-  readRunField(host, "data", (style) => style.strikethrough)
+  readRunField(host, "data", "strikethrough")
 export const parseDataLabelsFontFamily: Reader<string> = (host) =>
-  readRunField(host, "data", (style) => style.fontFamily)
+  readRunField(host, "data", "fontFamily")
 
 export function buildSeriesDataLabels(
   seriesDLbls: ChartDataLabels | false | undefined,
@@ -106,7 +104,7 @@ export function buildDataLabelsBody(dl: ChartDataLabels, chartType: WriteChartKi
   writeFields(children, flags, dl)
   children.push(chartValue("showBubbleSize", 0))
   if (dl.separator !== undefined) {
-    children.push(xmlElement("c:separator", undefined, xmlEscape(dl.separator)))
+    children.push(xmlElement("c:separator", undefined, xmlEscape(chartText(dl.separator))))
   }
   if ((chartType === "pie" || chartType === "doughnut") && dl.showLeaderLines === false) {
     children.push(chartValue("showLeaderLines", 0))

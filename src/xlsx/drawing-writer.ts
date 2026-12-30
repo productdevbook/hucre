@@ -5,7 +5,13 @@
 
 import { IMAGE_MIME } from "../_media"
 import type { SheetChart, SheetImage, SheetTextBox } from "../_types"
-import { xmlDocument, xmlElement, xmlSelfClose, xmlEscape } from "../xml/writer"
+import {
+  dropIllegalXmlChars,
+  xmlDocument,
+  xmlElement,
+  xmlSelfClose,
+  xmlEscape,
+} from "../xml/writer"
 
 // ── Namespaces ───────────────────────────────────────────────────────
 
@@ -154,8 +160,8 @@ export function writeDrawing(
       id: i + 2,
       name: `Picture ${i + 1}`,
     }
-    if (img.title) cNvPrAttrs.title = img.title
-    if (img.altText) cNvPrAttrs.descr = img.altText
+    if (img.title) cNvPrAttrs.title = dropIllegalXmlChars(img.title)
+    if (img.altText) cNvPrAttrs.descr = dropIllegalXmlChars(img.altText)
 
     const nvPicPr = xmlElement("xdr:nvPicPr", undefined, [
       xmlSelfClose("xdr:cNvPr", cNvPrAttrs),
@@ -228,8 +234,8 @@ export function writeDrawing(
         id: shapeId++,
         name: `TextBox ${t + 1}`,
       }
-      if (tb.title) cNvPrAttrs.title = tb.title
-      if (tb.altText) cNvPrAttrs.descr = tb.altText
+      if (tb.title) cNvPrAttrs.title = dropIllegalXmlChars(tb.title)
+      if (tb.altText) cNvPrAttrs.descr = dropIllegalXmlChars(tb.altText)
 
       const nvSpPr = xmlElement("xdr:nvSpPr", undefined, [
         xmlSelfClose("xdr:cNvPr", cNvPrAttrs),
@@ -341,8 +347,8 @@ export function writeDrawing(
         id: shapeId++,
         name: `Chart ${c + 1}`,
       }
-      if (chart.frameTitle) cNvPrAttrs.title = chart.frameTitle
-      if (chart.altText) cNvPrAttrs.descr = chart.altText
+      if (chart.frameTitle) cNvPrAttrs.title = dropIllegalXmlChars(chart.frameTitle)
+      if (chart.altText) cNvPrAttrs.descr = dropIllegalXmlChars(chart.altText)
 
       const nvGraphicFramePr = xmlElement("xdr:nvGraphicFramePr", undefined, [
         xmlSelfClose("xdr:cNvPr", cNvPrAttrs),

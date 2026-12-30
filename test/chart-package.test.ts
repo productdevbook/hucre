@@ -1,5 +1,6 @@
 import { expect, it } from "vitest"
-import type { SheetChart } from "../src/_types"
+import { cloneChart } from "../src/xlsx/chart-clone"
+import type { Chart, ChartSeries, SheetChart } from "../src/_types"
 import { getCharts } from "../src/xlsx/chart-helpers"
 import { parseChart } from "../src/xlsx/chart-reader"
 import { writeChart } from "../src/xlsx/chart-writer"
@@ -115,4 +116,142 @@ it("preserves chart links when a filtered workbook has a missing tab and a dangl
   expect(getCharts(workbook)).toMatchObject([{ sheetIndex: 0, chart: { kinds: ["line"] } }])
   const links = await new ZipReader(saved).extract(drawingLinks)
   expect(new TextDecoder().decode(links)).toContain('TargetMode="External"')
+})
+
+it("inherits shape and bubble size for undefined overrides and removes them for null", () => {
+  const source: Chart = {
+    kinds: ["bar3D", "bubble"],
+    seriesCount: 2,
+    series: [
+      { kind: "bar3D", index: 0, valuesRef: "B1:B2", shape3D: "cone" },
+      { kind: "bubble", index: 0, valuesRef: "C1:C2", bubbleSizeRef: "D1:D2" },
+    ],
+  }
+  const { anchor } = lineChart()
+  const inherited = cloneChart(source, {
+    anchor,
+    seriesOverrides: [{ shape3D: undefined }, { bubbleSize: undefined }],
+  })
+  expect(inherited.series).toEqual([
+    { values: "B1:B2", shape3D: "cone" },
+    { values: "C1:C2", bubbleSize: "D1:D2" },
+  ])
+  const removed = cloneChart(source, {
+    anchor,
+    seriesOverrides: [{ shape3D: null }, { bubbleSize: null }],
+  })
+  expect(removed.series).toStrictEqual([{ values: "B1:B2" }, { values: "C1:C2" }])
+})
+
+it.each(["ABCDEF", { theme: "accent1", lumMod: 75000, alpha: 40000 }] as const)(
+  "writes, reads and clones chart colors including %j",
+  (color) => {
+    const marker = { fill: color, line: color }
+    const dataLabels = { fontColor: color, fillColor: color, borderColor: color }
+    const series: ChartSeries = {
+      values: "Data!A1:A2",
+      color,
+      marker,
+      dataLabels,
+      dataPoints: [{ idx: 0, fillColor: color, borderColor: color, marker }],
+      trendlines: [{ type: "linear", lineColor: color }],
+      errorBars: [{ direction: "y", type: "plus", valType: "stdErr", lineColor: color }],
+    }
+    const chart: SheetChart = {
+      ...lineChart(),
+      series: [series],
+      title: "Sales",
+      titleColor: color,
+      titleFillColor: color,
+      titleBorderColor: color,
+      legendFontColor: color,
+      legendFillColor: color,
+      legendBorderColor: color,
+      legendEntries: [{ idx: 0, color }],
+      chartSpaceFillColor: color,
+      chartSpaceBorderColor: color,
+      plotAreaFillColor: color,
+      plotAreaBorderColor: color,
+      dataTable: dataLabels,
+      dataLabels,
+      axes: {
+        x: {
+          title: "Month",
+          labelColor: color,
+          axisTitleColor: color,
+          axisTitleFillColor: color,
+          axisTitleBorderColor: color,
+        },
+      },
+    }
+    const xml = writeChart(chart, "Data").chartXml
+    const parsed = parseChart(xml)!
+    expect(cloneChart(parsed, { anchor: chart.anchor })).toMatchObject(chart)
+  },
+)
+
+function chartWithText(extra: string): SheetChart {
+  const text = "A" + extra + 'B<&"📊'
+  const numberFormat = { formatCode: "0" + extra + ".00" }
+  return {
+    ...lineChart(),
+    lang: "en" + extra + "US",
+    title: text,
+    titleFontFamily: text,
+    legendEntries: [{ idx: 0, fontFamily: text }],
+    dataLabels: { separator: text, numberFormat, fontFamily: text },
+    series: [
+      {
+        name: text,
+        values: "A1:" + extra + "A2",
+        categories: "Data!B1:" + extra + "B2",
+        trendlines: [{ type: "linear", name: text }],
+      },
+    ],
+    axes: { y: { title: text, numberFormat, dispUnits: { unit: "millions", customLabel: text } } },
+  }
+}
+
+const illegal = "\0\u0001\u000b\u001f\ufffe\uffff\ud800-\udfff"
+
+it("drops illegal XML characters from chart text, formulas and attributes", () => {
+  const clean = writeChart(chartWithText("-"), "Data")
+  const dirty = writeChart(chartWithText(illegal), "Data")
+  expect(dirty.chartXml).toEqual(clean.chartXml)
+})
+
+it("writes an untyped number where a chart takes text", () => {
+  const untyped = { ...lineChart(), title: 2026 as unknown as string }
+  expect(writeChart(untyped, "Data")).toEqual(writeChart({ ...lineChart(), title: "2026" }, "Data"))
+})
+
+it("drops illegal XML characters from the descriptions of drawings", async () => {
+  const altText = "A\0\u0001B"
+  const from = { row: 0, col: 0 }
+  const image = {
+    data: new Uint8Array([1]),
+    type: "png" as const,
+    anchor: { from },
+    altText,
+    title: altText,
+  }
+  const bytes = await writeXlsx({
+    sheets: [
+      {
+        name: "Data",
+        rows: [[1], [2]],
+        images: [image],
+        textBoxes: [{ text: "T", anchor: { from }, altText, title: altText }],
+        charts: [{ ...lineChart(), altText, frameTitle: altText }],
+      },
+    ],
+  })
+  const xml = new TextDecoder().decode(
+    await new ZipReader(bytes).extract("xl/drawings/drawing1.xml"),
+  )
+  expect(xml.match(/(?:descr|title)="AB"/g)).toHaveLength(6)
+})
+
+it("drops illegal XML characters before quoting a sheet name", () => {
+  expect(writeChart(lineChart(), "Da\0ta")).toEqual(writeChart(lineChart(), "Data"))
 })

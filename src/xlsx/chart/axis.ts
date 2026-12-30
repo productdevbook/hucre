@@ -17,16 +17,15 @@ import type {
 } from "../../_types"
 import type { CloneChartOptions } from "../chart-clone"
 import type { XmlElement } from "../../xml/parser"
-import { normalizeBoolFlag, normalizeFontFamily } from "./text"
+import { normalizeBoolFlag, normalizeFontFamily, resolveParagraphDefRPr } from "./text"
 import {
-  parseTitleStyle,
-  parseTitle,
+  readTitle,
   parseOverlay,
   cloneRun,
   cloneTitleStyle,
   buildTitle,
   buildTxPr,
-  parseRun,
+  readRun,
   readRunField,
   parseRotation,
   normalizeTitleRotation,
@@ -44,7 +43,6 @@ import {
   flag,
   integer,
   nonDefault,
-  reader,
   readField,
   readFields,
   resolver,
@@ -81,7 +79,8 @@ const dateAxis = {
   lblOffset: { ...nonDefault(integer(0, 1000, "round"), 100), fallback: 100, order: 2 },
   lblAlgn: { ...nonDefault(choice("ctr", "l", "r"), "ctr"), trim: true, fallback: "ctr", order: 1 },
 } satisfies Fields<ChartAxisInfo>
-const enabled = { ...nonDefault(flag, false), trim: true, fallback: false }
+const trueOnly = nonDefault(flag, false)
+const enabled = { ...trueOnly, trim: true, fallback: false }
 const categoryAxis = {
   ...dateAxis,
   noMultiLvlLbl: { ...enabled, order: 5 },
@@ -113,14 +112,16 @@ export function parseAxisInfo(
   familyDefaultCrossBetween: ChartAxisCrossBetween,
 ): ChartAxisInfo | undefined {
   const out: ChartAxisInfo = {}
-  setDefined(out, "title", parseTitle(axis))
-  parseTitleStyle(axis, out, "axisTitle")
+  readTitle(axis, out, "axisTitle")
   setDefined(out, "gridlines", parseAxisGridlines(axis))
   setDefined(out, "scale", parseAxisScale(axis))
   setDefined(out, "numberFormat", parseAxisNumberFormat(axis))
   readFields(axis, ticks, out)
-  setDefined(out, "labelRotation", parseAxisLabelRotation(axis))
-  parseRun(axis, out, "label")
+  const labels = findChild(axis, "txPr")
+  if (labels) {
+    setDefined(out, "labelRotation", parseRotation(labels))
+    readRun(resolveParagraphDefRPr(labels), out, "label")
+  }
   setDefined(out, "reverse", parseAxisReverse(axis))
   if (axis.local === "catAx") readFields(axis, categoryAxis, out)
   else if (axis.local === "dateAx") readFields(axis, dateAxis, out)
@@ -146,10 +147,8 @@ export function parseAxisTickMark(
   return readField(axis, localName, { ...tick, omit: defaultValue })
 }
 
-export const parseAxisTickLblPos: Reader<ChartAxisTickLabelPosition> = reader(
-  "tickLblPos",
-  ticks.tickLblPos,
-)
+export const parseAxisTickLblPos: Reader<ChartAxisTickLabelPosition> = (el) =>
+  readField(el, "tickLblPos", ticks.tickLblPos)
 export function parseAxisReverse(axis: XmlElement): boolean | undefined {
   const scaling = findChild(axis, "scaling")
   return scaling && findChild(scaling, "orientation")?.attrs.val?.trim() === "maxMin"
@@ -164,14 +163,14 @@ export function parseAxisSkip(
   return readField(axis, localName, skip)
 }
 
-export const parseAxisLblOffset: Reader<number> = reader("lblOffset", dateAxis.lblOffset)
-export const parseAxisLblAlgn: Reader<ChartAxisLabelAlign> = reader("lblAlgn", dateAxis.lblAlgn)
-export const parseAxisNoMultiLvlLbl: Reader<boolean> = reader(
-  "noMultiLvlLbl",
-  categoryAxis.noMultiLvlLbl,
-)
-export const parseAxisAuto: Reader<boolean> = reader("auto", categoryAxis.auto)
-export const parseAxisHidden: Reader<boolean> = reader("hidden", visibility.hidden)
+export const parseAxisLblOffset: Reader<number> = (el) =>
+  readField(el, "lblOffset", dateAxis.lblOffset)
+export const parseAxisLblAlgn: Reader<ChartAxisLabelAlign> = (el) =>
+  readField(el, "lblAlgn", dateAxis.lblAlgn)
+export const parseAxisNoMultiLvlLbl: Reader<boolean> = (el) =>
+  readField(el, "noMultiLvlLbl", categoryAxis.noMultiLvlLbl)
+export const parseAxisAuto: Reader<boolean> = (el) => readField(el, "auto", categoryAxis.auto)
+export const parseAxisHidden: Reader<boolean> = (el) => readField(el, "hidden", visibility.hidden)
 
 export function parseAxisLabelRotation(axis: XmlElement): number | undefined {
   return parseRotation(findChild(axis, "txPr"))
@@ -183,19 +182,17 @@ export function parseAxisTitleOverlay(axis: XmlElement): boolean | undefined {
 }
 
 export const parseAxisLabelFontSize: Reader<number> = (host) =>
-  readRunField(host, "label", (style) => style.fontSize)
-export const parseAxisLabelBold: Reader<boolean> = (host) =>
-  readRunField(host, "label", (style) => style.bold)
-export const parseAxisLabelItalic: Reader<boolean> = (host) =>
-  readRunField(host, "label", (style) => style.italic)
+  readRunField(host, "label", "fontSize")
+export const parseAxisLabelBold: Reader<boolean> = (host) => readRunField(host, "label", "bold")
+export const parseAxisLabelItalic: Reader<boolean> = (host) => readRunField(host, "label", "italic")
 export const parseAxisLabelColor: Reader<ChartColor> = (host) =>
-  readRunField(host, "label", (style) => style.color)
+  readRunField(host, "label", "color")
 export const parseAxisLabelStrike: Reader<boolean> = (host) =>
-  readRunField(host, "label", (style) => style.strikethrough)
+  readRunField(host, "label", "strikethrough")
 export const parseAxisLabelUnderline: Reader<boolean> = (host) =>
-  readRunField(host, "label", (style) => style.underline)
+  readRunField(host, "label", "underline")
 export const parseAxisLabelFontFamily: Reader<string> = (host) =>
-  readRunField(host, "label", (style) => style.fontFamily)
+  readRunField(host, "label", "fontFamily")
 
 type CrossesPair = Pick<ChartAxisInfo, "crosses" | "crossesAt">
 export function parseAxisCrosses(axis: XmlElement): CrossesPair {
@@ -239,10 +236,8 @@ export function parseAxisDispUnits(axis: XmlElement): ChartAxisDispUnits | undef
   return out
 }
 
-export const parseAxisCrossBetween: Reader<ChartAxisCrossBetween> = reader(
-  "crossBetween",
-  crossBetween,
-)
+export const parseAxisCrossBetween: Reader<ChartAxisCrossBetween> = (el) =>
+  readField(el, "crossBetween", crossBetween)
 const decimal = {
   read: (raw: string) => (raw.trim() ? finite(Number(raw)) : undefined),
   normalize: finite,
@@ -289,10 +284,8 @@ export function parseAxisGridlines(axis: XmlElement): ChartAxisGridlines | undef
   return out.major || out.minor ? out : undefined
 }
 
-export const parseAutoTitleDeleted: Reader<boolean> = reader(
-  "autoTitleDeleted",
-  nonDefault(flag, false),
-)
+export const parseAutoTitleDeleted: Reader<boolean> = (el) =>
+  readField(el, "autoTitleDeleted", trueOnly)
 
 type WriteAxis = NonNullable<SheetChart["axes"]>["x"]
 export const AXIS_ID_CAT = 111111111

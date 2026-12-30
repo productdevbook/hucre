@@ -33,7 +33,7 @@ import {
   choice,
   flag,
   integer,
-  reader,
+  readField,
   writeFields,
   type Reader,
 } from "./fields"
@@ -122,13 +122,16 @@ const slice = {
 
 const doughnut = { firstSliceAng: { ...slice.firstSliceAng, fallback: 0 }, ...hole }
 
-export const parseBarGrouping: Reader<ChartBarGrouping> = reader("barGrouping", barGrouping)
-export const parseLineAreaGrouping: Reader<ChartLineAreaGrouping> = reader("lineGrouping", grouping)
-export const parseGapWidth: Reader<number> = reader("gapWidth", gap)
+export const parseBarGrouping: Reader<ChartBarGrouping> = (el) =>
+  readField(el, "barGrouping", barGrouping)
+export const parseLineAreaGrouping: Reader<ChartLineAreaGrouping> = (el) =>
+  readField(el, "lineGrouping", grouping)
+export const parseGapWidth: Reader<number> = (el) => readField(el, "gapWidth", gap)
 export { parseGapWidth as parseUpDownBarsGapWidth }
-export const parseOverlap: Reader<number> = reader("overlap", barOverlap)
-export const parseFirstSliceAng: Reader<number> = reader("firstSliceAng", slice.firstSliceAng)
-export const parseHoleSize: Reader<number> = reader("holeSize", hole.holeSize)
+export const parseOverlap: Reader<number> = (el) => readField(el, "overlap", barOverlap)
+export const parseFirstSliceAng: Reader<number> = (el) =>
+  readField(el, "firstSliceAng", slice.firstSliceAng)
+export const parseHoleSize: Reader<number> = (el) => readField(el, "holeSize", hole.holeSize)
 
 function clampFirstSliceAng(value: unknown) {
   if (typeof value !== "number" || !Number.isFinite(value)) return undefined

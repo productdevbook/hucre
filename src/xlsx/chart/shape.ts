@@ -1,4 +1,4 @@
-import { property } from "./format"
+import { property, cloneFormat } from "./format"
 import type {
   AxisFormatting,
   ChartFormatting,
@@ -108,6 +108,10 @@ export function normalizeChartColor(value: ChartColor | undefined): ChartColor |
   return out
 }
 
+export function cloneColor(value: ChartColor | undefined): ChartColor | undefined {
+  return typeof value === "string" ? value : normalizeChartColor(value)
+}
+
 export function buildColorElement(value: ChartColor): string {
   if (typeof value === "string") {
     return xmlSelfClose("a:srgbClr", { val: value })
@@ -140,33 +144,24 @@ type ShapeKind = "title" | "axisTitle" | "legend" | "plotArea" | "chartSpace" | 
 
 function shapeFields(prefix: ShapeKind) {
   const data = prefix === "data"
-  const fill = property(
-    data ? "fillColor" : `${prefix}FillColor`,
-    parseSolidFill,
-    normalizeChartColor,
-  )
-  const color = property(
-    data ? "borderColor" : `${prefix}BorderColor`,
-    parseSolidFill,
-    normalizeChartColor,
-  )
-  const width = property(
-    data ? "borderWidth" : `${prefix}BorderWidth`,
-    parseLineWidth,
-    clampStrokeWidthPt,
-  )
-  const dash = property(
-    data ? "borderDash" : `${prefix}BorderDash`,
-    parseLineDash,
-    normalizeBorderDash,
-  )
-  const cap = property(data ? "borderCap" : `${prefix}BorderCap`, parseLineCap, normalizeLineCap)
+  const fill = property(data ? "fillColor" : `${prefix}FillColor`, normalizeChartColor)
+  const color = property(data ? "borderColor" : `${prefix}BorderColor`, normalizeChartColor)
+  const width = property(data ? "borderWidth" : `${prefix}BorderWidth`, clampStrokeWidthPt)
+  const dash = property(data ? "borderDash" : `${prefix}BorderDash`, normalizeBorderDash)
+  const cap = property(data ? "borderCap" : `${prefix}BorderCap`, normalizeLineCap)
   const compound = property(
     data ? "borderCompound" : `${prefix}BorderCompound`,
-    parseLineCompound,
     normalizeLineCompound,
   )
-  return { fill, color, width, dash, cap, compound, line: [color, width, dash, cap, compound] }
+  return {
+    fill,
+    color,
+    width,
+    dash,
+    cap,
+    compound,
+    fields: [fill, color, width, dash, cap, compound],
+  }
 }
 
 const shapes = {
@@ -192,16 +187,13 @@ export function normalizeStrictRgb(value: string | undefined): string | undefine
 
 export function parseSolidFill(
   parent: XmlElement,
-  mode: "chart" | "series" | "entry" | "rgb" = "chart",
+  mode: "chart" | "series" = "chart",
 ): ChartColor | undefined {
   const fill = findChild(parent, "solidFill")
   if (!fill) return undefined
   const rgb = findChild(fill, "srgbClr")
   if (rgb)
-    return mode === "series" || mode === "entry"
-      ? normalizeStrictRgb(rgb.attrs.val)
-      : normalizeRgbHex(rgb.attrs.val)
-  if (mode === "rgb" || mode === "entry") return undefined
+    return mode === "series" ? normalizeStrictRgb(rgb.attrs.val) : normalizeRgbHex(rgb.attrs.val)
   const scheme = findChild(fill, "schemeClr")
   return scheme && parseSchemeClr(scheme)
 }
@@ -232,9 +224,14 @@ export function parseShape(parent: XmlElement, out: ShapeFields, kind: ShapeKind
   const spPr = findChild(parent, "spPr")
   if (!spPr) return
   const fields = shapes[kind]
-  fields.fill.parse(spPr, out)
+  setDefined(out, fields.fill.key, parseSolidFill(spPr))
   const line = findChild(spPr, "ln")
-  if (line) for (const field of fields.line) field.parse(line, out)
+  if (!line) return
+  setDefined(out, fields.color.key, parseSolidFill(line))
+  setDefined(out, fields.width.key, parseLineWidth(line))
+  setDefined(out, fields.dash.key, parseLineDash(line))
+  setDefined(out, fields.cap.key, parseLineCap(line))
+  setDefined(out, fields.compound.key, parseLineCompound(line))
 }
 
 export function cloneShape(
@@ -243,9 +240,7 @@ export function cloneShape(
   out: ShapeFields,
   kind: ShapeKind,
 ): void {
-  const fields = shapes[kind]
-  fields.fill.clone(source, override, out)
-  for (const field of fields.line) field.clone(source, override, out)
+  cloneFormat(shapes[kind].fields, source, override, out)
 }
 
 export function buildSolidFill(color: ChartColor): string {

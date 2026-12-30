@@ -24,20 +24,18 @@ export function parseDataTable(plotArea: XmlElement): ChartDataTable | undefined
   return out
 }
 
-export const parseDataTableBold: Reader<boolean> = (host) =>
-  readRunField(host, "table", (style) => style.bold)
-export const parseDataTableItalic: Reader<boolean> = (host) =>
-  readRunField(host, "table", (style) => style.italic)
+export const parseDataTableBold: Reader<boolean> = (host) => readRunField(host, "table", "bold")
+export const parseDataTableItalic: Reader<boolean> = (host) => readRunField(host, "table", "italic")
 export const parseDataTableUnderline: Reader<boolean> = (host) =>
-  readRunField(host, "table", (style) => style.underline)
+  readRunField(host, "table", "underline")
 export const parseDataTableStrikethrough: Reader<boolean> = (host) =>
-  readRunField(host, "table", (style) => style.strikethrough)
+  readRunField(host, "table", "strikethrough")
 export const parseDataTableFontFamily: Reader<string> = (host) =>
-  readRunField(host, "table", (style) => style.fontFamily)
+  readRunField(host, "table", "fontFamily")
 export const parseDataTableFontColor: Reader<ChartColor> = (host) =>
-  readRunField(host, "table", (style) => style.color)
+  readRunField(host, "table", "color")
 export const parseDataTableFontSize: Reader<number> = (host) =>
-  readRunField(host, "table", (style) => style.fontSize)
+  readRunField(host, "table", "fontSize")
 
 export function parseDataTableFlag(dTable: XmlElement, local: string): boolean | undefined {
   return readBoolVal(findChild(dTable, local)?.attrs.val)

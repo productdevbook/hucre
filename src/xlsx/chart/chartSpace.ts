@@ -1,18 +1,10 @@
+import { setDefined } from "./shape"
 import type { Chart, ChartProtection, SheetChart } from "./types"
 import type { CloneChartOptions } from "../chart-clone"
 import type { XmlElement } from "../../xml/parser"
 import { xmlElement } from "../../xml/writer"
-import {
-  choice,
-  cloneFields,
-  flag,
-  integer,
-  readFields,
-  writeFields,
-  xmlOrder,
-  type Fields,
-} from "./fields"
-import { applyOverride, findChild } from "./util"
+import { choice, flag, integer, readFields, writeFields, xmlOrder, type Fields } from "./fields"
+import { chartText, applyOverride, findChild } from "./util"
 
 function language(value: unknown) {
   return typeof value === "string" && /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(value)
@@ -20,15 +12,19 @@ function language(value: unknown) {
     : undefined
 }
 
-const visible = { ...flag, omit: true, fallback: true, raw: true }
+const visible = { ...flag, omit: true, fallback: true }
 const blanks = {
-  dispBlanksAs: { ...choice("gap", "zero", "span"), omit: "gap", fallback: "gap", raw: true },
+  dispBlanksAs: { ...choice("gap", "zero", "span"), omit: "gap", fallback: "gap" },
 } satisfies Fields<Chart>
 const display = { plotVisOnly: { ...visible, order: -1 }, showDLblsOverMax: visible }
 const space = {
-  roundedCorners: { ...flag, omit: false, fallback: false, raw: true, order: 3 },
-  style: { ...integer(1, 48), raw: true, order: 4 },
-  lang: { read: language, normalize: language, raw: true, order: 2 },
+  roundedCorners: { ...flag, omit: false, fallback: false, order: 3 },
+  style: { ...integer(1, 48), order: 4 },
+  lang: {
+    read: language,
+    normalize: (v: unknown) => (typeof v === "string" ? language(chartText(v)) : undefined),
+    order: 2,
+  },
   date1904: {
     ...flag,
     omit: false,
@@ -74,9 +70,16 @@ export function cloneChartSettings(
   options: CloneChartOptions,
   out: SheetChart,
 ): void {
-  cloneFields(blanks, source, options, out)
-  const vary = applyOverride(source.varyColors, options.varyColors)
-  if (vary !== undefined) out.varyColors = vary
-  cloneFields(display, source, options, out)
-  cloneFields(space, source, options, out)
+  setDefined(out, "dispBlanksAs", applyOverride(source.dispBlanksAs, options.dispBlanksAs))
+  setDefined(out, "varyColors", applyOverride(source.varyColors, options.varyColors))
+  setDefined(out, "plotVisOnly", applyOverride(source.plotVisOnly, options.plotVisOnly))
+  setDefined(
+    out,
+    "showDLblsOverMax",
+    applyOverride(source.showDLblsOverMax, options.showDLblsOverMax),
+  )
+  setDefined(out, "roundedCorners", applyOverride(source.roundedCorners, options.roundedCorners))
+  setDefined(out, "style", applyOverride(source.style, options.style))
+  setDefined(out, "lang", applyOverride(source.lang, options.lang))
+  if (applyOverride(source.date1904, options.date1904) === true) out.date1904 = true
 }

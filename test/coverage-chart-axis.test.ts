@@ -1704,7 +1704,7 @@ describe("parseLegendEntries", () => {
     }
   })
 
-  it("skips an <a:solidFill> that carries no <a:srgbClr>", () => {
+  it("reads theme colors in legend entries and rejects unknown slots", () => {
     const entries = parseLegendEntries(
       legend(
         '<c:legendEntry><c:idx val="0"/><c:txPr><a:p><a:pPr><a:defRPr>' +
@@ -1712,7 +1712,15 @@ describe("parseLegendEntries", () => {
           "</a:pPr></a:p></c:txPr></c:legendEntry>",
       ),
     )
-    expect(entries?.[0].color).toBeUndefined()
+    expect(entries?.[0].color).toEqual({ theme: "tx1" })
+    const invalid = parseLegendEntries(
+      legend(
+        '<c:legendEntry><c:idx val="0"/><c:txPr><a:p><a:pPr><a:defRPr>' +
+          '<a:solidFill><a:schemeClr val="tx9"/></a:solidFill></a:defRPr>' +
+          "</a:pPr></a:p></c:txPr></c:legendEntry>",
+      ),
+    )
+    expect(invalid?.[0].color).toBeUndefined()
   })
 })
 

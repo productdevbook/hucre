@@ -18,14 +18,14 @@ import {
   parseLineDash,
   setDefined,
   buildSpPr,
-  normalizeRgbHex,
+  cloneColor,
+  normalizeChartColor,
 } from "./shape"
 import { readChildText } from "../../xml/tree"
 import { escapeXmlText, findChild, formulaText } from "./util"
 import {
   chartValue,
   choices,
-  cloneFields,
   finite,
   resolver,
   type Override,
@@ -89,15 +89,14 @@ function positive(value: unknown): number | undefined {
 }
 
 const explosionRange = integer(0, 400, "clamp")
-const explosion: Codec<number> & { clone: typeof finite } = {
+const explosion: Codec<number> = {
   read: (raw: string) => positive(Math.round(Number.parseFloat(raw))),
   normalize: (value: unknown) => positive(explosionRange.normalize(value)),
-  clone: positive,
 }
 
 export const explosionFields: { explosion: typeof explosion } = { explosion }
 const pointFields = {
-  explosion: { ...explosion, clone: finite, order: 1 },
+  explosion: { ...explosion, order: 1 },
   bubble3D: { ...seriesFlag, fallback: false },
 } satisfies Fields<ChartDataPoint>
 const pointXml = xmlOrder(pointFields)
@@ -120,28 +119,37 @@ export function parseBubbleSizeRef(ser: XmlElement): string | undefined {
   return formulaText(findChild(ser, "bubbleSize"))
 }
 
-export function parseDataPoints(ser: XmlElement): ChartDataPoint[] | undefined {
-  const out: ChartDataPoint[] = []
+function readChildren<T>(ser: XmlElement, tag: string, read: (child: XmlElement) => T | undefined) {
+  const out: T[] = []
   for (const child of ser.children) {
-    if (typeof child === "string" || child.local !== "dPt") continue
-    const idx = Number.parseInt(findChild(child, "idx")?.attrs.val ?? "", 10)
-    if (!Number.isFinite(idx) || idx < 0) continue
-    const dp: ChartDataPoint = { idx }
-    readFields(child, pointFields, dp)
-    const spPr = findChild(child, "spPr")
-    if (spPr) {
-      setDefined(dp, "fillColor", parseSolidFill(spPr, "rgb"))
-      const line = findChild(spPr, "ln")
-      if (line) {
-        setDefined(dp, "borderColor", parseSolidFill(line, "rgb"))
-        setDefined(dp, "borderWidth", parseLineWidth(line))
-        setDefined(dp, "borderDash", parseLineDash(line))
-      }
-    }
-    setDefined(dp, "marker", parseMarker(child))
-    out.push(dp)
+    if (typeof child === "string" || child.local !== tag) continue
+    const item = read(child)
+    if (item) out.push(item)
   }
-  return out.length > 0 ? out : undefined
+  return out.length ? out : undefined
+}
+
+export function parseDataPoints(ser: XmlElement): ChartDataPoint[] | undefined {
+  return readChildren(ser, "dPt", readDataPoint)
+}
+
+export function readDataPoint(child: XmlElement): ChartDataPoint | undefined {
+  const idx = Number.parseInt(findChild(child, "idx")?.attrs.val ?? "", 10)
+  if (!Number.isFinite(idx) || idx < 0) return undefined
+  const dp: ChartDataPoint = { idx }
+  readFields(child, pointFields, dp)
+  const spPr = findChild(child, "spPr")
+  if (spPr) {
+    setDefined(dp, "fillColor", parseSolidFill(spPr))
+    const line = findChild(spPr, "ln")
+    if (line) {
+      setDefined(dp, "borderColor", parseSolidFill(line))
+      setDefined(dp, "borderWidth", parseLineWidth(line))
+      setDefined(dp, "borderDash", parseLineDash(line))
+    }
+  }
+  setDefined(dp, "marker", parseMarker(child))
+  return dp
 }
 
 type SeriesLine = Pick<ChartTrendline, "lineColor" | "lineWidth" | "lineDash">
@@ -150,21 +158,21 @@ function parseSeriesLine(parent: XmlElement, out: SeriesLine): void {
   const spPr = findChild(parent, "spPr")
   const line = spPr && findChild(spPr, "ln")
   if (!line) return
-  setDefined(out, "lineColor", parseSolidFill(line, "rgb"))
+  setDefined(out, "lineColor", parseSolidFill(line))
   setDefined(out, "lineWidth", parseLineWidth(line))
   setDefined(out, "lineDash", parseLineDash(line))
 }
 
 function buildSeriesLine(style: SeriesLine): string | undefined {
   return buildSpPr({
-    color: normalizeRgbHex(style.lineColor),
+    color: normalizeChartColor(style.lineColor),
     width: style.lineWidth,
     dash: style.lineDash,
   })
 }
 
 function cloneSeriesLine(source: SeriesLine, out: SeriesLine): void {
-  if (typeof source.lineColor === "string") out.lineColor = source.lineColor
+  setDefined(out, "lineColor", cloneColor(source.lineColor))
   if (Number.isFinite(source.lineWidth)) out.lineWidth = source.lineWidth
   if (typeof source.lineDash === "string") out.lineDash = source.lineDash
 }
@@ -183,8 +191,8 @@ export function buildDataPoints(
     if (markerXml) children.push(markerXml)
     writeFields(children, pointXml, isPieFamily ? dp : { bubble3D: dp.bubble3D })
     const shape = buildSpPr({
-      fill: normalizeRgbHex(dp.fillColor),
-      color: normalizeRgbHex(dp.borderColor),
+      fill: normalizeChartColor(dp.fillColor),
+      color: normalizeChartColor(dp.borderColor),
       width: dp.borderWidth,
       dash: dp.borderDash,
     })
@@ -196,9 +204,10 @@ export function buildDataPoints(
 
 export function cloneDataPoint(dp: ChartDataPoint): ChartDataPoint {
   const out: ChartDataPoint = { idx: dp.idx }
-  cloneFields(pointFields, dp, undefined, out)
-  if (typeof dp.fillColor === "string") out.fillColor = dp.fillColor
-  if (typeof dp.borderColor === "string") out.borderColor = dp.borderColor
+  if (Number.isFinite(dp.explosion)) out.explosion = dp.explosion
+  if (dp.bubble3D === true) out.bubble3D = true
+  setDefined(out, "fillColor", cloneColor(dp.fillColor))
+  setDefined(out, "borderColor", cloneColor(dp.borderColor))
   if (Number.isFinite(dp.borderWidth)) out.borderWidth = dp.borderWidth
   if (typeof dp.borderDash === "string") out.borderDash = dp.borderDash
   if (dp.marker) setDefined(out, "marker", cloneMarker(dp.marker))
@@ -229,7 +238,6 @@ function trendCount(min: number, max: number) {
       const n = Math.round(Number.parseFloat(raw))
       return n >= min && n <= max ? n : undefined
     },
-    clone: finite,
   }
 }
 
@@ -247,19 +255,18 @@ const trendFields = { ...poly, ...movingAvg, ...forecasts }
 const forecastXml = xmlOrder(forecasts)
 
 export function parseTrendlines(ser: XmlElement): ChartTrendline[] | undefined {
-  const out: ChartTrendline[] = []
-  for (const child of ser.children) {
-    if (typeof child === "string" || child.local !== "trendline") continue
-    const type = readField(child, "type", trendType)
-    if (!type) continue
-    const t: ChartTrendline = { type }
-    const name = readChildText(child, "name").trim()
-    if (name) t.name = name
-    readFields(child, trendFields, t)
-    parseSeriesLine(child, t)
-    out.push(t)
-  }
-  return out.length ? out : undefined
+  return readChildren(ser, "trendline", readTrendline)
+}
+
+export function readTrendline(child: XmlElement): ChartTrendline | undefined {
+  const type = readField(child, "type", trendType)
+  if (!type) return undefined
+  const t: ChartTrendline = { type }
+  const name = readChildText(child, "name").trim()
+  if (name) t.name = name
+  readFields(child, trendFields, t)
+  parseSeriesLine(child, t)
+  return t
 }
 
 export function buildTrendline(t: ChartTrendline): string | undefined {
@@ -287,7 +294,13 @@ export function cloneTrendline(t: ChartTrendline): ChartTrendline | undefined {
   if (!type) return undefined
   const out: ChartTrendline = { type }
   if (typeof t.name === "string" && t.name.length > 0) out.name = t.name
-  cloneFields(trendFields, t, undefined, out)
+  if (Number.isFinite(t.order)) out.order = t.order
+  if (Number.isFinite(t.period)) out.period = t.period
+  if (Number.isFinite(t.forward)) out.forward = t.forward
+  if (Number.isFinite(t.backward)) out.backward = t.backward
+  if (Number.isFinite(t.intercept)) out.intercept = t.intercept
+  if (t.dispEquation === true) out.dispEquation = true
+  if (t.dispRSquared === true) out.dispRSquared = true
   cloneSeriesLine(t, out)
   return out
 }
@@ -320,16 +333,15 @@ function validErrors(eb: Partial<ChartErrorBars>): eb is ChartErrorBars {
 }
 
 export function parseErrorBars(ser: XmlElement): ChartErrorBars[] | undefined {
-  const out: ChartErrorBars[] = []
-  for (const child of ser.children) {
-    if (typeof child === "string" || child.local !== "errBars") continue
-    const eb: Partial<ChartErrorBars> = {}
-    readFields(child, allErrorFields, eb)
-    if (!validErrors(eb)) continue
-    parseSeriesLine(child, eb)
-    out.push(eb)
-  }
-  return out.length ? out : undefined
+  return readChildren(ser, "errBars", readErrorBars)
+}
+
+export function readErrorBars(child: XmlElement): ChartErrorBars | undefined {
+  const eb: Partial<ChartErrorBars> = {}
+  readFields(child, allErrorFields, eb)
+  if (!validErrors(eb)) return undefined
+  parseSeriesLine(child, eb)
+  return eb
 }
 
 export function buildErrorBars(eb: ChartErrorBars): string | undefined {
@@ -348,9 +360,10 @@ export function buildAllErrorBars(arr: ChartErrorBars[] | undefined): string[] {
 }
 
 export function cloneErrorBars(eb: ChartErrorBars): ChartErrorBars | undefined {
-  const out: Partial<ChartErrorBars> = {}
-  cloneFields(allErrorFields, eb, undefined, out)
-  if (!validErrors(out)) return undefined
+  if (!validErrors(eb)) return undefined
+  const out: ChartErrorBars = { direction: eb.direction, type: eb.type, valType: eb.valType }
+  if (Number.isFinite(eb.value)) out.value = eb.value
+  if (eb.noEndCap === true) out.noEndCap = true
   cloneSeriesLine(eb, out)
   return out
 }

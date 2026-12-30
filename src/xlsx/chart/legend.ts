@@ -1,5 +1,6 @@
 import { type Reader, chartValue } from "./fields"
 import type {
+  Chart,
   ChartBorderDash,
   ChartColor,
   ChartLegendEntry,
@@ -11,7 +12,7 @@ import type {
 } from "../../_types"
 import type { XmlElement } from "../../xml/parser"
 import { xmlElement } from "../../xml/writer"
-import { parseShape, buildShape } from "./shape"
+import { parseShape, buildShape, setDefined } from "./shape"
 import { buildManualLayout, normalizeManualLayout, parseManualLayout } from "./layout"
 import { findChild, readBoolVal } from "./util"
 import { parseOverlay, parseRun, readRunField, buildTxPr, cloneRun } from "./title"
@@ -32,9 +33,26 @@ const positions = new Map<ChartLegendPosition, LegendPos>([
 const positionNames = new Map<string, ChartLegendPosition>()
 for (const [name, token] of positions) positionNames.set(token, name)
 
+export function readLegend(chartEl: XmlElement, out: Chart): void {
+  const legend = findChild(chartEl, "legend")
+  if (!legend) return
+  const position = legendPosition(legend)
+  if (position === undefined) return
+  out.legend = position
+  if (position === false) return
+  setDefined(out, "legendOverlay", parseOverlay(legend))
+  setDefined(out, "legendEntries", legendEntries(legend))
+  parseRun(legend, out, "legend")
+  setDefined(out, "legendLayout", parseManualLayout(legend))
+  parseShape(legend, out, "legend")
+}
+
 export function parseLegend(chartEl: XmlElement): false | ChartLegendPosition | undefined {
   const legend = findChild(chartEl, "legend")
-  if (!legend) return undefined
+  return legend && legendPosition(legend)
+}
+
+function legendPosition(legend: XmlElement) {
   const del = findChild(legend, "delete")
   if (del && readBoolVal(del.attrs.val) === true) return false
   return positionNames.get(findChild(legend, "legendPos")?.attrs.val ?? "r")
@@ -47,9 +65,12 @@ export function parseLegendOverlay(chartEl: XmlElement): boolean | undefined {
 
 export function parseLegendEntries(chartEl: XmlElement): ChartLegendEntry[] | undefined {
   const legend = findChild(chartEl, "legend")
-  if (!legend) return undefined
-  const seen = new Set<number>()
-  const out: ChartLegendEntry[] = []
+  return legend && legendEntries(legend)
+}
+
+function legendEntries(legend: XmlElement) {
+  let seen: Set<number> | undefined
+  let out: ChartLegendEntry[] | undefined
   for (const child of legend.children) {
     if (typeof child === "string" || child.local !== "legendEntry") continue
     const idxEl = findChild(child, "idx")
@@ -58,31 +79,31 @@ export function parseLegendEntries(chartEl: XmlElement): ChartLegendEntry[] | un
     if (typeof raw !== "string") continue
     const idx = Number.parseInt(raw, 10)
     if (!Number.isFinite(idx) || idx < 0) continue
+    seen ??= new Set()
     if (seen.has(idx)) continue
     seen.add(idx)
     const deleteEl = findChild(child, "delete")
     const deleteFlag = deleteEl !== undefined ? readBoolVal(deleteEl.attrs.val) === true : false
     const entry: ChartLegendEntry = { idx, delete: deleteFlag }
     parseRun(child, entry, "entry")
+    out ??= []
     out.push(entry)
   }
-  return out.length ? out : undefined
+  return out
 }
 
 export const parseLegendFontSize: Reader<number> = (host) =>
-  readRunField(host, "legend", (style) => style.fontSize)
-export const parseLegendBold: Reader<boolean> = (host) =>
-  readRunField(host, "legend", (style) => style.bold)
-export const parseLegendItalic: Reader<boolean> = (host) =>
-  readRunField(host, "legend", (style) => style.italic)
+  readRunField(host, "legend", "fontSize")
+export const parseLegendBold: Reader<boolean> = (host) => readRunField(host, "legend", "bold")
+export const parseLegendItalic: Reader<boolean> = (host) => readRunField(host, "legend", "italic")
 export const parseLegendUnderline: Reader<boolean> = (host) =>
-  readRunField(host, "legend", (style) => style.underline)
+  readRunField(host, "legend", "underline")
 export const parseLegendStrikethrough: Reader<boolean> = (host) =>
-  readRunField(host, "legend", (style) => style.strikethrough)
+  readRunField(host, "legend", "strikethrough")
 export const parseLegendFontColor: Reader<ChartColor> = (host) =>
-  readRunField(host, "legend", (style) => style.color)
+  readRunField(host, "legend", "color")
 export const parseLegendFontFamily: Reader<string> = (host) =>
-  readRunField(host, "legend", (style) => style.fontFamily)
+  readRunField(host, "legend", "fontFamily")
 
 export function parseLegendLayout(chartEl: XmlElement): ChartManualLayout | undefined {
   const legend = findChild(chartEl, "legend")
@@ -90,23 +111,24 @@ export function parseLegendLayout(chartEl: XmlElement): ChartManualLayout | unde
   return parseManualLayout(legend)
 }
 
-function legendShape<K extends keyof SheetChart>(key: K) {
-  return (chart: XmlElement) => {
-    const legend = findChild(chart, "legend")
-    if (!legend) return undefined
-    const out: Partial<SheetChart> = {}
-    parseShape(legend, out, "legend")
-    return out[key]
-  }
+function legendShape(chart: XmlElement) {
+  const legend = findChild(chart, "legend")
+  if (!legend) return undefined
+  const out: Partial<SheetChart> = {}
+  parseShape(legend, out, "legend")
+  return out
 }
 
-export const parseLegendFillColor: Reader<ChartColor> = legendShape("legendFillColor")
-export const parseLegendBorderColor: Reader<ChartColor> = legendShape("legendBorderColor")
-export const parseLegendBorderWidth: Reader<number> = legendShape("legendBorderWidth")
-export const parseLegendBorderDash: Reader<ChartBorderDash> = legendShape("legendBorderDash")
-export const parseLegendBorderCap: Reader<ChartLineCap> = legendShape("legendBorderCap")
-export const parseLegendBorderCompound: Reader<ChartLineCompound> =
-  legendShape("legendBorderCompound")
+export const parseLegendFillColor: Reader<ChartColor> = (host) => legendShape(host)?.legendFillColor
+export const parseLegendBorderColor: Reader<ChartColor> = (host) =>
+  legendShape(host)?.legendBorderColor
+export const parseLegendBorderWidth: Reader<number> = (host) => legendShape(host)?.legendBorderWidth
+export const parseLegendBorderDash: Reader<ChartBorderDash> = (host) =>
+  legendShape(host)?.legendBorderDash
+export const parseLegendBorderCap: Reader<ChartLineCap> = (host) =>
+  legendShape(host)?.legendBorderCap
+export const parseLegendBorderCompound: Reader<ChartLineCompound> = (host) =>
+  legendShape(host)?.legendBorderCompound
 
 export function resolveLegendPosition(chart: SheetChart): LegendPos | null {
   if (chart.legend === false) return null

@@ -17,7 +17,7 @@ export function resolveTitleDefRPr(host: XmlElement): XmlElement | undefined {
   return resolveParagraphDefRPr(rich)
 }
 
-function resolveParagraphDefRPr(body: XmlElement): XmlElement | undefined {
+export function resolveParagraphDefRPr(body: XmlElement): XmlElement | undefined {
   const p = findChild(body, "p")
   if (!p) return undefined
   const pPr = findChild(p, "pPr")

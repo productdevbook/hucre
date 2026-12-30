@@ -1,3 +1,4 @@
+import { dropIllegalXmlChars } from "../../xml/writer"
 import type { XmlElement } from "../../xml/parser"
 import { findChild } from "../../xml/tree"
 
@@ -82,6 +83,12 @@ export function applyOverride<T>(
   return override
 }
 
+export function chartText(text: string): string {
+  // Untyped callers pass numbers, which need no cleaning.
+  if (typeof text !== "string") return text
+  return dropIllegalXmlChars(text.isWellFormed() ? text : text.replace(/[\uD800-\uDFFF]/gu, ""))
+}
+
 export function escapeXmlText(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+  return chartText(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
 }

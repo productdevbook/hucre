@@ -4,8 +4,8 @@ import { parseXml } from "../xml/parser"
 import { readChartSettings } from "./chart/chartSpace"
 import { parseShape, setDefined } from "./chart/shape"
 import { wallFields, parseThickness, parseView3D } from "./chart/walls"
-import { parseTitle, parseTitleStyle, parseRun } from "./chart/title"
-import { parseLegend, parseLegendEntries, parseLegendOverlay } from "./chart/legend"
+import { readTitle } from "./chart/title"
+import { readLegend } from "./chart/legend"
 import { parseDataTable } from "./chart/dataTable"
 import { parseSeries } from "./chart/series"
 import { parseAutoTitleDeleted } from "./chart/axis"
@@ -38,8 +38,7 @@ export function parseChart(xml: string): Chart | undefined {
   const chartEl = findChild(chartSpace, "chart")
   const out: Chart = { kinds: [], seriesCount: 0 }
   if (!chartEl) return out
-  setDefined(out, "title", parseTitle(chartEl))
-  parseTitleStyle(chartEl, out, "title")
+  readTitle(chartEl, out, "title")
   setDefined(out, "autoTitleDeleted", parseAutoTitleDeleted(chartEl))
   const plotArea = findChild(chartEl, "plotArea")
   if (plotArea) {
@@ -67,19 +66,7 @@ export function parseChart(xml: string): Chart | undefined {
     setDefined(out, "plotAreaLayout", parseManualLayout(plotArea))
     parseShape(plotArea, out, "plotArea")
   }
-  const legend = parseLegend(chartEl)
-  setDefined(out, "legend", legend)
-  if (legend !== undefined && legend !== false) {
-    setDefined(out, "legendOverlay", parseLegendOverlay(chartEl))
-    setDefined(out, "legendEntries", parseLegendEntries(chartEl))
-
-    const el = findChild(chartEl, "legend")
-    if (el) {
-      parseRun(el, out, "legend")
-      setDefined(out, "legendLayout", parseManualLayout(el))
-      parseShape(el, out, "legend")
-    }
-  }
+  readLegend(chartEl, out)
   readChartSettings(chartEl, chartSpace, out)
   setDefined(out, "view3D", parseView3D(chartEl))
   for (const { wall, key } of wallFields) setDefined(out, key, parseThickness(chartEl, wall))
