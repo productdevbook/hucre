@@ -2,122 +2,34 @@
 // Parses xl/commentsN.xml into a map of cell references to CellComment.
 
 import type { CellComment } from "../_types"
-import { parseSax } from "../xml/parser"
+import { createTreeBuilder, decodeOoxmlEscapes, parseSax } from "../xml/parser"
+import { findChild } from "../xml/tree"
+import { parseSiElement } from "./shared-strings"
 
-/**
- * Parse xl/commentsN.xml and return a map of cell reference (e.g. "A1")
- * to CellComment objects.
- */
+/** Parse `xl/comments{N}.xml` into a map keyed by cell reference. */
 export function parseComments(xml: string): Map<string, CellComment> {
   const comments = new Map<string, CellComment>()
   const authors: string[] = []
-
-  // SAX parsing state
-  let inAuthors = false
-  let inAuthor = false
-  let inCommentList = false
-  let inComment = false
-  let inText = false
-  let _inR = false
-  let inT = false
-
-  let authorText = ""
-  let currentRef = ""
-  let currentAuthorId = -1
-  let currentText = ""
-
-  parseSax(xml, {
-    onOpenTag(tag, attrs) {
-      const local = tag.includes(":") ? tag.slice(tag.indexOf(":") + 1) : tag
-
-      switch (local) {
-        case "authors":
-          inAuthors = true
-          break
-        case "author":
-          if (inAuthors) {
-            inAuthor = true
-            authorText = ""
-          }
-          break
-        case "commentList":
-          inCommentList = true
-          break
-        case "comment":
-          if (inCommentList) {
-            inComment = true
-            currentRef = attrs["ref"] ?? ""
-            currentAuthorId = attrs["authorId"] ? Number(attrs["authorId"]) : -1
-            currentText = ""
-          }
-          break
-        case "text":
-          if (inComment) {
-            inText = true
-          }
-          break
-        case "r":
-          if (inText) {
-            _inR = true
-          }
-          break
-        case "t":
-          if (inText) {
-            inT = true
-          }
-          break
-      }
-    },
-
-    onText(text) {
-      if (inAuthor) {
-        authorText += text
-      } else if (inT) {
-        currentText += text
-      }
-    },
-
-    onCloseTag(tag) {
-      const local = tag.includes(":") ? tag.slice(tag.indexOf(":") + 1) : tag
-
-      switch (local) {
-        case "authors":
-          inAuthors = false
-          break
-        case "author":
-          if (inAuthor) {
-            authors.push(authorText)
-            inAuthor = false
-          }
-          break
-        case "commentList":
-          inCommentList = false
-          break
-        case "comment":
-          if (inComment && currentRef) {
-            const comment: CellComment = { text: currentText }
-            if (currentAuthorId >= 0 && currentAuthorId < authors.length) {
-              const authorName = authors[currentAuthorId]
-              if (authorName) {
-                comment.author = authorName
-              }
-            }
-            comments.set(currentRef, comment)
-            inComment = false
-          }
-          break
-        case "text":
-          inText = false
-          break
-        case "r":
-          _inR = false
-          break
-        case "t":
-          inT = false
-          break
-      }
-    },
+  const authorIds: [CellComment, number][] = []
+  const builder = createTreeBuilder((el, ancestors) => {
+    const parent = ancestors.at(-1)!.local
+    if (el.local === "author" && parent === "authors") {
+      authors.push(decodeOoxmlEscapes(el.text ?? ""))
+      return true
+    }
+    if (el.local !== "comment" || parent !== "commentList") return false
+    if (!el.attrs.ref) return true
+    const body = findChild(el, "text")
+    const entry = body ? parseSiElement(body) : ""
+    const comment: CellComment = { text: typeof entry === "string" ? entry : entry.text }
+    if (typeof entry !== "string" && entry.richText?.some((run) => run.font))
+      comment.richText = entry.richText
+    if (el.attrs.authorId) authorIds.push([comment, Number(el.attrs.authorId)])
+    comments.set(el.attrs.ref, comment)
+    return true
   })
-
+  parseSax(xml, builder.handlers)
+  builder.finish()
+  for (const [comment, id] of authorIds) if (authors[id]) comment.author = authors[id]
   return comments
 }

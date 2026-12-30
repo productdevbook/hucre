@@ -39,11 +39,7 @@ const OLE2_MAGIC = Object.freeze([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1
  * leading bytes (plain ZIP archives, XML, etc.).
  */
 export function isOle2Container(data: Uint8Array): boolean {
-  if (data.length < OLE2_MAGIC.length) return false
-  for (let i = 0; i < OLE2_MAGIC.length; i++) {
-    if (data[i] !== OLE2_MAGIC[i]) return false
-  }
-  return true
+  return OLE2_MAGIC.every((byte, i) => data[i] === byte)
 }
 
 /**
@@ -97,7 +93,6 @@ export async function bufferReadableStream(
       }
     }
 
-    if (chunks.length === 0) return new Uint8Array(0)
     if (chunks.length === 1) return chunks[0]!
 
     const result = new Uint8Array(totalLen)
@@ -108,13 +103,8 @@ export async function bufferReadableStream(
     }
     return result
   } finally {
-    // Cancelling a stream that already ended is a no-op; cancelling one we
-    // abandoned mid-read is the whole point.
-    try {
-      await reader.cancel()
-    } catch {
-      // The source is already errored / closed — nothing left to release.
-    }
+    // A tee'd branch's cancel() settles only once its sibling cancels or ends.
+    reader.cancel().catch(() => {})
     try {
       reader.releaseLock()
     } catch {
@@ -123,17 +113,9 @@ export async function bufferReadableStream(
   }
 }
 
-/**
- * Detect whether a value is a ReadableStream of bytes. Avoids relying on
- * `instanceof ReadableStream` so the check works across realms (Node
- * worker threads, browser iframes, undici, etc.) where multiple
- * `ReadableStream` constructors may exist.
- */
-function isReadableStream(value: unknown): value is ReadableStream<Uint8Array> {
+export function isUint8Array(value: unknown): value is Uint8Array {
   return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as ReadableStream<Uint8Array>).getReader === "function"
+    ArrayBuffer.isView(value) && Object.prototype.toString.call(value) === "[object Uint8Array]"
   )
 }
 
@@ -148,9 +130,9 @@ export async function readInputToUint8Array(
   input: ReadInput,
   maxBytes?: number,
 ): Promise<Uint8Array> {
-  if (input instanceof Uint8Array) return input
+  if (isUint8Array(input)) return input
   if (input instanceof ArrayBuffer) return new Uint8Array(input)
-  if (isReadableStream(input)) return bufferReadableStream(input, maxBytes)
+  if (typeof input?.getReader === "function") return bufferReadableStream(input, maxBytes)
   throw new ParseError(
     "Unsupported input type. Expected Uint8Array, ArrayBuffer, or ReadableStream<Uint8Array>.",
   )

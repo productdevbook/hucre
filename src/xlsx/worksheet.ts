@@ -1,8 +1,13 @@
 // ── Worksheet Parser ─────────────────────────────────────────────────
 // Parses xl/worksheets/sheetN.xml into a Sheet object.
 
+import { viewAttributes, type SavedSheetView, type SavedSheetViews } from "./view-state"
+import { isOn } from "../xml/tree"
+import { parseCellRef, parseRangeFilter, parseRange as parseRangeRef } from "../_cell-ref"
+export { parseCellRef } from "../_cell-ref"
 import { readPasswordDigest } from "./password"
 import type {
+  RowDef,
   ReadWarning,
   Sheet,
   Cell,
@@ -30,13 +35,16 @@ import type {
   Sparkline,
   DataTableFormula,
 } from "../_types"
-import type { SharedString } from "./shared-strings"
+import type { StringTableEntry } from "./shared-strings"
+import { applyFontProp } from "./font-reader"
 import type { ParsedStyles } from "./styles"
 import type { Relationship } from "./relationships"
-import { resolveStyle, isDateStyle } from "./styles"
+import { hasStyle, resolveStyle } from "./styles"
+import { AUTO_HEIGHT, CALC_ALWAYS, type Kept } from "../_kept"
 import { cloneCellStyle } from "../_style"
-import { EXCEL_ERRORS, PAPER_SIZE_REVERSE } from "./worksheet-writer"
-import { dateToSerial, serialToDate } from "../_date"
+import { EXCEL_ERRORS, PAPER_SIZE_REVERSE } from "./worksheet-codes"
+import { worksheetBranches } from "./alternate-content"
+import { CellDecoder } from "./cell-decoder"
 import { parseSax, parseSaxStream, decodeOoxmlEscapes, type SaxHandlers } from "../xml/parser"
 import { MAX_CELL_MAP_ENTRIES, MAX_COL_INDEX, MAX_ROW_INDEX, MAX_TOTAL_CELLS } from "../limits"
 import { ParseError } from "../errors"
@@ -110,13 +118,16 @@ export function assertCellMapCapacity(
 // ── Types ────────────────────────────────────────────────────────────
 
 export interface WorksheetContext {
-  sharedStrings: SharedString[]
+  /** Populated only by openXlsx. */
+  views?: SavedSheetViews
+  sharedStrings: StringTableEntry[]
   styles: ParsedStyles | null
   readStyles: boolean
   dateSystem: "1900" | "1904"
   /** Return date-formatted numbers as serials; see ReadOptions.dates. Default `"date"`. */
   dates?: "date" | "serial"
   /** Worksheet-level relationships (from xl/worksheets/_rels/sheetN.xml.rels) */
+  capture?: (handlers: SaxHandlers) => SaxHandlers
   worksheetRels?: Relationship[]
   /** Maximum number of data rows to parse. Default: unlimited */
   maxRows?: number
@@ -158,40 +169,6 @@ function isDynamicArrayCm(raw: string | undefined, ctx: WorksheetContext): boole
   const index = Number(raw)
   if (!Number.isFinite(index) || index <= 0) return false
   return ctx.dynamicArrayCm ? ctx.dynamicArrayCm.has(index) : true
-}
-
-// ── Cell Reference Parsing ───────────────────────────────────────────
-
-/**
- * Parse a cell reference like "A1", "Z1", "AA1", "AZ1", "AAA1"
- * into 0-based { row, col }.
- */
-export function parseCellRef(ref: string): { row: number; col: number } {
-  let i = 0
-  let col = 0
-
-  // Parse column letters
-  while (i < ref.length) {
-    const code = ref.charCodeAt(i)
-    if (code >= 65 && code <= 90) {
-      // A-Z
-      col = col * 26 + (code - 64)
-      i++
-    } else if (code >= 97 && code <= 122) {
-      // a-z
-      col = col * 26 + (code - 96)
-      i++
-    } else {
-      break
-    }
-  }
-
-  col-- // Convert to 0-based
-
-  // Parse row number
-  const row = Number(ref.slice(i)) - 1 // Convert to 0-based
-
-  return { row, col }
 }
 
 /**
@@ -257,7 +234,7 @@ function readDataTableAttrs(attrs: Record<string, string>): DataTableFormula {
   if (attrs["r2"] !== undefined) table.r2 = attrs["r2"]
   for (const key of ["dt2D", "dtr", "del1", "del2"] as const) {
     const raw = attrs[key]
-    if (raw !== undefined) table[key] = raw === "1" || raw === "true"
+    if (raw !== undefined) table[key] = isOn(raw)
   }
   return table
 }
@@ -284,27 +261,6 @@ function clampColumnBound(raw: string | undefined, fallback: number): number {
   return Math.min(truncated, MAX_COL_INDEX + 1)
 }
 
-/**
- * Parse a range reference like "A1:B2" into start and end positions.
- */
-/** An xsd:boolean attribute that is present and true. */
-function isOn(raw: string | undefined): boolean {
-  return raw === "1" || raw === "true"
-}
-
-function parseRangeRef(ref: string): MergeRange {
-  const parts = ref.split(":")
-  const start = parseCellRef(parts[0])
-  const end = parts.length > 1 ? parseCellRef(parts[1]) : start
-
-  return {
-    startRow: start.row,
-    startCol: start.col,
-    endRow: end.row,
-    endCol: end.col,
-  }
-}
-
 // ── SAX-based Worksheet Parser ───────────────────────────────────────
 
 /**
@@ -324,6 +280,7 @@ function worksheetParser(
   name: string,
   ctx: WorksheetContext,
 ): { handlers: SaxHandlers; finish: () => Sheet } {
+  const decoder = new CellDecoder(ctx.sharedStrings, ctx.styles, ctx.dateSystem, ctx.dates)
   const rows: CellValue[][] = []
   const cells = new Map<string, Cell>()
   const merges: MergeRange[] = []
@@ -353,8 +310,8 @@ function worksheetParser(
 
   // Range filter — parse once, use in cell processing
   let rangeFilter: MergeRange | undefined
-  if (ctx.range) {
-    rangeFilter = parseRangeRef(ctx.range)
+  if (ctx.range !== undefined) {
+    rangeFilter = parseRangeFilter(ctx.range)
   }
 
   // Hyperlinks parsed from <hyperlinks> section
@@ -388,6 +345,9 @@ function worksheetParser(
 
   // Sheet view settings (gridlines, zoom, RTL, tab color)
   let sheetView: SheetView | undefined
+  let currentView: SavedSheetView | undefined
+  let inSheetViews = false
+  let primaryView = false
   let inSheetPr = false
   let fitToPageFlag = false
   let outlineProperties: import("../_types").OutlineProperties | undefined
@@ -488,9 +448,11 @@ function worksheetParser(
   // Rich text in inline strings
   let inInlineR = false
   let inInlineRPr = false
-  let inInlineRT = false
+  let inPhonetic = false
 
   // Current cell state
+  let effRow = 0
+  let effCol = 0
   let cellRef = ""
   // Implicit-column tracking for cells lacking an `r` attribute (parity with
   // the streaming reader). Reset at the start of each row.
@@ -504,6 +466,7 @@ function worksheetParser(
   let cellFormulaType = "" // "shared", "array", or ""
   let cellFormulaSi = -1 // shared formula index
   let cellFormulaRef = "" // formula ref range
+  let cellFormulaCa = false
   let cellFormulaCm = false // dynamic array flag
   let cellImageId: string | undefined // in-cell picture, resolved from `vm`
   let cellFormulaDataTable: DataTableFormula | undefined
@@ -534,10 +497,10 @@ function worksheetParser(
             const minCol = clampColumnBound(attrs["min"], 1)
             const maxCol2 = clampColumnBound(attrs["max"], 0)
             const width = attrs["width"] ? Number(attrs["width"]) : undefined
-            const hidden = attrs["hidden"] === "1" || attrs["hidden"] === "true"
+            const hidden = isOn(attrs["hidden"])
             const outlineLevel = attrs["outlineLevel"] ? Number(attrs["outlineLevel"]) : undefined
-            const collapsed = attrs["collapsed"] === "1" || attrs["collapsed"] === "true"
-            const bestFit = attrs["bestFit"] === "1" || attrs["bestFit"] === "true"
+            const collapsed = isOn(attrs["collapsed"])
+            const bestFit = isOn(attrs["bestFit"])
             // `style` is the column's default cell format — the thing that
             // makes a whole column currency, including the cells nobody has
             // typed in. It was read by neither side; see #439 §W.
@@ -560,7 +523,7 @@ function worksheetParser(
                 }
                 if (collapsed) range.collapsed = true
                 if (bestFit) range.autoWidth = true
-                if (columnStyle && Object.keys(columnStyle).length > 0) range.style = columnStyle
+                if (columnStyle && hasStyle(columnStyle)) range.style = columnStyle
                 columnRanges.push(range)
               }
               break
@@ -581,7 +544,7 @@ function worksheetParser(
               }
               if (collapsed) def.collapsed = true
               if (bestFit) def.autoWidth = true
-              if (columnStyle && Object.keys(columnStyle).length > 0) {
+              if (columnStyle && hasStyle(columnStyle)) {
                 // Each column gets its own copy: `columnDefs` is the caller's
                 // to edit, and `resolveStyle` hands out shared records.
                 def.style = cloneCellStyle(columnStyle)
@@ -593,6 +556,11 @@ function worksheetParser(
           }
           break
         case "sheetFormatPr": {
+          if (ctx.views && attrs.baseColWidth !== undefined) {
+            const base = Number(attrs.baseColWidth)
+            if (Number.isInteger(base) && base >= 0 && base <= 0xffffffff)
+              ctx.views.baseColWidth = base
+          }
           const dh = attrs["defaultRowHeight"]
           const dw = attrs["defaultColWidth"]
           // Excel writes 15 whether or not the sheet means anything by it,
@@ -630,10 +598,7 @@ function worksheetParser(
             // used to read `attrs["r"]` again, which is NaN without it, so
             // a height, hidden flag, outline level or format was dropped.
             // Parse row-level attributes: ht, customHeight, hidden
-            if (
-              attrs["ht"] &&
-              (attrs["customHeight"] === "1" || attrs["customHeight"] === "true")
-            ) {
+            if (attrs["ht"] && isOn(attrs["customHeight"])) {
               const rowNum = currentRowNum - 1 // 0-based
               const height = Number(attrs["ht"])
               if (!Number.isNaN(rowNum) && !Number.isNaN(height)) {
@@ -641,8 +606,16 @@ function worksheetParser(
                 existing.height = height
                 rowDefs.set(rowNum, existing)
               }
+            } else if (ctx.views && attrs["ht"]) {
+              const rowNum = currentRowNum - 1
+              const height = Number(attrs["ht"])
+              if (!Number.isNaN(rowNum) && !Number.isNaN(height)) {
+                const existing: Kept<RowDef> = rowDefs.get(rowNum) ?? {}
+                existing[AUTO_HEIGHT] = height
+                rowDefs.set(rowNum, existing)
+              }
             }
-            if (attrs["hidden"] === "1" || attrs["hidden"] === "true") {
+            if (isOn(attrs["hidden"])) {
               const rowNum = currentRowNum - 1
               if (!Number.isNaN(rowNum)) {
                 const existing = rowDefs.get(rowNum) ?? {}
@@ -659,7 +632,7 @@ function worksheetParser(
                 rowDefs.set(rowNum, existing)
               }
             }
-            if (attrs["collapsed"] === "1" || attrs["collapsed"] === "true") {
+            if (isOn(attrs["collapsed"])) {
               const rowNum = currentRowNum - 1
               if (!Number.isNaN(rowNum)) {
                 const existing = rowDefs.get(rowNum) ?? {}
@@ -676,7 +649,7 @@ function worksheetParser(
               ctx.readStyles &&
               ctx.styles &&
               attrs["s"] !== undefined &&
-              (attrs["customFormat"] === "1" || attrs["customFormat"] === "true")
+              isOn(attrs["customFormat"])
             ) {
               const rowNum = currentRowNum - 1
               const styleIndex = Number(attrs["s"])
@@ -695,8 +668,21 @@ function worksheetParser(
           break
         case "c":
           if (inRow) {
-            inCell = true
             cellRef = attrs["r"] ?? ""
+            const pos = cellRef ? parseCellRef(cellRef) : undefined
+            effRow = pos?.row ?? currentRowNum - 1
+            effCol = pos?.col ?? implicitCol
+            // Advance even when skipping. The next cell may have no reference.
+            implicitCol = effCol + 1
+            if (
+              rangeFilter &&
+              (effRow < rangeFilter.startRow ||
+                effRow > rangeFilter.endRow ||
+                effCol < rangeFilter.startCol ||
+                effCol > rangeFilter.endCol)
+            )
+              break
+            inCell = true
             cellType = attrs["t"] ?? ""
             cellStyleIndex = attrs["s"] ? Number(attrs["s"]) : -1
             cellValueText = ""
@@ -705,6 +691,7 @@ function worksheetParser(
             cellFormulaType = ""
             cellFormulaSi = -1
             cellFormulaRef = ""
+            cellFormulaCa = false
             cellFormulaDataTable = undefined
             // `cm` lives on `<c>` (§18.3.1.4) and is a one-based index
             // into xl/metadata.xml's cellMetadata collection, not a
@@ -737,6 +724,7 @@ function worksheetParser(
             if (attrs["ref"]) {
               cellFormulaRef = attrs["ref"]
             }
+            cellFormulaCa = ctx.views !== undefined && isOn(attrs["ca"])
             if (cellFormulaType === "dataTable") {
               cellFormulaDataTable = readDataTableAttrs(attrs)
             }
@@ -751,12 +739,12 @@ function worksheetParser(
         case "is":
           if (inCell) inInlineStr = true
           break
+        case "rPh":
+          // Excel embeds pronunciation hints in their own <t> elements.
+          inPhonetic = true
+          break
         case "t":
-          if (inInlineStr && !inInlineR) {
-            inInlineT = true
-          } else if (inInlineR) {
-            inInlineRT = true
-          }
+          inInlineT = inInlineStr && !inPhonetic
           break
         case "r":
           if (inInlineStr) {
@@ -781,12 +769,10 @@ function worksheetParser(
           if (inSheetPr) {
             const outline: import("../_types").OutlineProperties = {}
             if (attrs["summaryBelow"] !== undefined) {
-              outline.summaryBelow =
-                attrs["summaryBelow"] === "1" || attrs["summaryBelow"] === "true"
+              outline.summaryBelow = isOn(attrs["summaryBelow"])
             }
             if (attrs["summaryRight"] !== undefined) {
-              outline.summaryRight =
-                attrs["summaryRight"] === "1" || attrs["summaryRight"] === "true"
+              outline.summaryRight = isOn(attrs["summaryRight"])
             }
             if (Object.keys(outline).length > 0) outlineProperties = outline
           }
@@ -797,7 +783,7 @@ function worksheetParser(
           // <pageSetup> attributes because the two elements are far apart
           // in the document and either may be absent. See #407.
           if (inSheetPr) {
-            fitToPageFlag = attrs["fitToPage"] === "1" || attrs["fitToPage"] === "true"
+            fitToPageFlag = isOn(attrs["fitToPage"])
           }
           break
         case "tabColor":
@@ -806,9 +792,22 @@ function worksheetParser(
             sheetView.tabColor = parseColorAttrs(attrs)
           }
           break
-        case "sheetView":
-          if (!inSheetData) {
-            if (!sheetView) sheetView = {}
+        case "sheetViews":
+          inSheetViews = !inSheetData
+          break
+        case "sheetView": {
+          if (!inSheetViews) break
+          const id = Number(attrs.workbookViewId ?? 0)
+          primaryView = id === 0
+          if (ctx.views) {
+            currentView = { attrs: viewAttributes(attrs), selections: [] }
+            ctx.views.windows.set(id, currentView)
+          }
+          if (primaryView) {
+            // With duplicate window IDs the last definition wins (§18.3.1.87).
+            sheetView = sheetView?.tabColor ? { tabColor: sheetView.tabColor } : {}
+            freezePane = undefined
+            splitPane = undefined
             if (attrs["showGridLines"] === "0" || attrs["showGridLines"] === "false") {
               sheetView.showGridLines = false
             }
@@ -821,13 +820,20 @@ function worksheetParser(
                 sheetView.zoomScale = zoom
               }
             }
-            if (attrs["rightToLeft"] === "1" || attrs["rightToLeft"] === "true") {
+            if (isOn(attrs["rightToLeft"])) {
               sheetView.rightToLeft = true
             }
           }
           break
+        }
+        case "selection":
+          // CT_SheetView allows one selection per pane, at most four (§A.2).
+          if (currentView && currentView.selections.length < 4)
+            currentView.selections.push(viewAttributes(attrs))
+          break
         case "pane":
-          if (!inSheetData) {
+          if (currentView) currentView.pane = viewAttributes(attrs)
+          if (primaryView) {
             const state = attrs["state"]
             if (state === "frozen" || state === "frozenSplit") {
               // Freeze pane
@@ -838,7 +844,7 @@ function worksheetParser(
                 if (xSplit > 0) freezePane.columns = xSplit
                 if (ySplit > 0) freezePane.rows = ySplit
               }
-            } else if (state === "split") {
+            } else if (state === "split" || state === undefined) {
               // Split pane
               const xSplit = Number(attrs["xSplit"] || "0")
               const ySplit = Number(attrs["ySplit"] || "0")
@@ -1048,10 +1054,10 @@ function worksheetParser(
         case "headerFooter":
           inHeaderFooter = true
           headerFooter = {}
-          if (attrs["differentOddEven"] === "1" || attrs["differentOddEven"] === "true") {
+          if (isOn(attrs["differentOddEven"])) {
             headerFooter.differentOddEven = true
           }
-          if (attrs["differentFirst"] === "1" || attrs["differentFirst"] === "true") {
+          if (isOn(attrs["differentFirst"])) {
             headerFooter.differentFirst = true
           }
           break
@@ -1133,7 +1139,7 @@ function worksheetParser(
             inSparklineGroup = true
             sparklineGroupType = attrs["type"] ?? "line"
             sparklineGroupColor = ""
-            sparklineGroupMarkers = attrs["markers"] === "1" || attrs["markers"] === "true"
+            sparklineGroupMarkers = isOn(attrs["markers"])
           }
           break
         case "colorSeries":
@@ -1174,9 +1180,8 @@ function worksheetParser(
       } else if (inCfFormula) {
         cfFormulaText += text
       } else if (inInlineT) {
-        inlineText += text
-      } else if (inInlineRT) {
-        currentRunText += text
+        if (inInlineR) currentRunText += text
+        else inlineText += text
       } else if (inDvFormula1) {
         dvFormula1Text += text
       } else if (inDvFormula2) {
@@ -1201,6 +1206,13 @@ function worksheetParser(
       const local = tag.includes(":") ? tag.slice(tag.indexOf(":") + 1) : tag
 
       switch (local) {
+        case "sheetViews":
+          inSheetViews = false
+          break
+        case "sheetView":
+          currentView = undefined
+          primaryView = false
+          break
         case "cols":
           inCols = false
           break
@@ -1215,26 +1227,6 @@ function worksheetParser(
           break
         case "c":
           if (inCell) {
-            // Resolve effective row/col. Cells with an `r` attribute use it;
-            // cells without one fall back to implicit position within the row.
-            const effRow = cellRef ? parseCellRef(cellRef).row : currentRowNum - 1
-            const effCol = cellRef ? parseCellRef(cellRef).col : implicitCol
-            // Advance implicit column for the next cell in this row.
-            implicitCol = effCol + 1
-
-            // Skip cells outside the range filter
-            let skipCell = false
-            if (rangeFilter) {
-              if (
-                effRow < rangeFilter.startRow ||
-                effRow > rangeFilter.endRow ||
-                effCol < rangeFilter.startCol ||
-                effCol > rangeFilter.endCol
-              ) {
-                skipCell = true
-              }
-            }
-
             // A cell that will contribute nothing to the model must not
             // extend the sheet — nor allocate the row it sits in.
             //
@@ -1277,8 +1269,11 @@ function worksheetParser(
             const carriesData =
               carriesValue || (ctx.readStyles && effStyleIndex >= 0) || inFormattedRow
 
-            if (!skipCell && carriesData) {
+            if (carriesData) {
               processCell(
+                decoder,
+                effRow,
+                effCol,
                 cellRef,
                 cellType,
                 effStyleIndex,
@@ -1294,13 +1289,15 @@ function worksheetParser(
                 cellFormulaSi,
                 cellFormulaRef,
                 cellFormulaCm,
-                effRow,
-                effCol,
                 inFormattedRow,
                 cellHasValue,
                 cellFormulaDataTable,
                 cellImageId,
               )
+              if (cellFormulaCa) {
+                const cell = cells.get(`${effRow},${effCol}`)
+                if (cell) (cell as Kept<Cell>)[CALC_ALWAYS] = true
+              }
               // Track max dimensions
               if (effRow >= 0 && effCol >= 0) {
                 if (effCol > maxCol) maxCol = effCol
@@ -1325,12 +1322,11 @@ function worksheetParser(
         case "is":
           inInlineStr = false
           break
+        case "rPh":
+          inPhonetic = false
+          break
         case "t":
-          if (inInlineRT) {
-            inInlineRT = false
-          } else if (inInlineT) {
-            inInlineT = false
-          }
+          inInlineT = false
           break
         case "r":
           if (inInlineR) {
@@ -1726,7 +1722,7 @@ function worksheetParser(
     return sheet
   }
 
-  return { handlers, finish }
+  return { handlers: worksheetBranches(handlers), finish }
 }
 
 /**
@@ -1735,7 +1731,7 @@ function worksheetParser(
  */
 export function parseWorksheet(xml: string, name: string, ctx: WorksheetContext): Sheet {
   const { handlers, finish } = worksheetParser(name, ctx)
-  parseSax(xml, handlers)
+  parseSax(xml, ctx.capture?.(handlers) ?? handlers)
   return finish()
 }
 
@@ -1762,7 +1758,7 @@ export async function parseWorksheetStream(
   // `strict` so a truncated part is an error here, as it is for the
   // buffered driver. See `endOfInput` in the parser for why it is not
   // the default.
-  await parseSaxStream(stream, handlers, { strict: true })
+  await parseSaxStream(stream, ctx.capture?.(handlers) ?? handlers, { strict: true })
   return finish()
 }
 
@@ -1791,11 +1787,11 @@ function parseSheetProtectionAttrs(attrs: Record<string, string>): SheetProtecti
   // `sheet` as true, so an element without sheet="1" has to read as false.
   // Left undefined, a digest-only <sheetProtection password objects="1"/>
   // came back out locked under the original password (#622).
-  prot.sheet = attrs["sheet"] === "1" || attrs["sheet"] === "true"
-  if (attrs["objects"] === "1" || attrs["objects"] === "true") {
+  prot.sheet = isOn(attrs["sheet"])
+  if (isOn(attrs["objects"])) {
     prot.objects = true
   }
-  if (attrs["scenarios"] === "1" || attrs["scenarios"] === "true") {
+  if (isOn(attrs["scenarios"])) {
     prot.scenarios = true
   }
 
@@ -1821,7 +1817,7 @@ function parseSheetProtectionAttrs(attrs: Record<string, string>): SheetProtecti
     if (val !== undefined) {
       // "1" or "true" = prohibited → allow = false
       // "0" or "false" = allowed → allow = true
-      ;(prot as Record<string, boolean>)[prop] = !(val === "1" || val === "true")
+      ;(prot as Record<string, boolean>)[prop] = !isOn(val)
     }
   }
 
@@ -1877,13 +1873,13 @@ function buildDataValidation(
   }
 
   // Boolean flags (XLSX uses "1" for true)
-  if (attrs["allowBlank"] === "1" || attrs["allowBlank"] === "true") {
+  if (isOn(attrs["allowBlank"])) {
     dv.allowBlank = true
   }
-  if (attrs["showInputMessage"] === "1" || attrs["showInputMessage"] === "true") {
+  if (isOn(attrs["showInputMessage"])) {
     dv.showInputMessage = true
   }
-  if (attrs["showErrorMessage"] === "1" || attrs["showErrorMessage"] === "true") {
+  if (isOn(attrs["showErrorMessage"])) {
     dv.showErrorMessage = true
   }
 
@@ -1907,7 +1903,7 @@ function buildDataValidation(
       if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
         // Quoted list — parse into values array
         const inner = trimmed.slice(1, -1)
-        dv.values = inner.split(",")
+        dv.values = inner.replaceAll('""', '"').split(",")
       } else {
         // Formula reference (e.g. Sheet2!$A$1:$A$10)
         dv.formula1 = formula1Text
@@ -2001,7 +1997,7 @@ function buildConditionalRule(
   }
 
   // stopIfTrue
-  if (attrs["stopIfTrue"] === "1" || attrs["stopIfTrue"] === "true") {
+  if (isOn(attrs["stopIfTrue"])) {
     rule.stopIfTrue = true
   }
 
@@ -2048,7 +2044,7 @@ function buildConditionalRule(
         value: c.value,
       })),
     }
-    if (isAttrsObj["reverse"] === "1" || isAttrsObj["reverse"] === "true") {
+    if (isOn(isAttrsObj["reverse"])) {
       rule.iconSet.reverse = true
     }
     if (isAttrsObj["showValue"] === "0" || isAttrsObj["showValue"] === "false") {
@@ -2062,6 +2058,9 @@ function buildConditionalRule(
 // ── Cell Processing ──────────────────────────────────────────────────
 
 function processCell(
+  decoder: CellDecoder,
+  row: number,
+  col: number,
   ref: string,
   type: string,
   styleIndex: number,
@@ -2077,24 +2076,11 @@ function processCell(
   formulaSi?: number,
   formulaRef?: string,
   formulaCm?: boolean,
-  fallbackRow?: number,
-  fallbackCol?: number,
   inFormattedRow?: boolean,
   hasValue = true,
   formulaDataTable?: DataTableFormula,
   cellImage?: string,
 ): void {
-  // When the `r` attribute is missing, fall back to implicit row/col position
-  // (parity with the streaming reader).
-  const pos =
-    ref !== ""
-      ? parseCellRef(ref)
-      : fallbackRow !== undefined && fallbackCol !== undefined
-        ? { row: fallbackRow, col: fallbackCol }
-        : null
-  if (!pos) return
-  const { row, col } = pos
-
   // Two different failures, treated differently on purpose — the same
   // distinction `clampColumnBound` draws a few lines down.
   //
@@ -2140,12 +2126,7 @@ function processCell(
     }
   }
 
-  let value: CellValue = null
-  let cellType: Cell["type"] = "empty"
   let formula: string | undefined
-  let formulaResult: CellValue | undefined
-  let formulaResultType: Cell["formulaResultType"]
-  let richText: RichTextRun[] | undefined
 
   // Handle formula (including shared formula slave cells with no text)
   if (formulaText) {
@@ -2157,188 +2138,27 @@ function processCell(
     formula = ""
   }
 
-  // Determine cell value based on type
-  switch (type) {
-    case "s": {
-      // Shared string
-      const idx = Number(valueText)
-      if (valueText === "") {
-        // `Number("")` is 0, which is not the index of anything. See #647.
-        value = null
-        cellType = "empty"
-      } else if (!Number.isNaN(idx) && idx >= 0 && idx < ctx.sharedStrings.length) {
-        const ss = ctx.sharedStrings[idx]
-        value = ss.text
-        if (ss.richText && ss.richText.length > 0) {
-          richText = ss.richText
-          cellType = "richText"
-        } else {
-          cellType = "string"
-        }
-      } else {
-        // Out-of-bounds SST index — return null (consistent with the
-        // streaming reader), not the raw index string. Reported, because
-        // `null` here is otherwise indistinguishable from an empty cell.
-        ctx.onWarning?.({
-          code: "unresolved-shared-string",
-          message:
-            `Cell ${ref || `${row},${col}`} points at shared string ${valueText}, ` +
-            `which the file does not have (${ctx.sharedStrings.length} present). Read as empty.`,
-          sheet: ctx.sheetName,
-          row,
-          col,
-        })
-        value = null
-        cellType = "empty"
-      }
-      break
-    }
-    case "str": {
-      // Inline formula string result. `formulaResult` used to be set in
-      // the numeric arm alone, so a cached result survived only when it
-      // happened to be a number — and `readXlsx` → `writeXlsx` dropped
-      // the rest, emitting `<f>` with no `<v>`. The writer has always
-      // been able to write them back. See #497.
-      // No `<v>` is no cached result, not a result of "": a formula that
-      // calculated to "" writes `<v/>`. See #649.
-      value = formula !== undefined && !hasValue ? null : decodeOoxmlEscapes(valueText)
-      // `!== undefined`, not truthiness: a cell a shared formula covers
-      // has `formula: ""`, and its cached result is no less a result. The
-      // truthiness test read it as a plain string and dropped it.
-      cellType = formula !== undefined ? "formula" : "string"
-      if (formula !== undefined) formulaResult = value
-      break
-    }
-    case "inlineStr": {
-      // Inline string with <is> element
-      if (inlineRichText && inlineRichText.length > 0) {
-        value = inlineRichText.map((r) => r.text).join("")
-        richText = inlineRichText
-        cellType = "richText"
-      } else {
-        value = decodeOoxmlEscapes(inlineText)
-        cellType = "string"
-      }
-      break
-    }
-    case "b": {
-      // Boolean
-      // A formula with no `<v>` has no cached result, not `false`. See #644.
-      value =
-        formula !== undefined && valueText === ""
-          ? null
-          : valueText === "1" || valueText.toLowerCase() === "true"
-      // `!== undefined` for the shared-formula slave, as in the "str" arm.
-      cellType = formula !== undefined ? "formula" : "boolean"
-      if (formula !== undefined) formulaResult = value
-      break
-    }
-    case "e": {
-      // Error.
-      //
-      // A cell carrying a formula reports `type: "formula"` here, as the
-      // numeric and string arms do. It used to report `"error"` on the
-      // way in and `"formula"` on the way back out, which cannot both be
-      // right — and the round trip is the side with a second opinion.
-      // `value` still holds the error token either way, so spotting an
-      // error by its value is unaffected; a *hard-coded* error cell,
-      // which carries no formula, still reports `"error"`. See #497.
-      //
-      // The cached result is still a plain string, and so is the result
-      // of a formula that returned the *text* "#DIV/0!" (`t="str"`), so
-      // `formulaResultType` is what keeps the two apart — on the way in
-      // and, through the writer, on the way back out. See #599.
-      //
-      // `!== undefined`, not truthiness: a cell a shared formula covers
-      // has `formula: ""`, and its cached error is no less an error. Read
-      // as a bare error it lost the result, and the writer then emitted
-      // the shared formula with no `<v>`.
-      value = valueText
-      cellType = formula !== undefined ? "formula" : "error"
-      if (formula !== undefined) {
-        formulaResult = value
-        formulaResultType = "error"
-      }
-      break
-    }
-    case "d": {
-      // ISO 8601 date (ECMA-376 Part 1, §18.18.11 ST_CellType). Every
-      // other member of that enumeration had a case; this one fell
-      // through to `n`, where `Number("2024-03-17")` is NaN and the
-      // value landed in the "shouldn't happen, but be safe" arm as a
-      // *string*. It does happen: openpyxl writes it whenever
-      // `iso_dates=True`. See #496.
-      //
-      // The value is an instant, not an offset from an epoch, so
-      // `date1904` must NOT be applied — unlike the serial path below,
-      // where the same day is 1,462 days apart between the two systems.
-      //
-      // Under `dates: "serial"` it becomes the serial for that instant in
-      // the workbook's system, so a caller asking for numbers gets numbers
-      // whichever way the producer stored the date. See #600.
-      const parsed = parseIsoCellDate(valueText)
-      if (parsed && ctx.dates === "serial") {
-        value = dateToSerial(parsed, ctx.dateSystem === "1904")
-        cellType = "number"
-      } else if (parsed) {
-        value = parsed
-        cellType = "date"
-      } else if (valueText !== "") {
-        // A bare time (`13:45:30`, which openpyxl emits for a
-        // `datetime.time`) is not an ISO 8601 date-time and has no day
-        // to anchor it. Left as text rather than guessed onto an epoch.
-        value = valueText
-        cellType = "string"
-      } else {
-        value = null
-        cellType = "empty"
-      }
-      if (formula !== undefined) {
-        formulaResult = value
-        cellType = "formula"
-      }
-      break
-    }
-    case "n":
-    default: {
-      // Number (explicit or implied)
-      if (valueText === "" && formula === undefined) {
-        // Empty cell
-        value = null
-        cellType = "empty"
-        break
-      }
-
-      const num = Number(valueText)
-      if (!Number.isNaN(num) && valueText !== "") {
-        // Check if this is a date via style — unless the caller asked for
-        // the serial, which a Date cannot always give back: it rounds to
-        // the millisecond and puts serial 60 on the same day as 59. A
-        // formula's cached result follows, so it stays a number too. See #600.
-        if (
-          ctx.dates !== "serial" &&
-          ctx.styles &&
-          styleIndex >= 0 &&
-          isDateStyle(ctx.styles, styleIndex)
-        ) {
-          value = serialToDate(num, ctx.dateSystem === "1904")
-          cellType = "date"
-        } else {
-          value = num
-          cellType = "number"
-        }
-      } else if (valueText !== "") {
-        // Non-numeric value text (shouldn't happen, but be safe)
-        value = valueText
-        cellType = "string"
-      }
-
-      if (formula !== undefined) {
-        formulaResult = value
-        cellType = "formula"
-      }
-      break
-    }
+  let value = decoder.decode(
+    type,
+    styleIndex,
+    valueText,
+    hasValue,
+    formula !== undefined,
+    inlineText,
+    inlineRichText,
+  )
+  let cellType = decoder.type
+  const richText = decoder.richText
+  if (type === "s" && value === null && valueText !== "") {
+    ctx.onWarning?.({
+      code: "unresolved-shared-string",
+      message:
+        `Cell ${ref || `${row},${col}`} points at shared string ${valueText}, ` +
+        `which the file does not have (${ctx.sharedStrings.length} present). Read as empty.`,
+      sheet: ctx.sheetName,
+      row,
+      col,
+    })
   }
 
   // Excel stores a picture placed in a cell as an error (`#VALUE!`) with the
@@ -2390,11 +2210,11 @@ function processCell(
     }
     if (formula !== undefined) {
       cell.formula = formula
-      if (formulaResult !== undefined) {
-        cell.formulaResult = formulaResult
+      if (cellType === "formula") {
+        cell.formulaResult = value
       }
-      if (formulaResultType !== undefined) {
-        cell.formulaResultType = formulaResultType
+      if (decoder.resultType !== undefined) {
+        cell.formulaResultType = decoder.resultType
       }
       // Store formula type metadata
       if (formulaType === "shared") {
@@ -2433,7 +2253,7 @@ function processCell(
     }
     if (ctx.readStyles && ctx.styles && styleIndex >= 0) {
       const style = resolveStyle(ctx.styles, styleIndex)
-      if (Object.keys(style).length > 0) {
+      if (hasStyle(style)) {
         cell.style = style
       } else if (styleIndex >= ctx.styles.cellXfs.length) {
         // The xf the cell names is not in the file, so the cell comes back
@@ -2458,60 +2278,6 @@ function processCell(
     const cellKey = `${row},${col}`
     assertCellMapCapacity(cells, cellKey, ctx.sheetName)
     cells.set(cellKey, cell)
-  }
-}
-
-// ── Inline Rich Text Font Properties ─────────────────────────────────
-
-function applyFontProp(font: FontStyle, tag: string, attrs: Record<string, string>): void {
-  switch (tag) {
-    case "b":
-      font.bold = attrs["val"] !== "0" && attrs["val"] !== "false"
-      break
-    case "i":
-      font.italic = attrs["val"] !== "0" && attrs["val"] !== "false"
-      break
-    case "u": {
-      const val = attrs["val"]
-      if (val === "double") font.underline = "double"
-      else font.underline = true
-      break
-    }
-    case "strike":
-      font.strikethrough = attrs["val"] !== "0" && attrs["val"] !== "false"
-      break
-    case "sz":
-      if (attrs["val"]) font.size = Number(attrs["val"])
-      break
-    case "rFont":
-      if (attrs["val"]) font.name = attrs["val"]
-      break
-    case "color":
-      font.color = {}
-      if (attrs["rgb"]) {
-        const rgb = attrs["rgb"]
-        font.color.rgb = rgb.length === 8 ? rgb.slice(2) : rgb
-      }
-      if (attrs["theme"]) font.color.theme = Number(attrs["theme"])
-      if (attrs["tint"]) font.color.tint = Number(attrs["tint"])
-      if (attrs["indexed"]) font.color.indexed = Number(attrs["indexed"])
-      break
-    case "vertAlign":
-      if (attrs["val"] === "superscript" || attrs["val"] === "subscript") {
-        font.vertAlign = attrs["val"]
-      }
-      break
-    case "family":
-      if (attrs["val"]) font.family = Number(attrs["val"])
-      break
-    case "charset":
-      if (attrs["val"]) font.charset = Number(attrs["val"])
-      break
-    case "scheme":
-      if (attrs["val"] === "major" || attrs["val"] === "minor" || attrs["val"] === "none") {
-        font.scheme = attrs["val"]
-      }
-      break
   }
 }
 
@@ -2547,12 +2313,11 @@ function applyPrintOptionsAttrs(
   attrs: Record<string, string>,
 ): PageSetup {
   const ps: PageSetup = existing ?? {}
-  const isTrue = (value: string | undefined): boolean => value === "1" || value === "true"
 
-  if (isTrue(attrs["gridLines"])) ps.showGridLines = true
-  if (isTrue(attrs["headings"])) ps.showRowColHeaders = true
-  if (isTrue(attrs["horizontalCentered"])) ps.horizontalCentered = true
-  if (isTrue(attrs["verticalCentered"])) ps.verticalCentered = true
+  if (isOn(attrs["gridLines"])) ps.showGridLines = true
+  if (isOn(attrs["headings"])) ps.showRowColHeaders = true
+  if (isOn(attrs["horizontalCentered"])) ps.horizontalCentered = true
+  if (isOn(attrs["verticalCentered"])) ps.verticalCentered = true
 
   return ps
 }
@@ -2595,11 +2360,11 @@ function parsePageSetupAttrs(attrs: Record<string, string>, ctx?: WorksheetConte
   // Excel writes the centering flags on <printOptions>; hucre used to
   // write them here. Keep accepting them from <pageSetup> so files from
   // older versions still round-trip. See #360.
-  if (attrs["horizontalCentered"] === "1" || attrs["horizontalCentered"] === "true") {
+  if (isOn(attrs["horizontalCentered"])) {
     ps.horizontalCentered = true
   }
 
-  if (attrs["verticalCentered"] === "1" || attrs["verticalCentered"] === "true") {
+  if (isOn(attrs["verticalCentered"])) {
     ps.verticalCentered = true
   }
 
@@ -2614,14 +2379,14 @@ function parsePageSetupAttrs(attrs: Record<string, string>, ctx?: WorksheetConte
   const firstPageNumber = intAttr(attrs["firstPageNumber"])
   if (firstPageNumber !== undefined) ps.firstPageNumber = firstPageNumber
   if (attrs["useFirstPageNumber"] !== undefined) {
-    ps.useFirstPageNumber = isTruthyAttr(attrs["useFirstPageNumber"])
+    ps.useFirstPageNumber = isOn(attrs["useFirstPageNumber"])
   }
 
   if (attrs["pageOrder"] === "overThenDown" || attrs["pageOrder"] === "downThenOver") {
     ps.pageOrder = attrs["pageOrder"]
   }
-  if (isTruthyAttr(attrs["blackAndWhite"])) ps.blackAndWhite = true
-  if (isTruthyAttr(attrs["draft"])) ps.draft = true
+  if (isOn(attrs["blackAndWhite"])) ps.blackAndWhite = true
+  if (isOn(attrs["draft"])) ps.draft = true
 
   const comments = attrs["cellComments"]
   if (comments === "none" || comments === "asDisplayed" || comments === "atEnd") {
@@ -2640,15 +2405,10 @@ function parsePageSetupAttrs(attrs: Record<string, string>, ctx?: WorksheetConte
   const vDpi = intAttr(attrs["verticalDpi"])
   if (vDpi !== undefined) ps.verticalDpi = vDpi
   if (attrs["usePrinterDefaults"] !== undefined) {
-    ps.usePrinterDefaults = isTruthyAttr(attrs["usePrinterDefaults"])
+    ps.usePrinterDefaults = isOn(attrs["usePrinterDefaults"])
   }
 
   return ps
-}
-
-/** `"1"` / `"true"` — the two spellings ECMA-376 allows for xsd:boolean. */
-function isTruthyAttr(value: string | undefined): boolean {
-  return value === "1" || value === "true"
 }
 
 /**
@@ -2682,38 +2442,4 @@ function parseColorAttrs(attrs: Record<string, string>): Color {
     color.indexed = Number(attrs["indexed"])
   }
   return color
-}
-
-/**
- * Parse the value of a `t="d"` cell — an ISO 8601 date or date-time.
- *
- * Deliberately strict. `new Date(text)` accepts a great deal that is not
- * ISO 8601 and answers `Invalid Date` for the rest, so a loose parse here
- * would turn arbitrary cell text into dates. The shapes accepted are the
- * ones ECMA-376 §18.18.11 describes and that producers actually write:
- * `YYYY-MM-DD`, optionally with a time, optionally with a zone.
- *
- * An unqualified time is read as UTC, for the same reason the ODS and
- * docProps readers do it: every format hucre reads records an absolute
- * moment, and local time would make the same file mean different things
- * on different machines. See #415, #474.
- *
- * Exported for `stream-reader.ts`, which needs the same answer. #496
- * added the `t="d"` case here and not there, so the streaming reader
- * returned the raw text where this returned a `Date` — one fix, two
- * implementations, and only one of them got it. Sharing the parser is
- * what stops the two drifting on the next shape someone accepts.
- */
-export function parseIsoCellDate(text: string): Date | undefined {
-  const trimmed = text.trim()
-  if (
-    !/^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/.test(trimmed)
-  ) {
-    return undefined
-  }
-  const zoned = /(?:Z|[+-]\d{2}:?\d{2})$/.test(trimmed)
-  const hasTime = /[T ]\d{2}:/.test(trimmed)
-  const normalized = trimmed.replace(" ", "T")
-  const date = new Date(hasTime && !zoned ? `${normalized}Z` : normalized)
-  return Number.isNaN(date.getTime()) ? undefined : date
 }

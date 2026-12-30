@@ -23,6 +23,125 @@ async function odsFromContent(bodyXml: string): Promise<Uint8Array> {
 }
 
 describe("streamOdsRows — text element parity with batch reader", () => {
+  it("reads print headers and nested row groups in order without annotation text", async () => {
+    // ODF 1.3 Part 3 §9.1.7, §9.1.8, §9.1.9. Header rows, row containers and nested groups
+    // preserve table order.
+    const row = (value: string) =>
+      `<table:table-row><table:table-cell office:value-type="string">` +
+      `<office:annotation><text:p>note</text:p></office:annotation>` +
+      `<text:p>row<text:span><text:s/>${value}</text:span></text:p>` +
+      `</table:table-cell></table:table-row>`
+    const buf = await odsFromContent(
+      `<table:table table:name="S"><table:table-header-rows>${row("A")}</table:table-header-rows>` +
+        `<table:table-row-group>${row("B")}<table:table-row-group table:display="false">` +
+        `<table:table-rows>${row("C")}</table:table-rows></table:table-row-group>` +
+        `</table:table-row-group>${row("D")}</table:table>`,
+    )
+    const expected = [["row A"], ["row B"], ["row C"], ["row D"]]
+    const rows = []
+    for await (const row of streamOdsRows(buf)) rows.push(row.values)
+    expect(rows).toEqual(expected)
+    expect((await readOds(buf)).sheets[0]!.rows).toEqual(expected)
+  })
+
+  it("preserves interior gaps when a row limit cuts off the next merge", async () => {
+    const buf = await odsFromContent(
+      `<table:table table:name="S"><table:table-row table:number-rows-repeated="2"/>` +
+        `<table:table-row><table:table-cell table:number-columns-spanned="2"><text:p>after</text:p>` +
+        `</table:table-cell><table:covered-table-cell/></table:table-row></table:table>`,
+    )
+    const sheet = (await readOds(buf, { maxRows: 1 })).sheets[0]!
+    expect(sheet.rows).toEqual([[]])
+    expect(sheet.merges).toBeUndefined()
+  })
+
+  it("keeps merges and cell metadata aligned across repeated rows with covered cells", async () => {
+    const buf = await odsFromContent(
+      `<table:table table:name="S"><table:table-row table:number-rows-repeated="3">` +
+        `<table:table-cell table:number-columns-spanned="3" office:value-type="string">` +
+        `<text:p><text:a xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="https://example.org">go</text:a></text:p>` +
+        `</table:table-cell><table:covered-table-cell table:number-columns-repeated="2"/>` +
+        `<table:table-cell table:formula="of:=1+2" office:value-type="float" office:value="3"/>` +
+        `</table:table-row></table:table>`,
+    )
+    const sheet = (await readOds(buf, { maxRows: 2 })).sheets[0]!
+    const rows = []
+    for await (const row of streamOdsRows(buf, { maxRows: 2 })) rows.push(row.values)
+    expect(rows).toEqual([
+      ["go", null, null, 3],
+      ["go", null, null, 3],
+    ])
+    expect(sheet.rows).toEqual(rows)
+    expect(sheet.merges).toEqual(
+      [0, 1].map((r) => ({ startRow: r, startCol: 0, endRow: r, endCol: 2 })),
+    )
+    expect(sheet.cells?.get("1,3")?.formula).toBe("1+2")
+    expect(sheet.cells?.get("1,0")?.hyperlink?.target).toBe("https://example.org")
+    expect(sheet.cells?.get("1,0")?.hyperlink).not.toBe(sheet.cells?.get("0,0")?.hyperlink)
+    expect(sheet.cells?.size).toBe(4)
+    await expect(readOds(buf, { maxTotalCells: 11 })).rejects.toThrow(/over the 11 limit/)
+  })
+
+  it.each(["stream", "batch"])("isolates repeated dates during %s reads", async (mode) => {
+    const buf = await odsFromContent(
+      `<table:table table:name="S"><table:table-row table:number-rows-repeated="2">` +
+        `<table:table-cell table:number-columns-repeated="2" office:value-type="date" office:date-value="2025-01-02"/>` +
+        `</table:table-row></table:table>`,
+    )
+    const source =
+      mode === "stream"
+        ? streamOdsRows(buf)
+        : (await readOds(buf)).sheets[0]!.rows.map((values) => ({ values }))
+    const rows = []
+    for await (const row of source) {
+      if (!rows.length) (row.values[0] as Date).setTime(0)
+      rows.push(row.values)
+    }
+    const original = new Date("2025-01-02")
+    expect(rows).toEqual([
+      [new Date(0), original],
+      [original, original],
+    ])
+  })
+
+  it("preserves attribute-only strings and durations in repeated cells", async () => {
+    // ODF 1.3 Part 3 §19.383, §19.386. Check the attribute-only string and the duration values.
+    // The separate display-text preference is reader policy.
+    const buf = await odsFromContent(
+      `<table:table table:name="S"><table:table-row table:number-rows-repeated="2">` +
+        `<table:table-cell office:value-type="string" office:string-value="a &amp; b" table:number-columns-repeated="2"/>` +
+        `<table:table-cell office:value-type="string" office:string-value="cached"><text:p>shown</text:p></table:table-cell>` +
+        `<table:table-cell office:value-type="time" office:time-value="PT12H30M"><text:p>12:30</text:p></table:table-cell>` +
+        `<table:table-cell office:value-type="time" office:time-value="PT2S"/>` +
+        `</table:table-row></table:table>`,
+    )
+    const expected = [
+      "a & b",
+      "a & b",
+      "shown",
+      new Date("1899-12-31T12:30:00Z"),
+      new Date("1899-12-31T00:00:02Z"),
+    ]
+    const rows = []
+    for await (const row of streamOdsRows(buf)) rows.push(row.values)
+    expect((await readOds(buf)).sheets[0]!.rows).toEqual([expected, expected])
+    expect(rows).toEqual([expected, expected])
+  })
+
+  it("keeps shape text out of a cell's rich text", async () => {
+    const buf = await odsFromContent(
+      `<table:table table:name="S"><table:table-row><table:table-cell office:value-type="string">` +
+        `<draw:frame xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0">` +
+        `<draw:text-box><text:p>label</text:p></draw:text-box></draw:frame>` +
+        `<text:p>cell<text:span><text:s/>value</text:span></text:p>` +
+        `</table:table-cell></table:table-row></table:table>`,
+    )
+    const rows = []
+    for await (const row of streamOdsRows(buf)) rows.push(row.values)
+    expect((await readOds(buf)).sheets[0]!.rows).toEqual([["cell value"]])
+    expect(rows).toEqual([["cell value"]])
+  })
+
   it("expands text:s / line-break / tab like collectText", async () => {
     const buf = await odsFromContent(
       `<table:table table:name="S"><table:table-row><table:table-cell office:value-type="string">` +
@@ -87,6 +206,26 @@ describe("streamOdsRows — text element parity with batch reader", () => {
 })
 
 describe("streamOdsRows — sheet index", () => {
+  it("ignores an embedded chart data table without losing the enclosing row", async () => {
+    const buf = await odsFromContent(
+      `<table:table table:name="S"><table:table-row><table:table-cell office:value-type="string">` +
+        `<chart:chart xmlns:chart="urn:oasis:names:tc:opendocument:xmlns:chart:1.0">` +
+        `<table:table table:name="local-table"><table:table-row>` +
+        `<table:table-cell office:value-type="float" office:value="42"/>` +
+        `</table:table-row></table:table></chart:chart>` +
+        `<text:p>outer</text:p></table:table-cell></table:table-row></table:table>` +
+        `<table:table><table:table-row><table:table-cell office:value-type="float" office:value="7"/>` +
+        `</table:table-row></table:table>`,
+    )
+    const rows = []
+    for await (const row of streamOdsRows(buf, { sheets: ["S", "Sheet2"] })) rows.push(row)
+    expect(rows).toEqual([
+      { sheetIndex: 0, index: 0, values: ["outer"] },
+      { sheetIndex: 1, index: 0, values: [7] },
+    ])
+    expect((await readOds(buf)).sheets.map((sheet) => sheet.rows)).toEqual([[["outer"]], [[7]]])
+  })
+
   it("tags rows with their sheet index", async () => {
     const buf = await writeOds({
       sheets: [

@@ -25,7 +25,7 @@ export function parseRelationships(xml: string): Relationship[] {
 
   for (const child of doc.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
 
     if (local === "Relationship") {
       const id = child.attrs["Id"] ?? ""
@@ -98,4 +98,20 @@ export function findRIdAttr(
     }
   }
   return undefined
+}
+
+/** Strict, Transitional and vendor namespaces use the same final segment. */
+export function matchesRelType(rel: string, type: string): boolean {
+  return rel.endsWith("/" + type)
+}
+
+/**
+ * Path of the `_rels` file belonging to `partPath`. Returns
+ * `xl/externalLinks/_rels/externalLink1.xml.rels` for input
+ * `xl/externalLinks/externalLink1.xml`.
+ */
+export function relsPathFor(partPath: string): string {
+  const slash = partPath.lastIndexOf("/")
+  if (slash === -1) return `_rels/${partPath}.rels`
+  return `${partPath.slice(0, slash)}/_rels/${partPath.slice(slash + 1)}.rels`
 }

@@ -1,9 +1,11 @@
 // ── Comments & VML Writer ─────────────────────────────────────────────
 // Generates xl/commentsN.xml and xl/drawings/vmlDrawingN.vml for XLSX.
 
-import type { Cell } from "../_types"
-import { xmlDocument, xmlElement, xmlEscape } from "../xml/writer"
-import { cellRef } from "./worksheet-writer"
+import type { Cell, RichTextRun } from "../_types"
+import { serializeRichTextRuns } from "./worksheet-writer"
+import { MAX_COL_INDEX, MAX_ROW_INDEX } from "../limits"
+import { escapeOoxmlText, xmlDocument, xmlElement, xmlTextElement } from "../xml/writer"
+import { cellRef } from "../_cell-address"
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -34,6 +36,7 @@ export function writeComments(
     col: number
     author: string
     text: string
+    richText?: RichTextRun[]
   }> = []
 
   for (const [key, cell] of cells) {
@@ -46,7 +49,11 @@ export function writeComments(
     const author = cell.comment.author ?? ""
     const text = cell.comment.text
 
-    commentEntries.push({ ref, row, col, author, text })
+    // An edit to `text` alone leaves the runs behind; the text is what was meant.
+    const runs = cell.comment.richText
+    const richText = runs?.map((run) => run.text).join("") === text ? runs : undefined
+
+    commentEntries.push({ ref, row, col, author, text, richText })
   }
 
   if (commentEntries.length === 0) return null
@@ -74,24 +81,26 @@ export function writeComments(
 // ── Comments XML Builder ─────────────────────────────────────────────
 
 function buildCommentsXml(
-  entries: Array<{ ref: string; author: string; text: string }>,
+  entries: Array<{ ref: string; author: string; text: string; richText?: RichTextRun[] }>,
   authorMap: Map<string, number>,
 ): string {
   // Build <authors> section
   const authorElements: string[] = []
   for (const [authorName] of authorMap) {
-    authorElements.push(xmlElement("author", undefined, xmlEscape(authorName)))
+    authorElements.push(xmlElement("author", undefined, escapeOoxmlText(authorName)))
   }
   const authorsXml = xmlElement("authors", undefined, authorElements)
 
   // Build <commentList> section
-  const commentElements: string[] = []
+  let commentElements = ""
   for (const entry of entries) {
     const authorId = authorMap.get(entry.author) ?? 0
-    const textXml = xmlElement("text", undefined, [
-      xmlElement("r", undefined, [xmlElement("t", undefined, xmlEscape(entry.text))]),
-    ])
-    commentElements.push(xmlElement("comment", { ref: entry.ref, authorId }, [textXml]))
+    const runs = entry.richText
+      ? serializeRichTextRuns(entry.richText).join("")
+      : `<r>${xmlTextElement(entry.text)}</r>`
+    // A cell reference needs no escaping.
+    commentElements +=
+      `<comment ref="${entry.ref}" authorId="${authorId}"><text>` + runs + "</text></comment>"
   }
   const commentListXml = xmlElement("commentList", undefined, commentElements)
 
@@ -135,38 +144,37 @@ function buildVmlDrawing(
     const entry = entries[i]
     const shapeId = baseShapeId + i
 
-    // Calculate anchor position:
-    // Anchor format: leftCol, leftColOffset, topRow, topRowOffset, rightCol, rightColOffset, bottomRow, bottomRowOffset
-    // Position the comment box to the right of and below the cell
-    const anchorCol = entry.col + 1
-    const anchorRow = entry.row
+    // Shift the whole box inward at sheet edges so both anchor corners
+    // stay on the grid. The note still belongs to the original cell.
+    const anchorCol = Math.min(entry.col + 1, MAX_COL_INDEX - 2)
+    const anchorRow = Math.min(entry.row, MAX_ROW_INDEX - 4)
     const rightCol = anchorCol + 2
     const bottomRow = anchorRow + 4
 
-    // Calculate margin-left based on column position (approximate: 48pt per column)
-    const marginLeft = (entry.col + 1) * 48
-    const marginTop = entry.row * 15
+    // Approximate default column width and row height in points.
+    const marginLeft = anchorCol * 48
+    const marginTop = anchorRow * 15
 
     parts.push(
-      `<v:shape id="_x0000_s${shapeId}" type="#_x0000_t202"`,
-      ` style="position:absolute;margin-left:${marginLeft}pt;margin-top:${marginTop}pt;`,
-      `width:108pt;height:59.25pt;z-index:${i + 1};visibility:hidden"`,
-      ` fillcolor="#ffffe1" o:insetmode="auto">`,
-      '<v:fill color2="#ffffe1"/>',
-      '<v:shadow on="t" color="black" obscured="t"/>',
-      '<v:path o:connecttype="none"/>',
-      '<v:textbox style="mso-direction-alt:auto">',
-      '<div style="text-align:left"/>',
-      "</v:textbox>",
-      '<x:ClientData ObjectType="Note">',
-      "<x:MoveWithCells/>",
-      "<x:SizeWithCells/>",
-      `<x:Anchor>${anchorCol},15,${anchorRow},2,${rightCol},31,${bottomRow},4</x:Anchor>`,
-      "<x:AutoFill>False</x:AutoFill>",
-      `<x:Row>${entry.row}</x:Row>`,
-      `<x:Column>${entry.col}</x:Column>`,
-      "</x:ClientData>",
-      "</v:shape>",
+      `<v:shape id="_x0000_s${shapeId}" type="#_x0000_t202"` +
+        ` style="position:absolute;margin-left:${marginLeft}pt;margin-top:${marginTop}pt;` +
+        `width:108pt;height:59.25pt;z-index:${i + 1};visibility:hidden"` +
+        ` fillcolor="#ffffe1" o:insetmode="auto">` +
+        `<v:fill color2="#ffffe1"/>` +
+        `<v:shadow on="t" color="black" obscured="t"/>` +
+        `<v:path o:connecttype="none"/>` +
+        `<v:textbox style="mso-direction-alt:auto">` +
+        `<div style="text-align:left"/>` +
+        `</v:textbox>` +
+        `<x:ClientData ObjectType="Note">` +
+        `<x:MoveWithCells/>` +
+        `<x:SizeWithCells/>` +
+        `<x:Anchor>${anchorCol},15,${anchorRow},2,${rightCol},31,${bottomRow},4</x:Anchor>` +
+        `<x:AutoFill>False</x:AutoFill>` +
+        `<x:Row>${entry.row}</x:Row>` +
+        `<x:Column>${entry.col}</x:Column>` +
+        `</x:ClientData>` +
+        `</v:shape>`,
     )
   }
 

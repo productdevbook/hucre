@@ -36,7 +36,7 @@
 // under its ID/IDREF checking, which is a property of the schema rather
 // than of any document.
 
-import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs"
+import { rmSync, mkdtempSync, writeFileSync, mkdirSync } from "node:fs"
 import { execFileSync } from "node:child_process"
 import { tmpdir } from "node:os"
 import { join, dirname, resolve } from "node:path"
@@ -73,9 +73,24 @@ const hucre = await import(dist)
 // three writers, because they build the document differently.
 
 const STYLE = {
-  font: { bold: true, italic: true, size: 14, color: { rgb: "FF0000" } },
+  font: {
+    name: "Courier New",
+    bold: true,
+    italic: true,
+    size: 14,
+    underline: "double",
+    strikethrough: true,
+    color: { rgb: "FF0000" },
+  },
   fill: { type: "pattern", pattern: "solid", fgColor: { rgb: "FFFF00" } },
-  alignment: { horizontal: "center" },
+  border: {
+    top: { style: "double" },
+    right: { style: "dashDot" },
+    diagonal: { style: "thin" },
+    diagonalUp: true,
+    diagonalDown: true,
+  },
+  alignment: { horizontal: "fill", vertical: "center", wrapText: true },
 }
 
 const NUMBER_FORMATS = [
@@ -117,6 +132,14 @@ async function documents() {
     cells.set(`${i + 1},0`, { value: 1234.5, style: { numFmt } })
   })
   cells.set(`${NUMBER_FORMATS.length + 1},0`, { value: 1, formula: "A2+1" })
+  const facets = [
+    { alignment: { indent: 2, textRotation: 135, shrinkToFit: true, readingOrder: "rtl" } },
+    { alignment: { textRotation: 255 }, font: { vertAlign: "superscript" } },
+    { protection: { locked: false } },
+    { protection: { locked: false, hidden: true } },
+    { protection: { hidden: true } },
+  ]
+  facets.forEach((style, i) => cells.set(`${i},1`, { value: i, style }))
   cells.set(`${NUMBER_FORMATS.length + 2},0`, {
     value: "link",
     hyperlink: { target: "https://example.test", tooltip: "t" },
@@ -137,18 +160,132 @@ async function documents() {
           name: "Data",
           rows,
           cells,
-          columns: [{ width: 20 }, { width: 10 }],
+          columns: [
+            { width: 20 },
+            { width: 10, hidden: true, outlineLevel: 1 },
+            { collapsed: true },
+          ],
+          freezePane: { rows: 1, columns: 1 },
+          view: {
+            tabColor: { rgb: "FF8800" },
+            zoomScale: 120,
+            showGridLines: false,
+            rightToLeft: true,
+          },
+          protection: { sheet: true, password: "secret", insertRows: true },
+          rowBreaks: [2],
+          tables: [{ name: "T", range: "A1:B3", columns: [{ name: "Name" }, { name: "Qty" }] }],
+          defaultRowHeight: 18,
+          defaultColWidth: 12,
+          colBreaks: [1],
+          conditionalRules: [
+            {
+              type: "cellIs",
+              operator: "greaterThan",
+              formula: "1",
+              style: STYLE,
+              range: "A1:A3 C1:C3",
+              priority: 1,
+            },
+            {
+              type: "iconSet",
+              iconSet: { iconSet: "3Arrows", cfvo: [{ type: "percent", value: "0" }] },
+              range: "B1:B3",
+              priority: 2,
+            },
+          ],
+          images: [
+            {
+              data: new Uint8Array([137, 80, 78, 71]),
+              type: "png",
+              anchor: { from: { row: 1, col: 1, colOff: 3 }, to: { row: 4, col: 3 } },
+              title: "t",
+              altText: "d",
+            },
+            {
+              data: new Uint8Array([137, 80, 78, 71]),
+              type: "png",
+              anchor: { from: { row: 0, col: 30 } },
+            },
+          ],
+          autoFilter: {
+            range: "A1:C3",
+            columns: [
+              { colIndex: 0, filters: ["a"], blank: true },
+              {
+                colIndex: 1,
+                custom: { and: true, conditions: [{ operator: "greaterThan", value: "0" }] },
+              },
+              { colIndex: 2, top10: { val: 3 } },
+            ],
+          },
+          pageSetup: {
+            paperSize: "a4",
+            orientation: "landscape",
+            fitToWidth: 1,
+            printArea: "A1:B2,D1:E2",
+            printTitlesRow: "$1:$2",
+            printTitlesColumn: "$A:$A",
+            horizontalCentered: true,
+            showGridLines: true,
+            firstPageNumber: 2,
+            pageOrder: "overThenDown",
+          },
+          headerFooter: {
+            oddHeader: "&L&A  &F&C&P/&N&R&D &T",
+            oddFooter: "&Ca\tb\nc &Z",
+            evenFooter: "&Ceven",
+            firstHeader: "&Cfirst",
+            differentOddEven: true,
+            differentFirst: true,
+          },
+          dataValidations: [
+            {
+              type: "list",
+              values: ["a", "b"],
+              range: "D1:D20",
+              showInputMessage: true,
+              inputTitle: "Pick",
+              inputMessage: "one\ntwo",
+              showErrorMessage: true,
+              errorMessage: "no",
+              errorStyle: "warning",
+            },
+            { type: "custom", formula1: "ISNUMBER(E1)", allowBlank: true, range: "E1:E1048576" },
+            { type: "none", range: "XFD1048576" },
+          ],
+          rowDefs: new Map([
+            [0, { height: 30 }],
+            [1, { hidden: true, outlineLevel: 1 }],
+            [2, { outlineLevel: 2, style: STYLE }],
+            [3, { outlineLevel: 1, collapsed: true }],
+            [100, { height: 30, hidden: true }],
+          ]),
           merges: ["A1:B1"],
         },
-        { name: "Second", rows: [["a", "b"]] },
+        {
+          name: "Second Sheet",
+          splitPane: { xSplit: 1500 },
+          dataValidations: [{ type: "whole", operator: "greaterThan", formula1: "1", range: "A1" }],
+          hidden: true,
+          rows: [
+            [17, 7],
+            [10, 0, 100],
+            [0, 200],
+          ],
+          cells: new Map([["0,0", { formula: "NextValue+LocalValue", value: 17 }]]),
+        },
       ],
       properties: { title: "T", creator: "C", description: "D" },
-      // Named ranges live in the epilogue and spell a sheet name with a
-      // space as `$'My Sheet'.$A$1`. The round trip could not tell the
-      // quoted form from the bare one; this could.
+      // Exercise both the spreadsheet epilogue and each table's local
+      // names, including a quoted address and a repeated local name.
       namedRanges: [
         { name: "Region", range: "Data!$A$1:$B$2" },
-        { name: "Quoted", range: "'Second'!$A$1:$A$1" },
+        { name: "Quoted", range: "'Second Sheet'!$A$1:$A$1" },
+        { name: "LocalValue", range: "Data!$A$2", scope: "Data" },
+        // From A1 these B2-relative names refer to B1 and A2.
+        { name: "NextValue", range: "'Second Sheet'!C2", baseCell: "'Second Sheet'!$B$2" },
+        { name: "LocalValue", range: "B3", baseCell: "'Second Sheet'!$B$2", scope: "Second Sheet" },
       ],
     }),
   ])
@@ -179,13 +316,21 @@ async function extract(bytes, path) {
   if (ZipReader) return new TextDecoder().decode(await new ZipReader(bytes).extract(path))
   // The bundle does not export it; read the workbook back through the
   // public API is not enough, so fall back to `unzip -p`.
-  const dir = mkdtempSync(join(tmpdir(), "hucre-odf-"))
-  const file = join(dir, "doc.ods")
+  const file = join(work, "doc.ods")
   writeFileSync(file, bytes)
   return execFileSync("unzip", ["-p", file, path], {
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
   })
+}
+
+// An extended conforming document may hold foreign elements and attributes,
+// which the schema does not name (ODF 1.3 part 1, 2.2.2).
+function withoutExtensions(xml) {
+  return xml
+    .replace(/<calcext:conditional-formats>[^]*?<\/calcext:conditional-formats>/g, "")
+    .replace(/<loext:table-protection[^>]*\/>/g, "")
+    .replace(/ loext:[a-z0-9-]+="[^"]*"/g, "")
 }
 
 function validate(file, rng) {
@@ -198,6 +343,9 @@ function validate(file, rng) {
 }
 
 const work = mkdtempSync(join(tmpdir(), "hucre-odf-val-"))
+process.once("exit", () => rmSync(work, { recursive: true, force: true }))
+const checksByPart = []
+
 let failures = 0
 let skipped = 0
 
@@ -210,6 +358,7 @@ for (const [label, bytes] of await documents()) {
   } else {
     // A check that did not run is not a check that passed. Saying so is
     // the difference between "valid" and "nobody looked" (#566).
+    checksByPart.push({ label, part: "META-INF/manifest.xml", status: "skipped" })
     skipped++
     console.log(`  ${"META-INF/manifest.xml".padEnd(24)} SKIPPED (no manifest schema supplied)`)
   }
@@ -225,6 +374,7 @@ for (const [label, bytes] of await documents()) {
       // part here. Counting these as checks that passed is what let the
       // script print "All parts valid." for a document it never read
       // (#566).
+      checksByPart.push({ label, part, status: "unreadable" })
       failures++
       console.log(`  ${part.padEnd(24)} MISSING/UNREADABLE`)
       continue
@@ -232,9 +382,10 @@ for (const [label, bytes] of await documents()) {
 
     const file = join(work, part.replace(/\//g, "_"))
     mkdirSync(dirname(file), { recursive: true })
-    writeFileSync(file, xml)
+    writeFileSync(file, withoutExtensions(xml))
 
     const errors = validate(file, rng)
+    checksByPart.push({ label, part, status: errors ? "invalid" : "valid" })
     if (errors) {
       failures++
       console.log(`  ${part.padEnd(24)} INVALID`)
@@ -245,6 +396,12 @@ for (const [label, bytes] of await documents()) {
   }
 }
 
+if (!checksByPart.length) throw new Error("No package parts checked")
+if (process.env.INVENTORY_DIR)
+  writeFileSync(
+    join(process.env.INVENTORY_DIR, "ods-parts.json"),
+    JSON.stringify(checksByPart, null, 2) + "\n",
+  )
 console.log(
   failures > 0
     ? `\n${failures} invalid or unreadable part(s).`

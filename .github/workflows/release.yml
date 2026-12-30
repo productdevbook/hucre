@@ -45,7 +45,12 @@ jobs:
         run: node scripts/verify-package.mjs
 
       - name: Publish to npm
-        run: npm publish --provenance --access public
+        run: |
+          case "$(node -p 'require("./package.json").version')" in
+            *-*) NPM_TAG=beta ;;
+            *) NPM_TAG=latest ;;
+          esac
+          npm publish --provenance --access public --tag "$NPM_TAG"
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 

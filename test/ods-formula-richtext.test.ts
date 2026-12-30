@@ -144,15 +144,13 @@ describe("ODS #405 — reading the cross-sheet forms LibreOffice writes", () => 
     expect(await readFormula("of:=[.$B$4]")).toBe("$B$4")
   })
 
-  it("leaves a bracketed token that is not an address verbatim", async () => {
-    // A broken reference, and an external one — mangling either would be
-    // worse than passing it through.
-    expect(await readFormula("of:=[#REF!]+1")).toBe("[#REF!]+1")
-    expect(await readFormula("of:=['budget.ods'#$Sheet1.A1]")).toBe("['budget.ods'#$Sheet1.A1]")
+  it("reads a broken reference as #REF! and keeps only the value of an external one", async () => {
+    expect(await readFormula("of:=[#REF!]+1")).toBe("#REF!+1")
+    expect(await readFormula("of:=['budget.ods'#$Sheet1.A1]")).toBeUndefined()
   })
 
   it("leaves a bracketed token inside a string literal alone", async () => {
-    expect(await readFormula('of:=IF([.A1]="[$Sheet2.A1]";1;2)')).toBe('IF(A1="[$Sheet2.A1]";1;2)')
+    expect(await readFormula('of:=IF([.A1]="[$Sheet2.A1]";1;2)')).toBe('IF(A1="[$Sheet2.A1]",1,2)')
   })
 
   it("round-trips a cross-sheet formula through write → read", async () => {

@@ -1,3 +1,4 @@
+import { InvalidArgumentError } from "../errors"
 import type { CellValue, CsvReadOptions } from "../_types"
 import { rowsToObjects } from "../_objects"
 import { unescapeFormula } from "./formula"
@@ -11,13 +12,8 @@ import { decodeCsvInput, type CsvInput } from "./encoding"
  * Handles UTF-8 (EF BB BF), UTF-16 LE (FF FE), UTF-16 BE (FE FF).
  */
 export function stripBom(input: string): string {
-  if (input.length === 0) return input
   const first = input.charCodeAt(0)
-  // UTF-8 BOM: U+FEFF, UTF-16 BE BOM: U+FEFF
-  if (first === 0xfeff) return input.slice(1)
-  // UTF-16 LE BOM: U+FFFE
-  if (first === 0xfffe) return input.slice(1)
-  return input
+  return first === 0xfeff || first === 0xfffe ? input.slice(1) : input
 }
 
 /**
@@ -30,19 +26,15 @@ export function detectDelimiter(input: string): string {
   // Grab up to 10 lines (ignoring quoted fields for speed — good enough for detection)
   const sampleLines = getSampleLines(input, 10)
 
-  if (sampleLines.length === 0) return ","
-
   let bestDelimiter = ","
   let bestScore = -1
 
   for (const delim of candidates) {
     const counts = sampleLines.map((line) => countUnquoted(line, delim))
-    const nonZero = counts.filter((c) => c > 0)
-    if (nonZero.length === 0) continue
-
     // Consistency = how many lines have the same count as the first non-zero
-    const mode = nonZero[0]!
-    const consistent = nonZero.filter((c) => c === mode).length
+    const mode = counts.find((c) => c > 0)
+    if (!mode) continue
+    const consistent = counts.filter((c) => c === mode).length
     // Score: prefer higher consistency, then higher count
     const score = consistent * 1000 + mode
 
@@ -59,37 +51,40 @@ export function detectDelimiter(input: string): string {
  * Parse a CSV string into a 2D array of cell values.
  */
 export function parseCsv(input: CsvInput, options?: CsvReadOptions): CellValue[][] {
-  const opts = normalizeReadOptions(options)
+  const opts = options ?? {}
+  const { header, skipHeaderRow, maxRows, typeInference, preserveLeadingZeros } = opts
 
   // Bytes are decoded here, honouring the byte-order mark; a string is
   // whatever the caller already decoded. See ./encoding.ts.
-  let text = decodeCsvInput(input, options?.encoding)
+  let text = decodeCsvInput(input, opts.encoding)
 
-  if (opts.skipBom) {
+  if (opts.skipBom !== false) {
     text = stripBom(text)
   }
 
   if (text.length === 0) return []
 
   const delimiter = opts.delimiter ?? detectDelimiter(text)
-  const quote = opts.quote
-  const escape = opts.escape
+  const quote = opts.quote ?? '"'
+  const escape = opts.escape ?? '"'
 
-  let rows: string[][]
-  let firstFieldQuoted: boolean[]
-  if (options?.fastMode) {
+  let rows: string[][] = []
+  let firstFieldQuoted: boolean[] = []
+  if (opts.fastMode) {
     rows = parseFast(text, delimiter)
-    // Fast mode does no quote handling, so no field is ever "quoted".
-    firstFieldQuoted = Array.from({ length: rows.length }, () => false)
   } else {
-    const parsed = parseRaw(text, delimiter, quote, escape)
-    rows = parsed.rows
-    firstFieldQuoted = parsed.firstFieldQuoted
+    for (let at = 0; at < text.length;) {
+      const row: string[] = []
+      const end = scanRecord(text, at, delimiter, quote, escape, row)
+      firstFieldQuoted.push(end < 0)
+      at = end < 0 ? ~end : end
+      rows.push(row)
+    }
   }
 
   // Skipped by record, not by newline: a quoted field in the preamble can
   // span lines, and streamCsvRows counts records.
-  const skipLines = options?.skipLines
+  const skipLines = opts.skipLines
   if (skipLines && skipLines > 0) {
     rows = rows.slice(skipLines)
     firstFieldQuoted = firstFieldQuoted.slice(skipLines)
@@ -100,15 +95,7 @@ export function parseCsv(input: CsvInput, options?: CsvReadOptions): CellValue[]
   // so a quoted field like "#not a comment" is preserved.
   const commentChar = opts.comment
   let filtered: CellValue[][] = commentChar
-    ? rows.filter((row, idx) => {
-        if (row.length === 0) return true
-        if (firstFieldQuoted[idx]) return true
-        const firstVal = row[0]
-        if (typeof firstVal === "string" && firstVal.startsWith(commentChar)) {
-          return false
-        }
-        return true
-      })
+    ? rows.filter((row, idx) => firstFieldQuoted[idx] || !row[0]?.startsWith(commentChar))
     : rows
 
   // Skip empty rows
@@ -138,32 +125,28 @@ export function parseCsv(input: CsvInput, options?: CsvReadOptions): CellValue[]
   // of its options "means the same thing in all three" readers. Here and in
   // streamCsvRows it rewrites the header row itself, which then names the
   // columns `transformValue` sees. See #439 §V.
-  const transformHeader = options?.transformHeader
-  if (opts.header && transformHeader && filtered.length > 0) {
-    filtered = [
-      filtered[0]!.map((value, index) => transformHeader(String(value ?? ""), index)),
-      ...filtered.slice(1),
-    ]
+  const transformHeader = opts.transformHeader
+  if (header && transformHeader && filtered.length > 0) {
+    filtered[0] = filtered[0]!.map((value, index) => transformHeader(String(value ?? ""), index))
   }
 
-  const headerRow = opts.header && filtered.length > 0 ? filtered[0]! : null
-  if (opts.header && opts.skipHeaderRow && filtered.length > 0) {
+  const headerRow = header && filtered.length > 0 ? filtered[0]! : null
+  if (header && skipHeaderRow && filtered.length > 0) {
     filtered = filtered.slice(1)
   }
 
   // Limit to maxRows data rows
-  if (opts.maxRows !== undefined && opts.maxRows >= 0 && filtered.length > opts.maxRows) {
-    filtered = filtered.slice(0, opts.maxRows)
+  if (maxRows !== undefined && maxRows >= 0 && filtered.length > maxRows) {
+    filtered = filtered.slice(0, maxRows)
   }
 
   // Type inference
-  if (opts.typeInference) {
-    const preserveLeadingZeros = opts.preserveLeadingZeros
-    filtered = filtered.map((row) => row.map((v) => inferType(v, preserveLeadingZeros)))
+  if (typeInference) {
+    filtered = filtered.map((row) => row.map((v) => inferType(v, preserveLeadingZeros !== false)))
   }
 
   // transformValue callback — applied after type inference
-  const transformValue = options?.transformValue
+  const transformValue = opts.transformValue
   if (transformValue) {
     // When we don't have headers we pass column index as the header name;
     // `headerRow` above is the first row when `header` is set.
@@ -176,7 +159,7 @@ export function parseCsv(input: CsvInput, options?: CsvReadOptions): CellValue[]
   }
 
   // onRow callback — called for each row after all processing
-  const onRow = options?.onRow
+  const onRow = opts.onRow
   if (onRow) {
     for (let i = 0; i < filtered.length; i++) {
       onRow(filtered[i]!, i)
@@ -230,142 +213,82 @@ export function parseCsvObjects<T extends Record<string, CellValue> = Record<str
 // ── Fast parser (no quote handling) ──────────────────────────────────
 
 function parseFast(input: string, delimiter: string): string[][] {
-  const rows: string[][] = []
   const lines = input.split(/\r\n|\r|\n/)
 
   // Drop trailing empty line from trailing newline
-  if (lines.length > 0 && lines[lines.length - 1] === "") {
-    lines.pop()
-  }
-
-  for (const line of lines) {
-    rows.push(line.split(delimiter))
-  }
-
-  return rows
+  if (lines.at(-1) === "") lines.pop()
+  return lines.map((line) => line.split(delimiter))
 }
 
 // ── Core parser (RFC 4180) ───────────────────────────────────────────
 
-function parseRaw(
-  input: string,
+/**
+ * Read the record starting at `start` into `row`, for parseCsv and
+ * streamCsvRows. Returns where the next one starts, as `~end` when the first
+ * field was quoted. An empty `quote` turns quoting off.
+ */
+export function scanRecord(
+  text: string,
+  start: number,
   delimiter: string,
   quote: string,
   escape: string,
-): { rows: string[][]; firstFieldQuoted: boolean[] } {
-  const rows: string[][] = []
-  // Tracks whether the FIRST field of each row was (at least partially) quoted.
-  // Used so comment filtering only applies to physically-unquoted leading #.
-  const firstFieldQuoted: boolean[] = []
-  let currentRow: string[] = []
-  let currentField = ""
-  let inQuoted = false
-  // Whether the field currently being built was opened with a quote char.
-  let fieldWasQuoted = false
-  let rowFirstQuoted = false
-  let i = 0
-  const len = input.length
+  row: string[],
+): number {
+  const length = text.length
+  if (!delimiter) throw new InvalidArgumentError("CSV delimiter cannot be empty")
+  const first = delimiter.charCodeAt(0)
+  let field = ""
+  let firstQuoted = false
+  let i = start
 
-  const pushRow = () => {
-    rows.push(currentRow)
-    firstFieldQuoted.push(rowFirstQuoted)
-  }
-
-  while (i < len) {
-    const ch = input[i]!
-
-    if (inQuoted) {
-      // Check for escape sequence (doubled quote or escape+quote)
-      if (ch === escape && i + 1 < len && input[i + 1] === quote) {
-        currentField += quote
-        i += 2
-        continue
-      }
-      // End of quoted field
-      if (ch === quote) {
-        inQuoted = false
-        i++
-        continue
-      }
-      // Any other character inside quotes
-      currentField += ch
-      i++
-      continue
-    }
-
-    // Not in quoted field
-
-    // Check for delimiter
-    if (startsWith(input, delimiter, i)) {
-      if (currentRow.length === 0) rowFirstQuoted = fieldWasQuoted
-      currentRow.push(currentField)
-      currentField = ""
-      fieldWasQuoted = false
+  while (i < length) {
+    const code = text.charCodeAt(i)
+    if (text.startsWith(delimiter, i)) {
+      row.push(field)
+      field = ""
       i += delimiter.length
-      continue
-    }
-
-    // Check for line endings
-    if (ch === "\r" || ch === "\n") {
-      if (currentRow.length === 0) rowFirstQuoted = fieldWasQuoted
-      currentRow.push(currentField)
-      currentField = ""
-      fieldWasQuoted = false
-      pushRow()
-      currentRow = []
-      rowFirstQuoted = false
-      // Consume \r\n as single line break
-      if (ch === "\r" && i + 1 < len && input[i + 1] === "\n") {
-        i += 2
-      } else {
-        i++
-      }
-      continue
-    }
-
-    // Start of quoted field (only at the start of a field)
-    if (ch === quote && currentField === "") {
-      inQuoted = true
-      fieldWasQuoted = true
+    } else if (code === 13 || code === 10) {
+      i += code === 13 && text.charCodeAt(i + 1) === 10 ? 2 : 1
+      break
+    } else if (field === "" && text[i] === quote) {
+      if (row.length === 0) firstQuoted = true
       i++
-      continue
+      for (;;) {
+        const end = text.indexOf(quote, i)
+        if (end < 0) {
+          field += text.slice(i)
+          i = length
+          break
+        }
+        if (end > i && text[end - 1] === escape) {
+          field += text.slice(i, end - 1) + quote
+          i = end + 1
+        } else if (escape === quote && text[end + 1] === quote) {
+          field += text.slice(i, end + 1)
+          i = end + 2
+        } else {
+          field += text.slice(i, end)
+          i = end + 1
+          break
+        }
+      }
+    } else {
+      let end = i + 1
+      for (; end < length; end++) {
+        const c = text.charCodeAt(end)
+        if (c === 13 || c === 10 || (c === first && text.startsWith(delimiter, end))) break
+      }
+      field += text.slice(i, end)
+      i = end
     }
-
-    // Regular character
-    currentField += ch
-    i++
   }
 
-  // Handle last field/row.
-  // Don't add a trailing empty row from a trailing newline, BUT preserve a
-  // final row whose single field was an explicit quoted-empty field ("").
-  if (currentField !== "" || currentRow.length > 0 || fieldWasQuoted) {
-    if (currentRow.length === 0) rowFirstQuoted = fieldWasQuoted
-    currentRow.push(currentField)
-    pushRow()
-  }
-
-  return { rows, firstFieldQuoted }
+  row.push(field)
+  return firstQuoted ? ~i : i
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────
-
-function normalizeReadOptions(options?: CsvReadOptions) {
-  return {
-    skipBom: options?.skipBom !== false,
-    delimiter: options?.delimiter,
-    quote: options?.quote ?? '"',
-    escape: options?.escape ?? '"',
-    typeInference: options?.typeInference ?? false,
-    preserveLeadingZeros: options?.preserveLeadingZeros !== false,
-    skipEmptyRows: options?.skipEmptyRows ?? false,
-    comment: options?.comment,
-    header: options?.header ?? false,
-    skipHeaderRow: options?.skipHeaderRow ?? false,
-    unescapeFormulae: options?.unescapeFormulae ?? false,
-    maxRows: options?.maxRows,
-  }
-}
 
 /**
  * Get up to `n` sample lines from input, splitting on unquoted newlines.
@@ -377,26 +300,10 @@ function getSampleLines(input: string, n: number): string[] {
   let inQuoted = false
   for (let i = 0; i < input.length && lines.length < n; i++) {
     const ch = input[i]!
-    if (inQuoted) {
-      if (ch === '"' && i + 1 < input.length && input[i + 1] === '"') {
-        current += ch
-        i++
-        continue
-      }
-      if (ch === '"') {
-        inQuoted = false
-        current += ch
-        continue
-      }
-      current += ch
-      continue
-    }
     if (ch === '"') {
-      inQuoted = true
-      current += ch
-      continue
-    }
-    if (ch === "\n" || ch === "\r") {
+      if (inQuoted && input[i + 1] === '"') i++
+      else inQuoted = !inQuoted
+    } else if (!inQuoted && (ch === "\n" || ch === "\r")) {
       if (current.length > 0) {
         lines.push(current)
         current = ""
@@ -408,7 +315,7 @@ function getSampleLines(input: string, n: number): string[] {
     }
     current += ch
   }
-  if (current.length > 0 && lines.length < n) {
+  if (current.length > 0) {
     lines.push(current)
   }
   return lines
@@ -422,38 +329,8 @@ function countUnquoted(line: string, delimiter: string): number {
   let inQuoted = false
   for (let i = 0; i < line.length; i++) {
     const ch = line[i]!
-    if (inQuoted) {
-      if (ch === '"' && i + 1 < line.length && line[i + 1] === '"') {
-        i++
-        continue
-      }
-      if (ch === '"') {
-        inQuoted = false
-        continue
-      }
-      continue
-    }
-    if (ch === '"') {
-      inQuoted = true
-      continue
-    }
-    if (startsWith(line, delimiter, i)) {
-      count++
-      i += delimiter.length - 1
-    }
+    if (ch === '"') inQuoted = !inQuoted
+    else if (!inQuoted && ch === delimiter) count++
   }
   return count
-}
-
-/**
- * `str.startsWith(prefix, offset)` without allocating — the parsers call
- * it once per character. Exported for `csv/stream.ts`, which scans the
- * same delimiters and quotes a character at a time.
- */
-export function startsWith(str: string, prefix: string, offset: number): boolean {
-  if (offset + prefix.length > str.length) return false
-  for (let i = 0; i < prefix.length; i++) {
-    if (str[offset + i] !== prefix[i]) return false
-  }
-  return true
 }

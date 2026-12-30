@@ -1,0 +1,90 @@
+name: PR benchmarks
+on:
+  pull_request:
+    branches: [main, v2]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+  push:
+    branches: [v2]
+    paths:
+      - "bench/**"
+      - "src/**"
+      - ".github/workflows/v2-bench.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmarks-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      # Preserve standalone v2 runs, but avoid running the same comparison
+      # twice while there is an open v2 → main PR.
+      - name: Check for an existing PR run
+        if: github.event_name == 'push'
+        id: duplicate
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const {data} = await github.rest.pulls.list({
+              ...context.repo, state: 'open', base: 'main', head: context.repo.owner + ':v2'
+            })
+            return data.some(pr => pr.head.sha === context.sha)
+      - uses: actions/checkout@v5
+        if: steps.duplicate.outputs.result != 'true'
+        with:
+          path: candidate
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        if: steps.duplicate.outputs.result != 'true'
+        with:
+          path: baseline
+          ref: ${{ github.base_ref == 'main' && github.event.pull_request.base.sha || 'main' }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        if: steps.duplicate.outputs.result != 'true'
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        if: steps.duplicate.outputs.result != 'true'
+        with:
+          bun-version: "1.4.2"
+      - name: Compare both revisions on the same runner
+        if: steps.duplicate.outputs.result != 'true'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number || 0 }}
+        run: |
+          mkdir report
+          git -C baseline rev-parse HEAD > report/base
+          echo "$PR_NUMBER" > report/pr
+          echo "### main $(cat report/base) → $(git -C candidate rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          for revision in baseline candidate; do
+            (cd "$revision" && bun install --frozen-lockfile && bun run build)
+          done
+          node candidate/bench/compare.mjs baseline 100000 3 > report/results.md
+          tee -a "$GITHUB_STEP_SUMMARY" < report/results.md
+      - uses: actions/upload-artifact@v4
+        if: steps.duplicate.outputs.result != 'true'
+        with:
+          name: benchmark-report
+          path: report/
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
+  comment:
+    needs: compare
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+    permissions:
+      actions: read
+      pull-requests: write
+    uses: ./.github/workflows/benchmark-comment.yml

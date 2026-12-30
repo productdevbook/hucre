@@ -140,6 +140,36 @@ describe("XLSX bounding-box limit", () => {
 })
 
 describe("ODS bounding-box limit", () => {
+  it("remembers the widest row across narrower repeats and interior gaps", async () => {
+    const bytes = await odsWithRows(
+      `<table:table-row><table:table-cell table:number-columns-repeated="3"><text:p>x</text:p></table:table-cell></table:table-row>` +
+        `<table:table-row/>` +
+        `<table:table-row table:number-rows-repeated="2"><table:table-cell><text:p>y</text:p></table:table-cell></table:table-row>`,
+    )
+    await expect(readOds(bytes, { maxTotalCells: 11 })).rejects.toThrow(
+      /12 cells, over the 11 limit/,
+    )
+    expect((await readOds(bytes, { maxTotalCells: 12 })).sheets[0]!.rows).toEqual([
+      ["x", "x", "x"],
+      [],
+      ["y"],
+      ["y"],
+    ])
+    await expect(readOds(bytes, { maxRows: 2, maxTotalCells: 5 })).rejects.toThrow(
+      /6 cells, over the 5 limit/,
+    )
+  })
+
+  it("caps a repeat to the rows remaining in the sheet before allocation", async () => {
+    const bytes = await odsWithRows(
+      `<table:table-row><table:table-cell><text:p>x</text:p></table:table-cell></table:table-row>` +
+        `<table:table-row table:number-rows-repeated="1048576"><table:table-cell><text:p>y</text:p></table:table-cell></table:table-row>`,
+    )
+    await expect(readOds(bytes, { maxTotalCells: 1 })).rejects.toThrow(
+      /1048576 cells, over the 1 limit/,
+    )
+  })
+
   it("rejects a wide row repeated across the whole sheet", async () => {
     // Each repeat attribute is individually capped; the product is what
     // was unbounded.

@@ -33,26 +33,21 @@ import { writeRootRels, writeWorkbookRels } from "./workbook-writer"
 import { createStylesCollector, type StylesCollector } from "./styles-writer"
 import {
   createSharedStrings,
-  DEFAULT_COL_WIDTH,
-  serializeColumns,
+  encodeSharedStrings,
+  prepareColumns,
   writeSharedStringsXml,
-  type ColumnRun,
-} from "./worksheet-writer"
-import {
-  cellRef,
-  columnCellStyle,
-  columnStyleLookup,
-  hasRowAttributes,
-  rowAttributes,
+  type SharedStringsCollector,
+  finishRow,
   serializeAutoFilter,
   serializeCell,
   serializeConditionalFormatting,
-  type ResolvedCell,
 } from "./worksheet-writer"
-import type { SharedStringsCollector } from "./worksheet-writer"
+import { cellRef } from "../_cell-address"
+import { columnStyleLookup, type ResolvedCell } from "./row-resolution"
 import { writeThemeXml } from "./theme-writer"
 import { MAX_SHEET_NAME_LENGTH, validateSheetName, validateSheetNames } from "../_validate"
 import { InvalidArgumentError } from "../errors"
+import { XmlChunker } from "../xml/chunker"
 import { xmlDocument, xmlDeclaration, xmlElement, xmlSelfClose } from "../xml/writer"
 
 const encoder = /* @__PURE__ */ new TextEncoder()
@@ -162,6 +157,8 @@ export interface StreamStyledCell {
   value?: CellValue
   style?: CellStyle
   formula?: string
+  /** Marks a string formula cache as an Excel error token (`t="e"`). */
+  formulaResultType?: "error"
   /** Per-run text formatting; non-empty runs take precedence over value. */
   richText?: RichTextRun[]
 }
@@ -275,9 +272,6 @@ export interface XlsxWriteStreamWorkbookOptions {
 /** Excel's hard row limit since Excel 2007 (2^20). */
 export const XLSX_MAX_ROWS_PER_SHEET = 1_048_576
 
-/** Flush the XML accumulator once it crosses this many characters. */
-const CHUNK_THRESHOLD = 64 * 1024
-
 // ── Row Serialization Core ──────────────────────────────────────────
 
 interface RowSerializerOptions {
@@ -344,20 +338,13 @@ class RowSerializer {
         value,
         style,
         styled ? raw.formula : undefined,
+        styled ? raw.formulaResultType : undefined,
         styled ? raw.richText : undefined,
       )
       if (cellXml) cellElements.push(cellXml)
     }
 
-    const attrs = rowAttributes(rowIndex, rowDef, this.styles)
-
-    if (cellElements.length === 0) {
-      // A row with no cells still has to be emitted when its definition asks
-      // for something — a height, a format, or a hidden/grouped row the
-      // caller wants.
-      return hasRowAttributes(rowDef) ? xmlSelfClose("row", attrs) : null
-    }
-    return xmlElement("row", attrs, cellElements)
+    return finishRow(rowIndex, rowDef, this.styles, cellElements)
   }
 
   /**
@@ -375,6 +362,7 @@ class RowSerializer {
     value: CellValue,
     style: CellStyle | undefined,
     formula?: string,
+    formulaResultType?: "error",
     richText?: RichTextRun[],
   ): string | null {
     // Both streaming APIs must carry runs to the shared serializer, which
@@ -382,6 +370,7 @@ class RowSerializer {
     const resolved: ResolvedCell = { value, style, richText }
     if (formula !== undefined) {
       resolved.formula = formula
+      resolved.formulaResultType = formulaResultType
       // A streamed cell carries one value, and when it also carries a
       // formula that value is the cached result.
       resolved.formulaResult = value
@@ -454,38 +443,8 @@ function buildSheetPrelude(
 
   // Columns
   if ((columns && columns.length > 0) || (columnRanges && columnRanges.length > 0)) {
-    const colRuns: ColumnRun[] = []
-    const defs = columns ?? []
-    for (let i = 0; i < defs.length; i++) {
-      const col = defs[i]
-      // The column's format goes on `<col style>` as well as on the cells,
-      // so it survives a read and applies to cells typed later, as in
-      // writeXlsx (#439 §W). The xf is allocated here, before the cols are
-      // written, and styles.xml is only serialised after every sheet is
-      // done, so the id is always valid. See #616.
-      const colStyle = columnCellStyle(col)
-      const styleId = colStyle ? styles.addStyle(colStyle) : 0
-      if (col.width !== undefined || col.hidden || col.outlineLevel || styleId !== 0) {
-        // min/max are added by coalesceColumns, after the style id is part
-        // of the attributes: adjacent columns merge only when it matches.
-        const colAttrs: Record<string, string | number | boolean> = {}
-        if (col.width !== undefined) {
-          colAttrs["width"] = col.width
-          colAttrs["customWidth"] = true
-        } else {
-          // Excel shows a `<col>` without a width zero wide. See #603.
-          colAttrs["width"] = DEFAULT_COL_WIDTH
-        }
-        if (styleId !== 0) colAttrs["style"] = styleId
-        if (col.hidden) colAttrs["hidden"] = true
-        if (col.outlineLevel) colAttrs["outlineLevel"] = col.outlineLevel
-        colRuns.push({ index: i, attrs: colAttrs })
-      }
-    }
-    const colElements = serializeColumns(colRuns, columnRanges, columns, styles)
-    if (colElements.length > 0) {
-      parts.push(xmlElement("cols", undefined, colElements))
-    }
+    const xml = prepareColumns(columns, columnRanges, styles, false).finish()
+    if (xml) parts.push(xml)
   }
 
   return parts
@@ -598,11 +557,10 @@ export class XlsxStreamWriter implements SpreadsheetStreamWriter {
   private maxRowsPerSheet: number
   private repeatHeaders: boolean
   private serializer: RowSerializer
-  /**
-   * One fragment array per sheet. New sheets are appended when the row
-   * limit is reached.
-   */
-  private sheetFragments: string[][] = [[]]
+  // Encode rows in batches so their XML strings can be collected during
+  // addRow. Retaining the chunks also makes finish repeatable.
+  private chunker = new XmlChunker()
+  private sheetChunks: Uint8Array[][] = [[]]
   /** Row index within the *current* sheet, NOT the global count. */
   private currentSheetRowCount = 0
   /** Global row count across every sheet — preserves the original semantics. */
@@ -675,7 +633,8 @@ export class XlsxStreamWriter implements SpreadsheetStreamWriter {
    * header row at the top of the new sheet.
    */
   private rolloverSheet(): void {
-    this.sheetFragments.push([])
+    this.flushRows()
+    this.sheetChunks.push([])
     this.currentSheetRowCount = 0
 
     if (this.repeatHeaders && this.headerRowValues) {
@@ -697,8 +656,14 @@ export class XlsxStreamWriter implements SpreadsheetStreamWriter {
   ): void {
     const xml = this.serializer.serializeRow(rowIndex, values, this.rowDefs?.get(globalRow))
     if (xml) {
-      this.sheetFragments[this.sheetFragments.length - 1]!.push(xml)
+      const chunk = this.chunker.push(xml)
+      if (chunk) this.sheetChunks[this.sheetChunks.length - 1].push(chunk)
     }
+  }
+
+  private flushRows(): void {
+    const chunk = this.chunker.flush()
+    if (chunk) this.sheetChunks[this.sheetChunks.length - 1].push(chunk)
   }
 
   /** Add a row from an object, using column definitions for value extraction.
@@ -711,7 +676,8 @@ export class XlsxStreamWriter implements SpreadsheetStreamWriter {
   /** Finalize and return the XLSX buffer */
   async finish(): Promise<Uint8Array> {
     const hasSharedStrings = this.serializer.sharedStrings.count() > 0
-    const sheetCount = this.sheetFragments.length
+    this.flushRows()
+    const sheetCount = this.sheetChunks.length
 
     // Build the same view/columns prelude for every emitted sheet.
     const sheetPrelude = buildSheetPrelude(
@@ -750,30 +716,23 @@ export class XlsxStreamWriter implements SpreadsheetStreamWriter {
 
     // xl/sharedStrings.xml (if any strings)
     if (hasSharedStrings) {
-      zip.add(
-        "xl/sharedStrings.xml",
-        encoder.encode(writeSharedStringsXml(this.serializer.sharedStrings)),
-      )
+      zip.add("xl/sharedStrings.xml", encodeSharedStrings(this.serializer.sharedStrings))
     }
 
-    // xl/worksheets/sheet{N}.xml — one entry per fragment array
+    const open = encoder.encode(
+      xmlDeclaration() +
+        `<worksheet xmlns="${NS_SPREADSHEET}" xmlns:r="${NS_R}">` +
+        sheetPrelude.join(""),
+    )
+    const dataStart = encoder.encode("<sheetData>")
+    const empty = encoder.encode("<sheetData/>")
     for (let s = 0; s < sheetCount; s++) {
-      const fragments = this.sheetFragments[s]!
-      const worksheetParts: string[] = []
-      worksheetParts.push(...sheetPrelude)
-      worksheetParts.push(xmlElement("sheetData", undefined, fragments.length > 0 ? fragments : ""))
-      // Merges belong to the first sheet: a rollover splits one logical sheet
-      // into several, and a range copied onto the continuation would cover
-      // rows it was never meant to.
-      if (s === 0 && this.merges?.length) {
-        worksheetParts.push(serializeMergeCells(this.merges))
-      }
-      const worksheetXml = xmlDocument(
-        "worksheet",
-        { xmlns: NS_SPREADSHEET, "xmlns:r": NS_R },
-        worksheetParts,
-      )
-      zip.add(`xl/worksheets/sheet${s + 1}.xml`, encoder.encode(worksheetXml))
+      const chunks = this.sheetChunks[s]
+      const start = chunks.length ? dataStart : empty
+      // Merges belong only to the first sheet after rollover.
+      const merges = s === 0 && this.merges?.length ? serializeMergeCells(this.merges) : ""
+      const tail = encoder.encode((chunks.length ? "</sheetData>" : "") + merges + "</worksheet>")
+      zip.add(`xl/worksheets/sheet${s + 1}.xml`, [open, start, ...chunks, tail])
     }
 
     // xl/workbook.xml
@@ -1143,30 +1102,6 @@ async function* xlsxStreamEntries(
 }
 
 // ── Streaming helpers ───────────────────────────────────────────────
-
-/** Accumulate XML text and hand it back as ~64 KB encoded chunks. */
-class XmlChunker {
-  private pending: string[] = []
-  private size = 0
-
-  /** Buffer `xml`, returning an encoded chunk once the threshold is crossed. */
-  push(xml: string): Uint8Array | undefined {
-    if (xml.length === 0) return undefined
-    this.pending.push(xml)
-    this.size += xml.length
-    if (this.size < CHUNK_THRESHOLD) return undefined
-    return this.flush()
-  }
-
-  /** Encode and release whatever is still buffered. */
-  flush(): Uint8Array | undefined {
-    if (this.size === 0) return undefined
-    const text = this.pending.join("")
-    this.pending = []
-    this.size = 0
-    return encoder.encode(text)
-  }
-}
 
 interface RowCursor {
   /** Consume the next row, or `undefined` when the source is exhausted. */

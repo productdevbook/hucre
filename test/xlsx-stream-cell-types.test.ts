@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { ZipWriter } from "../src/zip/writer"
+import { writeXlsx } from "../src/xlsx/writer"
 import { readXlsx } from "../src/xlsx/reader"
 import { streamXlsxRows } from "../src/xlsx/stream-reader"
 import type { StreamRow, StreamXlsxOptions } from "../src/xlsx/stream-reader"
@@ -99,6 +100,8 @@ describe("streamXlsxRows with cellTypes", () => {
 
     const [row] = await streamed(bytes, { cellTypes: true })
 
+    // ECMA-376 Part 1 §18.3.1.4 separates the cell type t from its
+    // value and formula. G1 and J1 have identical text but different types.
     expect(row.values[6]).toBe("#N/A")
     expect(row.types![6]).toBe("error")
     expect(row.values[9]).toBe("#N/A")
@@ -109,6 +112,48 @@ describe("streamXlsxRows with cellTypes", () => {
     expect(row.formulaResultTypes![11]).toBe("error")
     expect(row.types![14]).toBe("formula")
     expect(row.types![15]).toBe("formula")
+  })
+
+  it("keeps formulas whose cached text points at plain and rich shared strings", async () => {
+    const bytes = await workbook(
+      '<row r="1"><c r="A1" t="s"><f>"plain"</f><v>0</v></c>' +
+        '<c r="B1" t="s"><f>"bold tail"</f><v>1</v></c></row>',
+    )
+    const sheet = (await readXlsx(bytes)).sheets[0]!
+    const [row] = await streamed(bytes, { cellTypes: true })
+    expect(row.values).toEqual(["plain", "bold tail"])
+    const rewritten = await writeXlsx({
+      sheets: [{ name: "S", rows: sheet.rows, cells: sheet.cells }],
+    })
+    for (const input of [(await readXlsx(rewritten)).sheets[0]!, sheet]) {
+      expect(input.rows).toEqual([["plain", "bold tail"]])
+      expect(input.cells?.get("0,0")).toMatchObject({
+        type: "formula",
+        formula: '"plain"',
+        formulaResult: "plain",
+      })
+      expect(input.cells?.get("0,1")).toMatchObject({
+        type: "formula",
+        formula: '"bold tail"',
+        formulaResult: "bold tail",
+      })
+    }
+    expect(row.types).toEqual(["formula", "formula"])
+  })
+
+  it("does not invent cached results for uncached error and shared string formulas", async () => {
+    const bytes = await workbook(
+      '<row r="1"><c r="A1" t="e"><f>1/0</f></c>' + '<c r="B1" t="s"><f>"plain"</f></c></row>',
+    )
+    const [row] = await streamed(bytes, { cellTypes: true })
+    expect(row.values).toEqual([null, null])
+    expect(row.types).toEqual(["formula", "formula"])
+    expect(row.formulaResultTypes).toEqual([undefined, undefined])
+    const sheet = (await readXlsx(bytes)).sheets[0]!
+    for (const key of ["0,0", "0,1"]) {
+      expect(sheet.cells?.get(key)).toMatchObject({ type: "formula", formulaResult: null })
+      expect(sheet.cells?.get(key)).not.toHaveProperty("formulaResultType")
+    }
   })
 
   it("types a formula with no cached result as a formula", async () => {
@@ -122,6 +167,8 @@ describe("streamXlsxRows with cellTypes", () => {
     const [row] = await streamed(bytes, { cellTypes: true })
     const sheet = (await readXlsx(bytes, { sparse: true })).sheets[0]!
 
+    // ECMA-376 Part 1 §18.3.1.40 lets B1 refer to the shared formula
+    // by si. CT_Cell in §A.2 makes <v> optional independently of <f>.
     expect(row.types).toEqual(["formula", "formula", "formula", "formula"])
     for (let col = 0; col < 4; col++) {
       expect(sheet.cells?.get(`0,${col}`)?.type).toBe("formula")
@@ -179,5 +226,30 @@ describe("streamXlsxRows with cellTypes", () => {
     for await (const row of streamXlsxRows(input, { cellTypes: true })) rows.push(row)
 
     expect(rows[0].types![6]).toBe("error")
+  })
+})
+
+describe("inline phonetic runs", () => {
+  const values = ["東京", "大阪", "尾"]
+  const xml =
+    '<row r="1">' +
+    '<c r="A1" t="inlineStr"><is><t>東京</t><rPh sb="0" eb="1"><t>とう</t></rPh>' +
+    '<rPh sb="1" eb="2"><t>きょう</t></rPh><phoneticPr fontId="1"/></is></c>' +
+    '<c r="B1" t="inlineStr"><is><r><t>大</t></r><r><t>阪</t></r>' +
+    '<rPh sb="0" eb="2"><t>おおさか</t></rPh></is></c>' +
+    '<c r="C1" t="inlineStr"><is><t>尾</t></is></c></row>'
+
+  it("keeps pronunciation hints out of worksheet values", async () => {
+    // ECMA-376 Part 1 §18.3.1.53 places inline text in <is>. Each
+    // <rPh> (§18.4.6) annotates a span of the base text with pronunciation.
+    const sheet = (await readXlsx(await workbook(xml))).sheets[0]!
+    expect(sheet.rows).toEqual([values])
+    expect(sheet.cells?.get("0,1")?.richText).toEqual([{ text: "大" }, { text: "阪" }])
+  })
+
+  it("streams only the base text and preserves the next cell's type", async () => {
+    const [row] = await streamed(await workbook(xml), { cellTypes: true })
+    expect(row.values).toEqual(values)
+    expect(row.types).toEqual(["string", "richText", "string"])
   })
 })

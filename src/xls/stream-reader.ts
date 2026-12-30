@@ -12,6 +12,7 @@ import { applyRangeFilter, parseRangeFilter, resolveTargetSheet } from "../_stre
 import { RecordCursor, recordStarts, SID } from "./biff"
 import {
   asParseError,
+  assertEof,
   assertInSheetBounds,
   decodeCells,
   openWorkbookStream,
@@ -127,12 +128,13 @@ function* streamedRows(
       }
       placeCell(values, col, value)
     }
-    for (let rec = cursor.next(); rec; rec = cursor.next()) {
-      if (rec.id === SID.EOF) break
+    let rec = cursor.next()
+    for (; rec && rec.id !== SID.EOF; rec = cursor.next()) {
       decodeCells(rec, cursor, globals, set)
       for (const row of ready) yield row
       ready.length = 0
     }
+    assertEof(rec)
     if (index >= 0) yield { index, values }
   } catch (err) {
     throw asParseError(err)
@@ -171,10 +173,9 @@ function* bufferedRows(
       if (!values) byRow.set(row, (values = []))
       placeCell(values, col, value)
     }
-    for (let rec = cursor.next(); rec; rec = cursor.next()) {
-      if (rec.id === SID.EOF) break
-      decodeCells(rec, cursor, globals, set)
-    }
+    let rec = cursor.next()
+    for (; rec && rec.id !== SID.EOF; rec = cursor.next()) decodeCells(rec, cursor, globals, set)
+    assertEof(rec)
   } catch (err) {
     throw asParseError(err)
   }

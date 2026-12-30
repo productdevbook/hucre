@@ -1478,6 +1478,15 @@ describe("resolveAxes", () => {
 })
 
 describe("parseAxisInfo", () => {
+  it("reads date-axis intervals without category flags and ignores blank bounds", () => {
+    const axis = el(
+      "dateAx",
+      '<c:scaling><c:min val="  "/><c:max val="15"/></c:scaling>' +
+        '<c:tickLblSkip val="3"/><c:auto val="0"/><c:noMultiLvlLbl val="1"/>',
+    )
+    expect(parseAxisInfo(axis, "between")).toEqual({ scale: { max: 15 }, tickLblSkip: 3 })
+  })
+
   it("threads the axis-title border cap and compound onto the parsed record", () => {
     // `<c:catAx><c:title><c:spPr><a:ln cap=".." cmpd=".."/>` is the only
     // route these two knobs reach `ChartAxisInfo`.
@@ -1695,7 +1704,7 @@ describe("parseLegendEntries", () => {
     }
   })
 
-  it("skips an <a:solidFill> that carries no <a:srgbClr>", () => {
+  it("reads theme colors in legend entries and rejects unknown slots", () => {
     const entries = parseLegendEntries(
       legend(
         '<c:legendEntry><c:idx val="0"/><c:txPr><a:p><a:pPr><a:defRPr>' +
@@ -1703,7 +1712,15 @@ describe("parseLegendEntries", () => {
           "</a:pPr></a:p></c:txPr></c:legendEntry>",
       ),
     )
-    expect(entries?.[0].color).toBeUndefined()
+    expect(entries?.[0].color).toEqual({ theme: "tx1" })
+    const invalid = parseLegendEntries(
+      legend(
+        '<c:legendEntry><c:idx val="0"/><c:txPr><a:p><a:pPr><a:defRPr>' +
+          '<a:solidFill><a:schemeClr val="tx9"/></a:solidFill></a:defRPr>' +
+          "</a:pPr></a:p></c:txPr></c:legendEntry>",
+      ),
+    )
+    expect(invalid?.[0].color).toBeUndefined()
   })
 })
 

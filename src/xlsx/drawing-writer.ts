@@ -3,8 +3,15 @@
 // for embedding images, text boxes, and native charts in XLSX
 // worksheets.
 
+import { IMAGE_MIME } from "../_media"
 import type { SheetChart, SheetImage, SheetTextBox } from "../_types"
-import { xmlDocument, xmlElement, xmlSelfClose, xmlEscape } from "../xml/writer"
+import {
+  dropIllegalXmlChars,
+  xmlDocument,
+  xmlElement,
+  xmlSelfClose,
+  xmlEscape,
+} from "../xml/writer"
 
 // ── Namespaces ───────────────────────────────────────────────────────
 
@@ -86,22 +93,6 @@ export interface DrawingResult {
 
 // ── Extension / Content Type Mapping ─────────────────────────────────
 
-const IMAGE_EXTENSIONS: Record<string, string> = {
-  png: "png",
-  jpeg: "jpeg",
-  gif: "gif",
-  svg: "svg",
-  webp: "webp",
-}
-
-const IMAGE_CONTENT_TYPES: Record<string, string> = {
-  png: "image/png",
-  jpeg: "image/jpeg",
-  gif: "image/gif",
-  svg: "image/svg+xml",
-  webp: "image/webp",
-}
-
 // ── Writer ───────────────────────────────────────────────────────────
 
 /** Default textbox width in EMU */
@@ -135,8 +126,8 @@ export function writeDrawing(
     const img = images[i]
     const imageIndex = imageStartIndex + i
     const rId = `rId${i + 1}`
-    const ext = IMAGE_EXTENSIONS[img.type] ?? "png"
-    const contentType = IMAGE_CONTENT_TYPES[img.type] ?? "image/png"
+    const ext = img.type in IMAGE_MIME ? img.type : "png"
+    const contentType = IMAGE_MIME[img.type] ?? "image/png"
     const mediaPath = `xl/media/image${imageIndex}.${ext}`
     const relTarget = `../media/image${imageIndex}.${ext}`
 
@@ -169,8 +160,8 @@ export function writeDrawing(
       id: i + 2,
       name: `Picture ${i + 1}`,
     }
-    if (img.title) cNvPrAttrs.title = img.title
-    if (img.altText) cNvPrAttrs.descr = img.altText
+    if (img.title) cNvPrAttrs.title = dropIllegalXmlChars(img.title)
+    if (img.altText) cNvPrAttrs.descr = dropIllegalXmlChars(img.altText)
 
     const nvPicPr = xmlElement("xdr:nvPicPr", undefined, [
       xmlSelfClose("xdr:cNvPr", cNvPrAttrs),
@@ -243,8 +234,8 @@ export function writeDrawing(
         id: shapeId++,
         name: `TextBox ${t + 1}`,
       }
-      if (tb.title) cNvPrAttrs.title = tb.title
-      if (tb.altText) cNvPrAttrs.descr = tb.altText
+      if (tb.title) cNvPrAttrs.title = dropIllegalXmlChars(tb.title)
+      if (tb.altText) cNvPrAttrs.descr = dropIllegalXmlChars(tb.altText)
 
       const nvSpPr = xmlElement("xdr:nvSpPr", undefined, [
         xmlSelfClose("xdr:cNvPr", cNvPrAttrs),
@@ -356,8 +347,8 @@ export function writeDrawing(
         id: shapeId++,
         name: `Chart ${c + 1}`,
       }
-      if (chart.frameTitle) cNvPrAttrs.title = chart.frameTitle
-      if (chart.altText) cNvPrAttrs.descr = chart.altText
+      if (chart.frameTitle) cNvPrAttrs.title = dropIllegalXmlChars(chart.frameTitle)
+      if (chart.altText) cNvPrAttrs.descr = dropIllegalXmlChars(chart.altText)
 
       const nvGraphicFramePr = xmlElement("xdr:nvGraphicFramePr", undefined, [
         xmlSelfClose("xdr:cNvPr", cNvPrAttrs),

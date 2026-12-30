@@ -60,6 +60,46 @@ describe("ZipStreamReader (local-header streaming)", () => {
     expect(seen.get("c.bin")).toBe(decoder.decode(new Uint8Array([1, 2, 3, 4, 5])))
   })
 
+  it("keeps a large source chunk intact when a header straddles the boundary", async () => {
+    const zip = new ZipWriter()
+    zip.add("a", new Uint8Array(256 * 1024).fill(42), { compress: false })
+    const bytes = await zip.build()
+    const tail = bytes.slice(3)
+    const reader = new ZipStreamReader(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(bytes.slice(0, 3))
+          controller.enqueue(tail)
+          controller.close()
+        },
+      }),
+    )
+    const stream = reader.entryStream((await reader.nextEntry())!).getReader()
+    const { value } = await stream.read()
+    expect(value![0]).toBe(42)
+    expect(value!.buffer === tail.buffer).toBe(true)
+    await stream.cancel()
+    await reader.close()
+  })
+
+  it("owns stored metadata even when the input uses Node Buffer views", async () => {
+    const zip = new ZipWriter()
+    zip.add("a", encoder.encode("hello"), { compress: false })
+    const bytes = await zip.build()
+    // Model Buffer without importing Node types in the platform-neutral tests.
+    class BufferView extends Uint8Array<ArrayBuffer> {
+      override slice(start?: number, end?: number) {
+        return this.subarray(start, end)
+      }
+    }
+    const reader = new ZipStreamReader(
+      chunkedStream(new BufferView(bytes.slice().buffer), bytes.length).stream,
+    )
+    const data = await reader.readEntryBytes((await reader.nextEntry())!)
+    data.fill(0)
+    expect(await reader.drainToBuffer()).toEqual(bytes)
+  })
+
   it("skipEntry advances past a body without decoding it", async () => {
     const zw = new ZipWriter()
     zw.add("skip.txt", encoder.encode("ignore me ".repeat(100)))
@@ -151,4 +191,14 @@ describe("streamXlsxRows over ReadableStream — true streaming (#77)", () => {
     // whole archive — the trailing huge sheet was never read.
     expect(pulled()).toBeLessThan(bytes.length / 2)
   })
+})
+
+it("bounds the fallback prefix even when the worksheet could stream directly", async () => {
+  const bytes = await writeXlsx({ sheets: [{ name: "S", rows: [[1]] }] })
+  const { stream, pulled } = chunkedStream(bytes, 32)
+  await expect(collect(streamXlsxRows(stream, { maxInputBytes: 64 }))).rejects.toThrow(
+    /maxInputBytes/,
+  )
+  expect(pulled()).toBeLessThanOrEqual(128)
+  expect(stream.locked).toBe(false)
 })

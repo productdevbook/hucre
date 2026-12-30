@@ -16,7 +16,7 @@
 import { readCfb, writeCfb } from "./cfb"
 import { DecryptionError } from "../../errors"
 import { MAX_SPIN_COUNT } from "../../limits"
-import { sha512Spin } from "./sha512"
+import { sha512, sha512Spin } from "./sha512"
 
 // Block keys (MS-OFFCRYPTO §2.3.4.x).
 const BLOCK_VERIFIER_INPUT = new Uint8Array([0xfe, 0xa7, 0xd2, 0x76, 0x3b, 0x4b, 0x9e, 0x79])
@@ -26,6 +26,8 @@ const BLOCK_HMAC_KEY = new Uint8Array([0x5f, 0xb2, 0xad, 0x01, 0x0c, 0xb9, 0xe1,
 const BLOCK_HMAC_VALUE = new Uint8Array([0xa0, 0x67, 0x7f, 0x02, 0xb2, 0x2c, 0x84, 0x33])
 
 const SEGMENT = 4096
+// Segments encrypted at once: each SubtleCrypto call is a round trip.
+const PARALLEL = 64
 // Rounds hashed between yields in the SHA-512 spin — ~10 ms on a laptop.
 const SPIN_CHUNK = 10_000
 const ZERO_IV = new Uint8Array(16)
@@ -320,6 +322,22 @@ function fitIv(h: Uint8Array, blockSize: number): Uint8Array {
   return out
 }
 
+/** IV of each segment: the key data salt hashed with the segment number. */
+async function segmentIvs(count: number, keyData: AgileKeyData): Promise<Uint8Array[]> {
+  const input = concat([keyData.saltValue, new Uint8Array(4)])
+  const view = new DataView(input.buffer)
+  const ivs: Uint8Array[] = []
+  for (let i = 0; i < count; i++) {
+    view.setUint32(keyData.saltValue.length, i, true)
+    const hash =
+      keyData.hashAlgorithm === "SHA-512"
+        ? sha512(input)
+        : await digest(keyData.hashAlgorithm, input)
+    ivs.push(fitIv(hash, keyData.blockSize))
+  }
+  return ivs
+}
+
 async function decryptPackage(
   pkg: Uint8Array,
   secretKey: Uint8Array,
@@ -327,23 +345,20 @@ async function decryptPackage(
 ): Promise<Uint8Array> {
   const totalSize = Number(new DataView(pkg.buffer, pkg.byteOffset, 8).getBigUint64(0, true))
   const cipher = pkg.subarray(8)
-  const out = new Uint8Array(Math.ceil(cipher.length / SEGMENT) * SEGMENT)
-  const counter = new Uint8Array(4)
-  const cv = new DataView(counter.buffer)
-  let off = 0
-  let segIndex = 0
-  while (off < cipher.length) {
-    const chunk = cipher.subarray(off, Math.min(off + SEGMENT, cipher.length))
-    cv.setUint32(0, segIndex, true)
-    const segIv = fitIv(
-      await digest(keyData.hashAlgorithm, concat([keyData.saltValue, counter])),
-      keyData.blockSize,
-    )
-    const plain = await aesDecrypt(secretKey, segIv, chunk)
-    out.set(plain, off)
-    off += SEGMENT
-    segIndex++
+  const segments = Math.ceil(cipher.length / SEGMENT)
+  if (!segments) return new Uint8Array(0)
+  const ivs = await segmentIvs(segments, keyData)
+  // One CBC pass over all segments, then repair the first block of each,
+  // which was chained to the previous segment instead of to its own IV.
+  const plain = await aesDecryptRaw(await importAesKey(secretKey), ivs[0]!, cipher)
+  for (let s = 1; s < segments; s++) {
+    const off = s * SEGMENT
+    const segIv = ivs[s]!
+    for (let i = 0; i < 16; i++) plain[off + i]! ^= cipher[off - 16 + i]! ^ segIv[i]!
   }
+  if (totalSize <= plain.length) return plain.subarray(0, totalSize)
+  const out = new Uint8Array(segments * SEGMENT)
+  out.set(plain)
   return out.subarray(0, totalSize)
 }
 
@@ -352,27 +367,21 @@ async function encryptPackage(
   secretKey: Uint8Array,
   keyData: AgileKeyData,
 ): Promise<Uint8Array> {
-  const header = new Uint8Array(8)
-  new DataView(header.buffer).setBigUint64(0, BigInt(zip.length), true)
   const padded = padBlock(zip, SEGMENT) // segment-align (also block-aligned)
-  const out = new Uint8Array(padded.length)
-  const counter = new Uint8Array(4)
-  const cv = new DataView(counter.buffer)
-  let off = 0
-  let segIndex = 0
-  while (off < padded.length) {
-    const chunk = padded.subarray(off, off + SEGMENT)
-    cv.setUint32(0, segIndex, true)
-    const segIv = fitIv(
-      await digest(keyData.hashAlgorithm, concat([keyData.saltValue, counter])),
-      keyData.blockSize,
+  const out = new Uint8Array(8 + padded.length)
+  new DataView(out.buffer).setBigUint64(0, BigInt(zip.length), true)
+  const ivs = await segmentIvs(padded.length / SEGMENT, keyData)
+  const key = await importAesKey(secretKey)
+  for (let first = 0; first < ivs.length; first += PARALLEL) {
+    await Promise.all(
+      ivs.slice(first, first + PARALLEL).map(async (segIv, i) => {
+        const off = (first + i) * SEGMENT
+        const chunk = padded.subarray(off, off + SEGMENT)
+        out.set(await aesEncryptRawKey(key, segIv, chunk), 8 + off)
+      }),
     )
-    const enc = await aesEncrypt(secretKey, segIv, chunk)
-    out.set(enc, off)
-    off += SEGMENT
-    segIndex++
   }
-  return concat([header, out])
+  return out
 }
 
 // ── WebCrypto primitives ─────────────────────────────────────────────

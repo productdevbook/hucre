@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { crc32, deflate, inflate } from "../src/zip/deflate"
+import { CRC32_INIT, crc32Update, crc32Final, crc32, deflate, inflate } from "../src/zip/deflate"
 import { ZipReader } from "../src/zip/reader"
 import { ZipWriter } from "../src/zip/writer"
 
@@ -138,6 +138,15 @@ describe("crc32", () => {
   it("computes CRC-32 of single byte", () => {
     const data = new Uint8Array([0x00])
     expect(crc32(data)).toBe(0xd202ef8d)
+  })
+
+  it("matches the standard byte sequence across unaligned chunk boundaries", () => {
+    const bytes = Uint8Array.from({ length: 256 }, (_, i) => i)
+    for (let split = 0; split <= bytes.length; split++) {
+      const prefix = crc32Update(CRC32_INIT, bytes.subarray(0, split))
+      const complete = crc32Update(prefix, bytes.subarray(split))
+      expect(crc32Final(complete)).toBe(0x29058c73)
+    }
   })
 
   it("handles binary data", () => {

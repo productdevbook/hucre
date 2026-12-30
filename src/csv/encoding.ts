@@ -42,7 +42,7 @@ export function detectBom(bytes: Uint8Array): { encoding: BomEncoding; length: n
 export type CsvInput = string | Uint8Array | ArrayBuffer
 
 function toBytes(input: Uint8Array | ArrayBuffer): Uint8Array {
-  return input instanceof Uint8Array ? input : new Uint8Array(input)
+  return ArrayBuffer.isView(input) ? input : new Uint8Array(input)
 }
 
 /**

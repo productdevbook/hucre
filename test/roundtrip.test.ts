@@ -114,6 +114,20 @@ describe("roundtrip — openXlsx", () => {
     expect(rawEntries.has("xl/styles.xml")).toBe(true)
   })
 
+  it("retains relationships but releases verified XML that save regenerates", async () => {
+    const bytes = await createBasicXlsx([{ name: "S", rows: [["first"], ["second"]] }])
+    const opened = await openXlsx(bytes)
+    const { rawEntries } = opened[ROUNDTRIP_STATE]
+    expect(rawEntries.has("xl/worksheets/sheet1.xml")).toBe(false)
+    expect(rawEntries.has("xl/sharedStrings.xml")).toBe(false)
+    expect(rawEntries.has("xl/_rels/workbook.xml.rels")).toBe(true)
+    opened.sheets[0].rows[0][0] = "changed"
+    for (let i = 0; i < 2; i++) {
+      const result = await readXlsx(await saveXlsx(opened))
+      expect(result.sheets[0].rows).toEqual([["changed"], ["second"]])
+    }
+  })
+
   it("stores content types and root rels", async () => {
     const xlsx = await createBasicXlsx([{ name: "Sheet1", rows: [["A"]] }])
 
@@ -129,6 +143,30 @@ describe("roundtrip — openXlsx", () => {
     const wb = await openXlsx(xlsx)
     expect(wb[ROUNDTRIP_STATE].modifiedParts).toBeInstanceOf(Set)
     expect(wb[ROUNDTRIP_STATE].modifiedParts.size).toBe(0)
+  })
+
+  // ECMA-376 Part 1 §18.2.28 puts the date system and both preferences on workbookPr.
+  it("keeps literal workbook preferences while honoring date system edits", async () => {
+    const path = "xl/workbook.xml"
+    const fresh = await createBasicXlsx([{ name: "Data", rows: [[1]] }])
+    const xml = await zipExtractText(fresh, path)
+    expect(xml).not.toMatch(/<workbookPr\b/)
+    const input = xml.replace(
+      "<bookViews>",
+      '<workbookPr date1904="1" filterPrivacy="false" defaultThemeVersion="0" codeName="OldCode" saveExternalLinkValues="0"/><bookViews>',
+    )
+    const book = await openXlsx(await injectEntries(fresh, [{ path, data: encoder.encode(input) }]))
+    expect(book.dateSystem).toBe("1904")
+    for (const system of ["1900", "1904"] as const) {
+      book.dateSystem = system
+      const saved = await saveXlsx(book)
+      const props = (await zipExtractText(saved, path)).match(/<workbookPr\b[^>]*>/g)
+      expect(props).toHaveLength(1)
+      expect(props![0]).toContain('filterPrivacy="false"')
+      expect(props![0]).toContain('defaultThemeVersion="0"')
+      expect(props![0]).not.toMatch(/codeName|saveExternalLinkValues/)
+      expect((await readXlsx(saved)).dateSystem).toBe(system)
+    }
   })
 
   it("keeps the preservation state off the public shape", async () => {
@@ -372,20 +410,34 @@ describe("roundtrip — preserve unknown ZIP entries", () => {
     expect(zipHas(saved, "xl/printerSettings/printerSettings1.bin")).toBe(true)
   })
 
-  it("preserves customXml through round-trip", async () => {
-    const xlsx = await createBasicXlsx([{ name: "Sheet1", rows: [["Custom"]] }])
-
-    const customXml = encoder.encode("<custom>data</custom>")
-    const xlsxWithCustom = await injectEntries(xlsx, [
-      { path: "customXml/item1.xml", data: customXml },
+  it("preserves opaque custom XML relationships while updating a worksheet link", async () => {
+    const xlsx = await createBasicXlsx([
+      {
+        name: "Sheet1",
+        rows: [["Custom"]],
+        cells: new Map([["0,0", { hyperlink: { target: "https://old.example" } }]]),
+      },
     ])
-
-    const wb = await openXlsx(xlsxWithCustom)
+    const parts = [
+      { path: "customXml/item1.xml", data: encoder.encode("<custom>data</custom>") },
+      { path: "customXml/itemProps1.xml", data: encoder.encode('<properties id="42"/>') },
+      {
+        path: "customXml/_rels/item1.xml.rels",
+        data: encoder.encode(
+          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps" Target="itemProps1.xml"/>' +
+            "</Relationships>",
+        ),
+      },
+    ]
+    const wb = await openXlsx(await injectEntries(xlsx, parts))
+    wb.sheets[0].cells!.get("0,0")!.hyperlink!.target = "https://new.example"
     const saved = await saveXlsx(wb)
-
-    expect(zipHas(saved, "customXml/item1.xml")).toBe(true)
-    const preserved = await zipExtractText(saved, "customXml/item1.xml")
-    expect(preserved).toContain("<custom>data</custom>")
+    for (const { path, data } of parts) expect(await zipExtract(saved, path)).toEqual(data)
+    const rels = await zipExtractText(saved, "xl/worksheets/_rels/sheet1.xml.rels")
+    expect(rels).not.toContain("https://old.example")
+    const reopened = await readXlsx(saved)
+    expect(reopened.sheets[0].cells?.get("0,0")?.hyperlink?.target).toBe("https://new.example")
   })
 
   it("preserves multiple unknown entries simultaneously", async () => {

@@ -150,7 +150,7 @@ describe("writeXlsxStreamSheets", () => {
     const table = await extract(bytes, "xl/sharedStrings.xml")
 
     expect(table.match(/<si>/g)).toHaveLength(1)
-    expect(table).toContain('uniqueCount="1"')
+    expect(table).toContain('count="2" uniqueCount="1"')
   })
 
   it("does not touch a sheet's rows until the previous sheet runs out", async () => {

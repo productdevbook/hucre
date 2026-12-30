@@ -33,6 +33,8 @@ import {
 import {
   buildSeries,
   buildSeriesSpPr,
+  buildSeriesMarker,
+  cloneMarker,
   mergeSeries,
   parseMarker,
   parseSeries,
@@ -92,7 +94,7 @@ function txPrChain(depth: 0 | 1 | 2 | 3, defRPrAttrs = ""): string {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// seriesExtras — <c:shape> (ST_Shape, §21.2.3.34)
+// seriesExtras — <c:shape> (ST_Shape, §21.2.3.42)
 // ═══════════════════════════════════════════════════════════════════════
 
 describe("parseShape3D", () => {
@@ -126,7 +128,7 @@ describe("normalizeShape3D / buildShape3D", () => {
 })
 
 // ═══════════════════════════════════════════════════════════════════════
-// seriesExtras — <c:bubbleSize> (CT_NumDataSource, §21.2.2.30)
+// seriesExtras — <c:bubbleSize> (CT_NumDataSource, §21.2.2.22)
 // ═══════════════════════════════════════════════════════════════════════
 
 describe("parseBubbleSizeRef", () => {
@@ -202,12 +204,18 @@ describe("parseDataPoints", () => {
       "<c:spPr/>",
       "<c:spPr><a:noFill/></c:spPr>",
       "<c:spPr><a:solidFill/></c:spPr>",
-      '<c:spPr><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></c:spPr>',
+      '<c:spPr><a:solidFill><a:schemeClr val="accent9"/></a:solidFill></c:spPr>',
     ]
     for (const body of cases) {
       const points = parseDataPoints(ser(`<c:dPt><c:idx val="0"/>${body}</c:dPt>`))
       expect(points?.[0].fillColor, body).toBeUndefined()
     }
+    const themed = parseDataPoints(
+      ser(
+        '<c:dPt><c:idx val="0"/><c:spPr><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></c:spPr></c:dPt>',
+      ),
+    )
+    expect(themed?.[0].fillColor).toEqual({ theme: "accent1" })
     const ok = parseDataPoints(
       ser(
         '<c:dPt><c:idx val="0"/><c:spPr><a:solidFill><a:srgbClr val="ff0000"/>' +
@@ -815,6 +823,19 @@ describe("parseSeriesStroke", () => {
 })
 
 describe("parseMarker", () => {
+  it("uses the same marker XML and independent copies for a series and its points", () => {
+    const marker = { symbol: "square" as const, size: 10, fill: "CCAA11", line: "010203" }
+    const xml = buildSeriesMarker(marker)!
+    const [point] = buildDataPoints([{ idx: 0, marker }], "line")
+    expect(point).toContain(xml)
+    const series = ser(xml + point)
+    expect(parseMarker(series)).toEqual(marker)
+    expect(parseDataPoints(series)?.[0]?.marker).toEqual(marker)
+    const copy = cloneDataPoint({ idx: 0, marker })
+    expect(copy.marker).toEqual(cloneMarker(marker))
+    expect(copy.marker).not.toBe(marker)
+  })
+
   it("clamps <c:size> into the ST_MarkerSize 2..72 band", () => {
     expect(parseMarker(ser('<c:marker><c:size val="1"/></c:marker>'))).toEqual({ size: 2 })
     expect(parseMarker(ser('<c:marker><c:size val="99"/></c:marker>'))).toEqual({ size: 72 })
@@ -860,11 +881,17 @@ describe("parseMarker", () => {
         ),
       ),
     ).toEqual({ fill: "ABCDEF", line: "112233" })
-    // A non-sRGB marker fill has no lossless writer form.
     expect(
       parseMarker(
         ser(
           '<c:marker><c:spPr><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></c:spPr></c:marker>',
+        ),
+      ),
+    ).toEqual({ fill: { theme: "accent1" } })
+    expect(
+      parseMarker(
+        ser(
+          '<c:marker><c:spPr><a:solidFill><a:schemeClr val="accent9"/></a:solidFill></c:spPr></c:marker>',
         ),
       ),
     ).toBeUndefined()

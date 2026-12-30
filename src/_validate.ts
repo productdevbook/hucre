@@ -8,7 +8,7 @@
 // no half-written output.
 
 import { InvalidArgumentError } from "./errors"
-import { MAX_COL_INDEX } from "./limits"
+import { MAX_COL_INDEX, MAX_ROW_INDEX } from "./limits"
 
 /**
  * Excel's hard limit on a sheet name. Enforced by Excel's UI, by the
@@ -136,4 +136,33 @@ export function validateColumnIndex(col: number): void {
       `Column index ${col} is not a valid 0-based column ` + `(Excel allows 0..${MAX_COL_INDEX})`,
     )
   }
+}
+
+/** A supplied timestamp must be valid. Missing metadata uses the writer's defaults. */
+export function validPropertyDate(date: Date, field: string): Date {
+  if (!Number.isFinite(date.getTime())) {
+    throw new InvalidArgumentError(`properties.${field} must be a valid Date`)
+  }
+  return date
+}
+
+export function validateRowIndex(row: number): void {
+  if (!Number.isInteger(row) || row < 0 || row > MAX_ROW_INDEX) {
+    throw new InvalidArgumentError(
+      `Row index ${row} is not a valid 0-based row (Excel allows 0..${MAX_ROW_INDEX})`,
+    )
+  }
+}
+
+/** A cell-map key must round-trip through the canonical row,col lookup.
+ * parseInt alone silently maps "1.5,2" to C2. */
+export function parseCellKey(key: string): { row: number; col: number } {
+  const comma = key.indexOf(",")
+  const row = Number(key.slice(0, comma))
+  const col = Number(key.slice(comma + 1))
+  if (key !== `${row},${col}`)
+    throw new InvalidArgumentError(`Invalid cell key "${key}", expected row,col`)
+  validateRowIndex(row)
+  validateColumnIndex(col)
+  return { row, col }
 }

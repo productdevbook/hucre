@@ -35,11 +35,10 @@ export function childElements(el: XmlElement): XmlElement[] {
  * counts, so a hit on the root is returned rather than skipped.
  */
 export function findDescendant(el: XmlElement, localName: string): XmlElement | undefined {
-  if (el.local === localName) return el
-  for (const c of el.children) {
-    if (typeof c === "string") continue
-    const hit = findDescendant(c, localName)
-    if (hit) return hit
+  const pending = [el]
+  for (let next; (next = pending.pop());) {
+    if (next.local === localName) return next
+    pushElements(pending, next)
   }
   return undefined
 }
@@ -64,4 +63,97 @@ export function parseIntSafe(s: string | undefined, fallback: number): number {
   if (s === undefined) return fallback
   const n = parseInt(s, 10)
   return Number.isNaN(n) ? fallback : n
+}
+
+/** Both true values of an XML Schema boolean attribute. */
+export function isOn(value: string | undefined): boolean {
+  return value === "1" || value === "true"
+}
+
+export function isRelationshipsNamespace(uri: string | undefined): boolean {
+  return /\/officeDocument\/(?:2006\/)?relationships$/.test(uri ?? "")
+}
+
+/** Any element tree. The walks below use a stack of their own: a file sets the depth. */
+export interface Branch<T> {
+  tag: string
+  attrs: Record<string, string>
+  children: (T | string)[]
+}
+
+/** Stack the element children so that they come off in document order. */
+function pushElements<T extends Branch<T>>(pending: unknown[], el: T): void {
+  for (let i = el.children.length - 1; i >= 0; i--) {
+    const child = el.children[i]
+    if (typeof child !== "string") pending.push(child)
+  }
+}
+
+/** The element and everything under it, in document order. */
+export function allElements<T extends Branch<T>>(root: T): T[] {
+  const found: T[] = []
+  const pending = [root]
+  for (let el; (el = pending.pop());) {
+    found.push(el)
+    pushElements(pending, el)
+  }
+  return found
+}
+
+export function cloneXml<T extends Branch<T>>(root: T): T {
+  const copy = (el: T): T => ({ ...el, attrs: { ...el.attrs }, children: el.children.slice() })
+  const out = copy(root)
+  const pending = [out]
+  for (let el; (el = pending.pop());)
+    for (let i = 0; i < el.children.length; i++) {
+      const child = el.children[i]
+      if (typeof child === "string") continue
+      const next = copy(child)
+      el.children[i] = next
+      pending.push(next)
+    }
+  return out
+}
+
+/** Visit in document order; `bound` resolves an `xmlns` attribute name in scope. */
+export function walkScoped<T extends Branch<T>>(
+  root: T,
+  visit: (el: T, bound: (declaration: string) => string | undefined) => void,
+): void {
+  const scopes = new Map<string, string[]>()
+  const bound = (name: string) => scopes.get(name)?.at(-1)
+  // A list of names marks the end of the element that declared them.
+  const pending: (T | string[])[] = [root]
+  for (let el; (el = pending.pop());) {
+    if (Array.isArray(el)) {
+      for (const name of el) scopes.get(name)!.pop()
+      continue
+    }
+    const declared: string[] = []
+    for (const name in el.attrs) {
+      if (name !== "xmlns" && !name.startsWith("xmlns:")) continue
+      const stack = scopes.get(name)
+      if (stack) stack.push(el.attrs[name])
+      else scopes.set(name, [el.attrs[name]])
+      declared.push(name)
+    }
+    if (declared.length) pending.push(declared)
+    visit(el, bound)
+    pushElements(pending, el)
+  }
+}
+
+/** Rename relationship attributes to the `r` prefix, whichever prefix the producer chose. */
+export function useRelationshipsPrefix(root: XmlElement): void {
+  walkScoped(root, (el, bound) => {
+    for (const name in el.attrs) {
+      const colon = name.indexOf(":")
+      if (colon < 0 || name.startsWith("r:") || name.startsWith("xmlns:")) continue
+      const uri = bound("xmlns:" + name.slice(0, colon))
+      if (!isRelationshipsNamespace(uri)) continue
+      el.attrs["r" + name.slice(colon)] = el.attrs[name]
+      el.attrs["xmlns:r"] = uri!
+      delete el.attrs[name]
+    }
+  })
 }

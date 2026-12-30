@@ -410,3 +410,73 @@ describe("ZipStreamReader release on failure", () => {
     expect(pos).toBeLessThan(bytes.length)
   }, 20_000)
 })
+
+describe("STORE and fallback limits", () => {
+  async function stored() {
+    const writer = new ZipWriter()
+    writer.add("raw", enc.encode("plain"), { compress: false })
+    return writer.build()
+  }
+
+  it("uses the same absolute cap for stored bytes in random access and sequential reads", async () => {
+    const bytes = await stored()
+    const archive = new ZipReader(bytes, 4)
+    await expect(archive.extract("raw")).rejects.toThrow(ZipError)
+    await expect(drainStream(archive.extractStream("raw"))).rejects.toThrow(ZipError)
+    const input = new ZipStreamReader(streamOf(bytes), 4)
+    const entry = (await input.nextEntry())!
+    await expect(input.readEntryBytes(entry)).rejects.toThrow(ZipError)
+    await input.close()
+    const exact = new ZipStreamReader(streamOf(bytes), 5)
+    expect(await exact.readEntryBytes((await exact.nextEntry())!)).toEqual(enc.encode("plain"))
+    await exact.close()
+    expect(await new ZipReader(bytes, 5).extract("raw")).toEqual(enc.encode("plain"))
+  })
+
+  it("rejects oversized stored metadata before reading its body", async () => {
+    const bytes = await stored()
+    const stream = streamOf(bytes.subarray(0, 33))
+    const input = new ZipStreamReader(stream, 4)
+    await expect(input.readEntryBytes((await input.nextEntry())!)).rejects.toThrow(/exceeds limit/)
+    await input.close()
+  })
+
+  it("checks the fallback cap even if the whole input was in a single chunk", async () => {
+    const bytes = await stored()
+    const stream = streamOf(bytes)
+    const input = new ZipStreamReader(stream)
+    await input.nextEntry()
+    await expect(input.drainToBuffer(bytes.length - 1)).rejects.toThrow(ParseError)
+    expect(stream.locked).toBe(false)
+  })
+
+  it("releases a successful fallback read", async () => {
+    const bytes = await stored()
+    const stream = streamOf(bytes, 7)
+    const input = new ZipStreamReader(stream)
+    await input.nextEntry()
+    expect(await input.drainToBuffer(bytes.length)).toEqual(bytes)
+    expect(stream.locked).toBe(false)
+  })
+})
+
+it.each(["complete", "break", "bad range"])(
+  "releases a committed worksheet input on %s",
+  async (mode) => {
+    const bytes = await xlsxWithSheetData('<row r="1"><c r="A1"><v>5</v></c></row>')
+    const stream = streamOf(bytes, 32)
+    const rows = streamXlsxRows(stream, mode === "bad range" ? { range: "A1:B2:C3" } : {})
+    if (mode === "bad range") {
+      await expect(rows.next()).rejects.toThrow(ParseError)
+    } else {
+      let count = 0
+      for await (const row of rows) {
+        expect(row.values).toEqual([5])
+        count++
+        if (mode === "break") break
+      }
+      expect(count).toBe(1)
+    }
+    expect(stream.locked).toBe(false)
+  },
+)

@@ -128,3 +128,15 @@ describe("readNdjsonStream (deprecated alias)", () => {
     expect(readNdjsonStream).toBe(streamNdjsonRows)
   })
 })
+
+describe("typeInference on verbatim rows", () => {
+  it("revives dates inside nested objects and arrays, and nothing else", async () => {
+    const at = "2026-01-02T03:04:05.000Z"
+    const line = JSON.stringify({ at, meta: { log: [at, "2026", null, 7, { at }] } })
+    const rows: unknown[] = []
+    for await (const row of streamNdjsonRows(streamFromString(line), { typeInference: true }))
+      rows.push(row)
+    const date = new Date(at)
+    expect(rows).toEqual([{ at: date, meta: { log: [date, "2026", null, 7, { at: date }] } }])
+  })
+})

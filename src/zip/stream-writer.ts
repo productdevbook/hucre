@@ -22,6 +22,7 @@
 import { CRC32_INIT, crc32Update, crc32Final } from "./deflate"
 import { ZipError } from "../errors"
 import { canDeflateRaw } from "./capability"
+import { deflateWithCrc } from "./deflate-crc"
 
 // ── ZIP Signatures ──────────────────────────────────────────────────
 
@@ -87,59 +88,9 @@ export interface ZipStreamOptions {
 
 // ── Compression ─────────────────────────────────────────────────────
 
-/** Pipe chunks through `deflate-raw`, preserving backpressure both ways. */
-async function* deflateRawChunks(source: AsyncIterable<Uint8Array>): AsyncGenerator<Uint8Array> {
-  const cs = new CompressionStream("deflate-raw")
-  const writer = cs.writable.getWriter()
-
-  let pumpError: unknown
-  const pump = (async () => {
-    try {
-      for await (const chunk of source) {
-        // `ready` is what makes the producer wait when the consumer
-        // stops pulling — this is the backpressure hinge.
-        await writer.ready
-        await writer.write(chunk as unknown as BufferSource)
-      }
-      await writer.close()
-    } catch (err) {
-      pumpError = err
-      try {
-        await writer.abort(err)
-      } catch {
-        // Already errored — nothing to salvage.
-      }
-    }
-  })()
-
-  const reader = cs.readable.getReader()
-  let drained = false
-  try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) {
-        drained = true
-        break
-      }
-      if (value && value.length > 0) yield value
-    }
-  } finally {
-    if (!drained) {
-      try {
-        await reader.cancel()
-      } catch {
-        // Consumer walked away; the pump rejection is swallowed above.
-      }
-    }
-  }
-
-  await pump
-  if (pumpError) throw pumpError
-}
-
 /** Normalize entry data into an async chunk source. */
 async function* toChunks(data: ZipStreamData): AsyncGenerator<Uint8Array> {
-  if (data instanceof Uint8Array) {
+  if (ArrayBuffer.isView(data)) {
     if (data.length > 0) yield data
     return
   }
@@ -376,7 +327,7 @@ export async function* zipStreamChunks(
 
     if (
       method === METHOD_STORE &&
-      entry.data instanceof Uint8Array &&
+      ArrayBuffer.isView(entry.data) &&
       entry.data.length < MAX_UINT32
     ) {
       const data = entry.data
@@ -405,13 +356,20 @@ export async function* zipStreamChunks(
     let crcState = CRC32_INIT
     let uncompressedSize = 0
     let compressedSize = 0
+    const deflated = { crc: 0 }
 
-    const raw = tapChunks(toChunks(entry.data), (chunk) => {
-      crcState = crc32Update(crcState, chunk)
-      uncompressedSize += chunk.length
-    })
-
-    const body = method === METHOD_DEFLATE ? deflateRawChunks(raw) : raw
+    const body =
+      method === METHOD_DEFLATE
+        ? deflateWithCrc(
+            tapChunks(toChunks(entry.data), (chunk) => {
+              uncompressedSize += chunk.length
+            }),
+            deflated,
+          )
+        : tapChunks(toChunks(entry.data), (chunk) => {
+            crcState = crc32Update(crcState, chunk)
+            uncompressedSize += chunk.length
+          })
 
     for await (const chunk of body) {
       compressedSize += chunk.length
@@ -424,12 +382,8 @@ export async function* zipStreamChunks(
       assertFits(compressedSize, "compressed size", entry.path)
     }
 
-    const descriptor = buildDataDescriptor(
-      crc32Final(crcState),
-      compressedSize,
-      uncompressedSize,
-      zip64,
-    )
+    const crc = method === METHOD_DEFLATE ? deflated.crc : crc32Final(crcState)
+    const descriptor = buildDataDescriptor(crc, compressedSize, uncompressedSize, zip64)
     offset += descriptor.length
     yield descriptor
 
@@ -439,7 +393,7 @@ export async function* zipStreamChunks(
       pathBytes,
       flags: FLAG_DATA_DESCRIPTOR,
       method,
-      crc: crc32Final(crcState),
+      crc,
       compressedSize,
       uncompressedSize,
       localOffset,

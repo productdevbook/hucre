@@ -1,10 +1,12 @@
 // ── XLSX Reader ──────────────────────────────────────────────────────
 // Reads Office Open XML (.xlsx) spreadsheet files.
 
-import { readPasswordDigest } from "./password"
+import { imageTypeOfPath } from "../_media"
+import { recordOpenedSheets } from "../_opened-values"
+import { findChild, isOn, readChildText, useRelationshipsPrefix } from "../xml/tree"
+import { openWorkbook, readPart, type SheetInfo } from "./workbook-reader"
 import type {
   Sheet,
-  SheetKind,
   Workbook,
   ReadOptions,
   ReadInput,
@@ -18,27 +20,29 @@ import type {
   CellImage,
   PivotCache,
   PivotTable,
-  SlicerCache,
-  TimelineCache,
   ChartAnchor,
 } from "../_types"
-import { decodePart, isPartTooLargeToDecode, MAX_STRING_LENGTH } from "../_decode"
 import { parsePersons, parseThreadedComments } from "./threaded-comments-reader"
 import { parseExternalLink } from "./external-link-reader"
 import { assembleCellImages, parseCellImages, REL_CELL_IMAGES } from "./cell-images-reader"
 import { attachPivotCacheFields, parsePivotCacheDefinition, parsePivotTable } from "./pivot-reader"
 import { parseSlicers, parseSlicerCache, parseTimelines, parseTimelineCache } from "./slicer-reader"
 import { parseChart } from "./chart-reader"
-import { EncryptedFileError, ParseError, ZipError } from "../errors"
+import { EncryptedFileError, ParseError } from "../errors"
 import { isOle2Container, readInputToUint8Array } from "../_input"
 import { decryptAgile } from "./crypto/agile"
 import { ZipReader } from "../zip/reader"
-import { parseXml } from "../xml/parser"
-import { parseContentTypes } from "./content-types"
-import { dirname, findRIdAttr, parseRelationships, resolvePath } from "./relationships"
-import { parseSharedStrings } from "./shared-strings"
-import { parseStyles } from "./styles"
+import { parseXml, type XmlElement } from "../xml/parser"
+import {
+  dirname,
+  matchesRelType,
+  relsPathFor,
+  parseRelationships,
+  resolvePath,
+} from "./relationships"
 import { parseWorksheet, parseWorksheetStream } from "./worksheet"
+import type { SavedSheetViews } from "./view-state"
+import type { OpenedSheet } from "./sheet-capture"
 import type { WorksheetContext } from "./worksheet"
 import { parseDynamicArrayCellMetadata } from "./metadata"
 import {
@@ -48,72 +52,19 @@ import {
   parseRichValueStructures,
   resolveLocalImageRels,
 } from "./rich-value-reader"
-import type { ParsedStyles } from "./styles"
-import type { SharedString } from "./shared-strings"
 import type { Relationship } from "./relationships"
 import { parseComments } from "./comments-reader"
 import { parseCellRef } from "./worksheet"
 import { parseCoreProperties, parseAppProperties, parseCustomProperties } from "./doc-props-reader"
 import { parseThemeColors } from "./theme"
 
-// ── OOXML Relationship Types ─────────────────────────────────────────
-
-// Transitional namespace (OOXML 2006/Transitional — most common)
-const NS_TRANSITIONAL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-// Strict namespace (OOXML Strict — Excel 2013+ "Strict Open XML" save mode)
-const NS_STRICT = "http://purl.oclc.org/ooxml/officeDocument/relationships"
-
-/**
- * Match a relationship type against both Transitional and Strict OOXML namespaces.
- * Excel 2013+ can save in Strict mode which uses different namespace URIs.
- */
-export function matchesRelType(rel: string, type: string): boolean {
-  return (
-    rel === `${NS_TRANSITIONAL}/${type}` ||
-    rel === `${NS_STRICT}/${type}` ||
-    rel.endsWith("/" + type)
-  )
-}
-
 // ── Helpers ──────────────────────────────────────────────────────────
 
-function decodeUtf8(data: Uint8Array, path = "(unknown)"): string {
-  return decodePart(data, path)
-}
+// Keep the synchronous SAX fast path for small sheets. Large sheets no
+// longer need a full inflated buffer and a decoded string alongside rows.
+// A complete worksheet read can verify the checksum incrementally.
+const BUFFERED_SHEET_BYTES = 8 * 1024 * 1024
 
-/**
- * Read one worksheet part into a `Sheet`, whatever size it is.
- *
- * A worksheet over V8's 0x1fffffe8-character ceiling cannot be turned
- * into a string at all, so buffering it and parsing the string — what
- * this did until #503 — could not work however much memory the machine
- * had. `readXlsx` threw on eleven of the twelve workbooks over 100 MB in
- * a corpus of ~600 instrument exports; the largest worksheet part in it
- * is 589 MB.
- *
- * The part is parsed from the ZIP entry's stream instead, by the same
- * handlers the buffered parse uses (`parseWorksheetStream`), so there is
- * no second model-building path to keep in step.
- *
- * Which path is taken is not the caller's business — the ceiling is an
- * implementation limit of a decoder, not a property of the workbook, and
- * an option to work around it would only make every caller who meets one
- * of these files handle it themselves. So it is decided here:
- *
- *  - The declared size settles it before anything is decompressed. It is
- *    a *byte* count against a *character* ceiling, so a multibyte part
- *    can be sent to the streaming path that the buffered one would have
- *    managed. That costs nothing: same handlers, same `Sheet`.
- *  - When the ZIP declares no size, the buffered path runs and the
- *    ceiling error it raises is the signal to retry as a stream. That
- *    pays for the decompression twice, which is why it is the fallback
- *    and not the rule.
- *
- * One difference is worth knowing about: the streaming ZIP path does not
- * verify CRC-32 (it has no whole entry to check), so a part read this way
- * is not checked for corruption the way a buffered one is. That is the
- * same trade `streamXlsxRows` has always made.
- */
 async function readWorksheet(
   zip: ZipReader,
   wsPath: string,
@@ -121,18 +72,10 @@ async function readWorksheet(
   ctx: WorksheetContext,
 ): Promise<Sheet> {
   const declared = zip.declaredSize(wsPath)
-  if (declared === undefined || declared <= MAX_STRING_LENGTH) {
-    try {
-      return parseWorksheet(decodeUtf8(await zip.extract(wsPath), wsPath), name, ctx)
-    } catch (error) {
-      // Only `tooLargeToDecode` produces this one, so a `ParseError` the
-      // handlers raised — a malformed ref, the cell bound — is rethrown
-      // rather than retried. Retrying it would parse the part twice to
-      // arrive at the same error.
-      if (!isPartTooLargeToDecode(error)) throw error
-    }
+  if (declared !== undefined && declared <= BUFFERED_SHEET_BYTES) {
+    return parseWorksheet(await readPart(zip, wsPath), name, ctx)
   }
-  return parseWorksheetStream(zip.extractStream(wsPath), name, ctx)
+  return parseWorksheetStream(zip.extractStream(wsPath, { verifyCrc: true }), name, ctx)
 }
 
 // ── Main Reader ──────────────────────────────────────────────────────
@@ -160,95 +103,42 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
     }
   }
 
-  // 1. Open ZIP archive
-  let zip: ZipReader
-  try {
-    zip = new ZipReader(data, options?.maxDecompressedBytes)
-  } catch (err) {
-    if (err instanceof ZipError) throw err
-    throw new ParseError("Failed to open XLSX file: not a valid ZIP archive", undefined, {
-      cause: err,
-    })
-  }
+  const workbook = await readWorkbookParts(await openWorkbook(data, options), options)
+  recordOpenedSheets(workbook.sheets)
+  return workbook
+}
 
-  // 2. Parse [Content_Types].xml (validate it exists)
-  if (!zip.has("[Content_Types].xml")) {
-    throw new ParseError("Invalid XLSX: missing [Content_Types].xml")
-  }
-  const contentTypesXml = decodeUtf8(
-    await zip.extract("[Content_Types].xml"),
-    "[Content_Types].xml",
-  )
-  parseContentTypes(contentTypesXml) // Validate, not strictly needed for reading
-
-  // 3. Parse _rels/.rels to find the workbook path
-  if (!zip.has("_rels/.rels")) {
-    throw new ParseError("Invalid XLSX: missing _rels/.rels")
-  }
-  const rootRelsXml = decodeUtf8(await zip.extract("_rels/.rels"), "_rels/.rels")
-  const rootRels = parseRelationships(rootRelsXml)
-  const workbookRel = rootRels.find((r) => matchesRelType(r.type, "officeDocument"))
-  if (!workbookRel) {
-    throw new ParseError("Invalid XLSX: cannot find workbook relationship in _rels/.rels")
-  }
-
-  const workbookPath = workbookRel.target.startsWith("/")
-    ? workbookRel.target.slice(1)
-    : workbookRel.target
-
-  // 4. Parse workbook relationships (xl/_rels/workbook.xml.rels)
-  const workbookDir = dirname(workbookPath)
-  const workbookRelsPath = workbookDir
-    ? `${workbookDir}/_rels/${workbookPath.slice(workbookDir.length + 1)}.rels`
-    : `_rels/${workbookPath}.rels`
-
-  let workbookRels: Relationship[] = []
-  if (zip.has(workbookRelsPath)) {
-    const wbRelsXml = decodeUtf8(await zip.extract(workbookRelsPath), workbookRelsPath)
-    workbookRels = parseRelationships(wbRelsXml)
-  }
-
-  // 5. Parse xl/workbook.xml for sheet names, order, and date system
-  if (!zip.has(workbookPath)) {
-    throw new ParseError(`Invalid XLSX: missing workbook at ${workbookPath}`)
-  }
-  const workbookXml = decodeUtf8(await zip.extract(workbookPath), workbookPath)
+/** The edit path also needs the archive after parsing. Track worksheets
+ * already verified so it can avoid inflating their XML a second time. */
+export async function readWorkbookParts(
+  parts: Awaited<ReturnType<typeof openWorkbook>>,
+  options?: ReadOptions,
+  consumed?: Set<string>,
+  views?: WeakMap<Sheet, SavedSheetViews>,
+  capture?: () => OpenedSheet,
+): Promise<Workbook> {
   const {
+    zip,
+    workbookDir,
+    workbookRels,
     sheets: sheetInfos,
     dateSystem,
     namedRanges,
     workbookProtection,
     activeSheet,
     pivotCacheRefs,
-  } = parseWorkbookXml(workbookXml, options)
-
-  // 6. Parse shared strings if present
-  let sharedStrings: SharedString[] = []
-  const ssRel = workbookRels.find((r) => matchesRelType(r.type, "sharedStrings"))
-  if (ssRel) {
-    const ssPath = resolvePath(workbookDir, ssRel.target)
-    if (zip.has(ssPath)) {
-      const ssXml = decodeUtf8(await zip.extract(ssPath), ssPath)
-      sharedStrings = parseSharedStrings(ssXml)
-    }
-  }
-
-  // 7. Parse styles if needed (for date detection or if readStyles is true)
-  let parsedStyles: ParsedStyles | null = null
-  const stylesRel = workbookRels.find((r) => matchesRelType(r.type, "styles"))
-  if (stylesRel) {
-    const stylesPath = resolvePath(workbookDir, stylesRel.target)
-    if (zip.has(stylesPath)) {
-      const stylesXml = decodeUtf8(await zip.extract(stylesPath), stylesPath)
-      parsedStyles = parseStyles(stylesXml)
-    }
-  }
+    sharedStrings,
+    parsedStyles,
+    sheetRelMap,
+    nonWorksheetKinds,
+  } = parts
+  if (views && parsedStyles) Object.assign(parsedStyles, { kept: [], owner: views })
 
   // 7b. Parse theme colors if theme1.xml exists
   let themeColors: string[] | undefined
   const themePath = workbookDir ? `${workbookDir}/theme/theme1.xml` : "theme/theme1.xml"
   if (zip.has(themePath)) {
-    const themeXml = decodeUtf8(await zip.extract(themePath), themePath)
+    const themeXml = await readPart(zip, themePath)
     themeColors = parseThemeColors(themeXml)
   }
 
@@ -259,7 +149,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
   if (personsRel) {
     const personsPath = resolvePath(workbookDir, personsRel.target)
     if (zip.has(personsPath)) {
-      const personsXml = decodeUtf8(await zip.extract(personsPath), personsPath)
+      const personsXml = await readPart(zip, personsPath)
       persons = parsePersons(personsXml)
     }
   }
@@ -275,11 +165,9 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
   for (const rel of externalLinkRels) {
     const linkPath = resolvePath(workbookDir, rel.target)
     if (!zip.has(linkPath)) continue
-    const linkXml = decodeUtf8(await zip.extract(linkPath), linkPath)
+    const linkXml = await readPart(zip, linkPath)
     const linkRelsPath = relsPathFor(linkPath)
-    const linkRelsXml = zip.has(linkRelsPath)
-      ? decodeUtf8(await zip.extract(linkRelsPath), linkRelsPath)
-      : undefined
+    const linkRelsXml = zip.has(linkRelsPath) ? await readPart(zip, linkRelsPath) : undefined
     externalLinks.push(parseExternalLink(linkXml, linkRelsXml))
   }
 
@@ -293,7 +181,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
   if (cellImagesRel) {
     const cellImagesPath = resolvePath(workbookDir, cellImagesRel.target)
     if (zip.has(cellImagesPath)) {
-      const ciXml = decodeUtf8(await zip.extract(cellImagesPath), cellImagesPath)
+      const ciXml = await readPart(zip, cellImagesPath)
       const refs = parseCellImages(ciXml)
 
       // Resolve each embed rId against the sibling _rels file and
@@ -302,13 +190,12 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
       const ciDir = dirname(cellImagesPath)
       const media = new Map<string, { data: Uint8Array; type: SheetImage["type"] }>()
       if (zip.has(ciRelsPath)) {
-        const ciRelsXml = decodeUtf8(await zip.extract(ciRelsPath), ciRelsPath)
+        const ciRelsXml = await readPart(zip, ciRelsPath)
         for (const rel of parseRelationships(ciRelsXml)) {
           if (!matchesRelType(rel.type, "image")) continue
           const mediaPath = resolvePath(ciDir, rel.target)
           if (!zip.has(mediaPath)) continue
-          const ext = mediaPath.split(".").pop()?.toLowerCase() ?? ""
-          const type = EXT_TO_IMAGE_TYPE[ext]
+          const type = imageTypeOfPath(mediaPath)
           if (!type) continue
           media.set(rel.id, { data: await zip.extract(mediaPath), type })
         }
@@ -331,14 +218,14 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
     if (!rel) continue
     const cachePath = resolvePath(workbookDir, rel.target)
     if (!zip.has(cachePath)) continue
-    const cacheXml = decodeUtf8(await zip.extract(cachePath), cachePath)
+    const cacheXml = await readPart(zip, cachePath)
     const cache = parsePivotCacheDefinition(cacheXml)
     if (!cache) continue
     cache.cacheId = ref.cacheId
     // Detect a sibling pivotCacheRecords part via the cache's _rels.
     const cacheRelsPath = relsPathFor(cachePath)
     if (zip.has(cacheRelsPath)) {
-      const cacheRelsXml = decodeUtf8(await zip.extract(cacheRelsPath), cacheRelsPath)
+      const cacheRelsXml = await readPart(zip, cacheRelsPath)
       const cacheRels = parseRelationships(cacheRelsXml)
       if (cacheRels.some((r) => matchesRelType(r.type, "pivotCacheRecords"))) {
         cache.hasRecords = true
@@ -353,35 +240,42 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
     .map((ref) => pivotCachesByCacheId.get(ref.cacheId))
     .filter((c): c is PivotCache => c !== undefined)
 
-  // 7g. Parse slicer caches (xl/slicerCaches/slicerCacheN.xml).
-  // Excel 2010+ slicers — declared from workbook.xml.rels with
-  // Type=".../slicerCache". Sort by trailing index so the array order is
-  // stable across files.
-  const slicerCacheRels = workbookRels
-    .filter((r) => matchesRelType(r.type, "slicerCache"))
-    .sort((a, b) => slicerNumFromTarget(a.target) - slicerNumFromTarget(b.target))
-  const slicerCaches: SlicerCache[] = []
-  for (const rel of slicerCacheRels) {
-    const cachePath = resolvePath(workbookDir, rel.target)
-    if (!zip.has(cachePath)) continue
-    const cacheXml = decodeUtf8(await zip.extract(cachePath), cachePath)
-    const cache = parseSlicerCache(cacheXml)
-    if (cache) slicerCaches.push(cache)
+  // Caches are ordered by part number. Worksheet controls keep relationship order.
+  async function readRelated<T>(
+    rels: Relationship[],
+    dir: string,
+    kind: string,
+    parse: (xml: string) => T | T[] | null | undefined,
+    sortByPart = false,
+  ): Promise<T[]> {
+    const matches = rels.filter((r) => matchesRelType(r.type, kind))
+    if (sortByPart)
+      matches.sort((a, b) => slicerNumFromTarget(a.target) - slicerNumFromTarget(b.target))
+    const result: T[] = []
+    for (const rel of matches) {
+      const path = resolvePath(dir, rel.target)
+      if (!zip.has(path)) continue
+      const part = parse(await readPart(zip, path))
+      if (Array.isArray(part)) {
+        for (const item of part) result.push(item)
+      } else if (part) result.push(part)
+    }
+    return result
   }
-
-  // 7h. Parse timeline caches (xl/timelineCaches/timelineCacheN.xml).
-  // Excel 2013+ timeline slicers — Type=".../timelineCache".
-  const timelineCacheRels = workbookRels
-    .filter((r) => matchesRelType(r.type, "timelineCache"))
-    .sort((a, b) => slicerNumFromTarget(a.target) - slicerNumFromTarget(b.target))
-  const timelineCaches: TimelineCache[] = []
-  for (const rel of timelineCacheRels) {
-    const cachePath = resolvePath(workbookDir, rel.target)
-    if (!zip.has(cachePath)) continue
-    const cacheXml = decodeUtf8(await zip.extract(cachePath), cachePath)
-    const cache = parseTimelineCache(cacheXml)
-    if (cache) timelineCaches.push(cache)
-  }
+  const slicerCaches = await readRelated(
+    workbookRels,
+    workbookDir,
+    "slicerCache",
+    parseSlicerCache,
+    true,
+  )
+  const timelineCaches = await readRelated(
+    workbookRels,
+    workbookDir,
+    "timelineCache",
+    parseTimelineCache,
+    true,
+  )
 
   // 7i. Parse cell metadata (xl/metadata.xml). Cells point into its
   // cellMetadata collection with `cm`; for hucre the only records that
@@ -393,7 +287,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
   if (metadataRel) {
     const metadataPath = resolvePath(workbookDir, metadataRel.target)
     if (zip.has(metadataPath)) {
-      metadataXml = decodeUtf8(await zip.extract(metadataPath), metadataPath)
+      metadataXml = await readPart(zip, metadataPath)
       dynamicArrayCm = parseDynamicArrayCellMetadata(metadataXml)
     }
   }
@@ -407,24 +301,6 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
     if (pictures) {
       inCellPictures = pictures.byVm
       cellImages = [...(cellImages ?? []), ...pictures.images]
-    }
-  }
-
-  // 8. Build a map of rId → sheet relationship for worksheet paths
-  const sheetRelMap = new Map<string, string>()
-  // …and one for the tabs that are not worksheets. `<sheets>` lists
-  // every tab whatever its kind and the relationship type is what tells
-  // them apart, so a chart sheet's rId simply never entered the map
-  // above — and the lookup below threw, taking every ordinary worksheet
-  // in the book down with it. See #499.
-  const nonWorksheetKinds = new Map<string, SheetKind>()
-  for (const rel of workbookRels) {
-    if (matchesRelType(rel.type, "worksheet")) {
-      sheetRelMap.set(rel.id, resolvePath(workbookDir, rel.target))
-    } else if (matchesRelType(rel.type, "chartsheet")) {
-      nonWorksheetKinds.set(rel.id, "chartsheet")
-    } else if (matchesRelType(rel.type, "dialogsheet")) {
-      nonWorksheetKinds.set(rel.id, "dialogsheet")
     }
   }
 
@@ -463,11 +339,14 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
     const wsRelsPath = relsPathFor(wsPath)
     let worksheetRels: Relationship[] | undefined
     if (zip.has(wsRelsPath)) {
-      const wsRelsXml = decodeUtf8(await zip.extract(wsRelsPath), wsRelsPath)
+      const wsRelsXml = await readPart(zip, wsRelsPath)
       worksheetRels = parseRelationships(wsRelsXml)
     }
 
-    const worksheetCtx = {
+    const opened = capture?.()
+    const worksheetCtx: WorksheetContext = {
+      views: views ? { windows: new Map(), opened } : undefined,
+      capture: opened?.worksheet,
       sharedStrings,
       styles: parsedStyles,
       readStyles,
@@ -486,6 +365,10 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
     }
 
     const sheet = await readWorksheet(zip, wsPath, info.name, worksheetCtx)
+    for (const rule of sheet.conditionalRules ?? [])
+      opened?.rules.push([`${rule.priority} ${rule.range}`, JSON.stringify(rule)])
+    if (worksheetCtx.views) views?.set(sheet, worksheetCtx.views)
+    consumed?.add(wsPath)
     if (info.state === "hidden") sheet.hidden = true
     if (info.state === "veryHidden") sheet.veryHidden = true
 
@@ -501,6 +384,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
         if (drawing.textBoxes.length > 0) {
           sheet.textBoxes = drawing.textBoxes
         }
+        if (opened) opened.modeledDrawing = !!(sheet.images || sheet.textBoxes)
         // Resolve chart parts referenced from the drawing. Each
         // graphicFrame's chart rel was resolved against the drawing's
         // package directory in extractSheetDrawing; here we simply
@@ -510,13 +394,14 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
           const charts: import("../_types").Chart[] = []
           for (const chartRef of drawing.chartRefs) {
             if (!zip.has(chartRef.path)) continue
-            const chartXml = decodeUtf8(await zip.extract(chartRef.path), chartRef.path)
+            const chartXml = await readPart(zip, chartRef.path)
             const chart = parseChart(chartXml)
             if (!chart) continue
             if (chartRef.anchor) chart.anchor = chartRef.anchor
             if (chartRef.altText) chart.altText = chartRef.altText
             if (chartRef.frameTitle) chart.frameTitle = chartRef.frameTitle
             charts.push(chart)
+            opened?.chart(chart, chartRef.path, chartXml)
           }
           if (charts.length > 0) sheet.charts = charts
         }
@@ -529,7 +414,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
       if (commentsRel) {
         const commentsPath = resolvePath(wsDir, commentsRel.target)
         if (zip.has(commentsPath)) {
-          const commentsXml = decodeUtf8(await zip.extract(commentsPath), commentsPath)
+          const commentsXml = await readPart(zip, commentsPath)
           const commentsMap = parseComments(commentsXml)
 
           // Attach comments to cell objects
@@ -562,7 +447,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
       if (threadedRel) {
         const tcPath = resolvePath(wsDir, threadedRel.target)
         if (zip.has(tcPath)) {
-          const tcXml = decodeUtf8(await zip.extract(tcPath), tcPath)
+          const tcXml = await readPart(zip, tcPath)
           const threaded = parseThreadedComments(tcXml)
           if (threaded.length > 0) sheet.threadedComments = threaded
         }
@@ -571,27 +456,11 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
 
     // Extract tables if present
     if (worksheetRels) {
-      const tableRels = worksheetRels.filter((r) => matchesRelType(r.type, "table"))
-      if (tableRels.length > 0) {
-        const tables: TableDefinition[] = []
-        for (const tableRel of tableRels) {
-          const tablePath = resolvePath(wsDir, tableRel.target)
-          if (zip.has(tablePath)) {
-            const tableXml = decodeUtf8(await zip.extract(tablePath), tablePath)
-            const tableDef = parseTableXml(tableXml)
-            if (tableDef) {
-              tables.push(tableDef)
-            }
-          }
-        }
-        if (tables.length > 0) {
-          sheet.tables = tables
-        }
-      }
-    }
+      const tables = await readRelated(worksheetRels, wsDir, "table", parseTableXml)
+      if (tables.length) sheet.tables = tables
+      for (const table of tables) opened?.tables.set(table.name, JSON.stringify(table))
 
-    // Extract background image (picture relationship) if present
-    if (worksheetRels) {
+      // Extract background image (picture relationship) if present
       const pictureRel = worksheetRels.find((r) => matchesRelType(r.type, "image"))
       if (pictureRel) {
         const picturePath = resolvePath(wsDir, pictureRel.target)
@@ -612,7 +481,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
         for (const ptRel of pivotTableRels) {
           const ptPath = resolvePath(wsDir, ptRel.target)
           if (!zip.has(ptPath)) continue
-          const ptXml = decodeUtf8(await zip.extract(ptPath), ptPath)
+          const ptXml = await readPart(zip, ptPath)
           const pivot = parsePivotTable(ptXml)
           if (!pivot) continue
           // Resolve the pivot's owning cache via its sibling _rels —
@@ -621,7 +490,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
           // stay tolerant of caches living anywhere under xl/.
           const ptRelsPath = relsPathFor(ptPath)
           if (zip.has(ptRelsPath)) {
-            const ptRelsXml = decodeUtf8(await zip.extract(ptRelsPath), ptRelsPath)
+            const ptRelsXml = await readPart(zip, ptRelsPath)
             const ptInternalRels = parseRelationships(ptRelsXml)
             const cacheRel = ptInternalRels.find((r) =>
               matchesRelType(r.type, "pivotCacheDefinition"),
@@ -649,32 +518,10 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
         if (pivotTables.length > 0) sheet.pivotTables = pivotTables
       }
 
-      // Extract slicers attached to this sheet (Excel 2010+).
-      // The worksheet rels declare them with Type=".../slicer".
-      const slicerRels = worksheetRels.filter((r) => matchesRelType(r.type, "slicer"))
-      if (slicerRels.length > 0) {
-        const slicers: import("../_types").Slicer[] = []
-        for (const rel of slicerRels) {
-          const path = resolvePath(wsDir, rel.target)
-          if (!zip.has(path)) continue
-          const slicerXml = decodeUtf8(await zip.extract(path), path)
-          for (const s of parseSlicers(slicerXml)) slicers.push(s)
-        }
-        if (slicers.length > 0) sheet.slicers = slicers
-      }
-
-      // Timeline slicers (Excel 2013+) — Type=".../timeline".
-      const timelineRels = worksheetRels.filter((r) => matchesRelType(r.type, "timeline"))
-      if (timelineRels.length > 0) {
-        const timelines: import("../_types").Timeline[] = []
-        for (const rel of timelineRels) {
-          const path = resolvePath(wsDir, rel.target)
-          if (!zip.has(path)) continue
-          const tlXml = decodeUtf8(await zip.extract(path), path)
-          for (const t of parseTimelines(tlXml)) timelines.push(t)
-        }
-        if (timelines.length > 0) sheet.timelines = timelines
-      }
+      const slicers = await readRelated(worksheetRels, wsDir, "slicer", parseSlicers)
+      if (slicers.length) sheet.slicers = slicers
+      const timelines = await readRelated(worksheetRels, wsDir, "timeline", parseTimelines)
+      if (timelines.length) sheet.timelines = timelines
     }
 
     sheets.push(sheet)
@@ -684,7 +531,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
   let properties: import("../_types").WorkbookProperties | undefined
 
   if (zip.has("docProps/core.xml")) {
-    const coreXml = decodeUtf8(await zip.extract("docProps/core.xml"), "docProps/core.xml")
+    const coreXml = await readPart(zip, "docProps/core.xml")
     const coreProps = parseCoreProperties(coreXml)
     if (Object.keys(coreProps).length > 0) {
       properties = { ...coreProps }
@@ -692,7 +539,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
   }
 
   if (zip.has("docProps/app.xml")) {
-    const appXml = decodeUtf8(await zip.extract("docProps/app.xml"), "docProps/app.xml")
+    const appXml = await readPart(zip, "docProps/app.xml")
     const appProps = parseAppProperties(appXml)
     if (Object.keys(appProps).length > 0) {
       properties = { ...properties, ...appProps }
@@ -700,7 +547,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
   }
 
   if (zip.has("docProps/custom.xml")) {
-    const customXml = decodeUtf8(await zip.extract("docProps/custom.xml"), "docProps/custom.xml")
+    const customXml = await readPart(zip, "docProps/custom.xml")
     const customProps = parseCustomProperties(customXml)
     if (Object.keys(customProps).length > 0) {
       if (!properties) properties = {}
@@ -793,17 +640,6 @@ function relIdNum(rId: string): number {
   return m ? parseInt(m[1], 10) : Number.POSITIVE_INFINITY
 }
 
-/**
- * Path of the `_rels` file belonging to `partPath`. Returns
- * `xl/externalLinks/_rels/externalLink1.xml.rels` for input
- * `xl/externalLinks/externalLink1.xml`.
- */
-function relsPathFor(partPath: string): string {
-  const slash = partPath.lastIndexOf("/")
-  if (slash === -1) return `_rels/${partPath}.rels`
-  return `${partPath.slice(0, slash)}/_rels/${partPath.slice(slash + 1)}.rels`
-}
-
 // ── Drawing / Image Extraction ────────────────────────────────────────
 
 /**
@@ -834,17 +670,16 @@ async function readInCellPictures(
   const richRelRelsPath = relsPathFor(richRelPath)
   if (!zip.has(richRelRelsPath)) return undefined
 
-  const text = async (path: string): Promise<string> => decodeUtf8(await zip.extract(path), path)
   const relIndexOfVm = resolveLocalImageRels(
     richOfVm,
-    parseRichValueStructures(await text(structuresPath)),
-    parseRichValues(await text(valuesPath)),
+    parseRichValueStructures(await readPart(zip, structuresPath)),
+    parseRichValues(await readPart(zip, valuesPath)),
   )
-  const relIds = parseRichValueRels(await text(richRelPath))
+  const relIds = parseRichValueRels(await readPart(zip, richRelPath))
 
   const mediaOfRel = new Map<string, string>()
   const richRelDir = dirname(richRelPath)
-  for (const rel of parseRelationships(await text(richRelRelsPath))) {
+  for (const rel of parseRelationships(await readPart(zip, richRelRelsPath))) {
     if (!matchesRelType(rel.type, "image")) continue
     mediaOfRel.set(rel.id, resolvePath(richRelDir, rel.target))
   }
@@ -855,7 +690,7 @@ async function readInCellPictures(
     const mediaPath = mediaOfRel.get(relIds[relIndex] ?? "")
     if (mediaPath === undefined || !zip.has(mediaPath)) continue
     if (!images.has(mediaPath)) {
-      const type = EXT_TO_IMAGE_TYPE[mediaPath.split(".").pop()?.toLowerCase() ?? ""]
+      const type = imageTypeOfPath(mediaPath)
       if (!type) continue
       images.set(mediaPath, { id: mediaPath, data: await zip.extract(mediaPath), type })
     }
@@ -866,15 +701,6 @@ async function readInCellPictures(
 }
 
 /** Extension → SheetImage type mapping */
-const EXT_TO_IMAGE_TYPE: Record<string, SheetImage["type"]> = {
-  png: "png",
-  jpg: "jpeg",
-  jpeg: "jpeg",
-  gif: "gif",
-  svg: "svg",
-  webp: "webp",
-}
-
 /**
  * Pairing of a chart part path with the cell anchor that pins the
  * chart to its host sheet. The anchor mirrors the drawing-layer
@@ -918,7 +744,7 @@ async function extractSheetDrawing(
 ): Promise<DrawingExtraction> {
   if (!zip.has(drawingPath)) return { images: [], textBoxes: [], chartRefs: [] }
 
-  const drawingXml = decodeUtf8(await zip.extract(drawingPath), drawingPath)
+  const drawingXml = await readPart(zip, drawingPath)
 
   // Parse drawing relationships. Same fix as the worksheet path — the
   // hand-rolled slice dropped the first character for a root-level
@@ -932,7 +758,7 @@ async function extractSheetDrawing(
   // graphicFrame walk below can map each chart reference to a file.
   const chartRelMap = new Map<string, string>()
   if (zip.has(drawRelsPath)) {
-    const drawRelsXml = decodeUtf8(await zip.extract(drawRelsPath), drawRelsPath)
+    const drawRelsXml = await readPart(zip, drawRelsPath)
     const drawRels = parseRelationships(drawRelsXml)
     for (const rel of drawRels) {
       if (matchesRelType(rel.type, "image")) {
@@ -945,13 +771,14 @@ async function extractSheetDrawing(
 
   // Parse the drawing XML to find twoCellAnchor and oneCellAnchor elements with images/textboxes
   const doc = parseXml(drawingXml)
+  useRelationshipsPrefix(doc)
   const images: SheetImage[] = []
   const textBoxes: SheetTextBox[] = []
   const chartRefs: DrawingChartRef[] = []
 
   for (const child of doc.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
 
     if (local === "twoCellAnchor" || local === "oneCellAnchor" || local === "absoluteAnchor") {
       // Charts are anchored via <xdr:graphicFrame> wrapping a
@@ -970,7 +797,7 @@ async function extractSheetDrawing(
           if (anchor) ref.anchor = anchor
           // Accessibility metadata sits on the frame in the drawing, not
           // in the chart part — collect it while we still have the anchor.
-          const frame = findChildEl(child, "graphicFrame")
+          const frame = findChild(child, "graphicFrame")
           if (frame) {
             const meta = findCNvPrMeta(frame, "nvGraphicFramePr")
             if (meta.altText) ref.altText = meta.altText
@@ -988,43 +815,12 @@ async function extractSheetDrawing(
         textBoxes.push(textBox)
         continue
       }
-
-      const imageInfo = parseTwoCellAnchor(child, imageRelMap)
-      if (imageInfo) {
-        // Extract image data from ZIP
-        const imagePath = imageInfo.mediaPath
-        if (zip.has(imagePath)) {
-          const data = await zip.extract(imagePath)
-          const img: SheetImage = {
-            data,
-            type: imageInfo.type,
-            anchor: imageInfo.anchor,
-          }
-          if (imageInfo.width !== undefined) img.width = imageInfo.width
-          if (imageInfo.height !== undefined) img.height = imageInfo.height
-          if (imageInfo.altText !== undefined) img.altText = imageInfo.altText
-          if (imageInfo.title !== undefined) img.title = imageInfo.title
-          images.push(img)
-        }
-      }
-    } else if (local === "oneCellAnchor") {
-      const imageInfo = parseOneCellAnchor(child, imageRelMap)
-      if (imageInfo) {
-        const imagePath = imageInfo.mediaPath
-        if (zip.has(imagePath)) {
-          const data = await zip.extract(imagePath)
-          const img: SheetImage = {
-            data,
-            type: imageInfo.type,
-            anchor: imageInfo.anchor,
-          }
-          if (imageInfo.width !== undefined) img.width = imageInfo.width
-          if (imageInfo.height !== undefined) img.height = imageInfo.height
-          if (imageInfo.altText !== undefined) img.altText = imageInfo.altText
-          if (imageInfo.title !== undefined) img.title = imageInfo.title
-          images.push(img)
-        }
-      }
+    }
+    if (local === "twoCellAnchor" || local === "oneCellAnchor") {
+      const info = parseImageAnchor(child, imageRelMap, local === "twoCellAnchor")
+      if (!info || !zip.has(info.mediaPath)) continue
+      const { mediaPath, ...image } = info
+      images.push({ data: await zip.extract(mediaPath), ...image })
     }
   }
 
@@ -1043,17 +839,13 @@ async function extractSheetDrawing(
  *
  * Returns `undefined` when no `<xdr:from>` block is present.
  */
-function parseChartCellAnchor(
-  el: { children: Array<unknown> },
-  anchorKind: string,
-): ChartAnchor | undefined {
+function parseChartCellAnchor(el: XmlElement, anchorKind: string): ChartAnchor | undefined {
   let from: { row: number; col: number } | undefined
   let to: { row: number; col: number } | undefined
 
-  for (const child of el.children) {
-    if (typeof child === "string") continue
-    const c = child as { local?: string; tag: string; children: Array<unknown> }
-    const local = c.local || c.tag
+  for (const c of el.children) {
+    if (typeof c === "string") continue
+    const local = c.local
     if (local === "from") from = parseAnchorPosition(c)
     else if (local === "to") to = parseAnchorPosition(c)
   }
@@ -1068,16 +860,10 @@ function parseChartCellAnchor(
  * standard chart embed inside `<xdr:graphicFrame>/<a:graphic>/<a:graphicData>`).
  * Returns the rId attribute or undefined if no chart is found.
  */
-function findChartRid(el: { children: Array<unknown> }): string | undefined {
-  for (const child of el.children) {
-    if (typeof child === "string") continue
-    const c = child as {
-      local?: string
-      tag: string
-      children: Array<unknown>
-      attrs: Record<string, string>
-    }
-    const local = c.local || c.tag
+function findChartRid(el: XmlElement): string | undefined {
+  for (const c of el.children) {
+    if (typeof c === "string") continue
+    const local = c.local
     if (local === "chart") {
       // r:id is namespaced; try common attribute spellings.
       const rid = c.attrs["r:id"] ?? c.attrs["id"]
@@ -1089,10 +875,12 @@ function findChartRid(el: { children: Array<unknown> }): string | undefined {
   return undefined
 }
 
-/** Parse a twoCellAnchor element to extract image position and reference */
-function parseTwoCellAnchor(
-  el: { children: Array<unknown> },
+/** One-cell pictures have an explicit extent. Two-cell pictures use a
+ * second position and may carry an additional rendered shape size. */
+function parseImageAnchor(
+  el: XmlElement,
   relMap: Map<string, string>,
+  twoCell: boolean,
 ): {
   mediaPath: string
   type: SheetImage["type"]
@@ -1107,28 +895,32 @@ function parseTwoCellAnchor(
   let embedId: string | undefined
   let altText: string | undefined
   let title: string | undefined
-  let size: { width: number; height: number } | undefined
+  let width: number | undefined
+  let height: number | undefined
 
-  for (const child of el.children) {
-    if (typeof child === "string") continue
-    const c = child as {
-      local?: string
-      tag: string
-      children: Array<unknown>
-      attrs: Record<string, string>
-    }
-    const local = c.local || c.tag
+  for (const c of el.children) {
+    if (typeof c === "string") continue
+    const local = c.local
 
     if (local === "from") {
       from = parseAnchorPosition(c)
     } else if (local === "to") {
       to = parseAnchorPosition(c)
+    } else if (!twoCell && local === "ext") {
+      const cx = Number(c.attrs["cx"])
+      const cy = Number(c.attrs["cy"])
+      width = cx > 0 ? Math.round(cx / EMU_PER_PIXEL) : undefined
+      height = cy > 0 ? Math.round(cy / EMU_PER_PIXEL) : undefined
     } else if (local === "pic") {
       embedId = findBlipEmbed(c)
       const meta = findCNvPrMeta(c, "nvPicPr")
       altText = meta.altText
       title = meta.title
-      size = findShapeExtent(c)
+      if (twoCell) {
+        const size = findShapeExtent(c)
+        width = size?.width
+        height = size?.height
+      }
     }
   }
 
@@ -1138,8 +930,7 @@ function parseTwoCellAnchor(
   if (!mediaPath) return null
 
   // Determine image type from file extension
-  const ext = mediaPath.split(".").pop()?.toLowerCase() ?? ""
-  const imageType = EXT_TO_IMAGE_TYPE[ext] ?? "png"
+  const imageType = imageTypeOfPath(mediaPath) ?? "png"
 
   const result: {
     mediaPath: string
@@ -1152,15 +943,10 @@ function parseTwoCellAnchor(
   } = {
     mediaPath,
     type: imageType,
-    anchor: {
-      from,
-      to,
-    },
+    anchor: twoCell ? { from, to } : { from },
   }
-  if (size) {
-    result.width = size.width
-    result.height = size.height
-  }
+  if (width !== undefined) result.width = width
+  if (height !== undefined) result.height = height
   if (altText) result.altText = altText
   if (title) result.title = title
   return result
@@ -1176,16 +962,14 @@ function parseTwoCellAnchor(
  * to recover {@link SheetImage.width} from a `twoCellAnchor`, which is what
  * hucre writes for an image with `anchor.to` (#407). An image without `to`
  * is written as a `oneCellAnchor`, whose size is the anchor's own
- * `<xdr:ext>` — see `parseOneCellAnchor` (#598).
+ * `<xdr:ext>` — see `parseImageAnchor` (#598).
  */
-function findShapeExtent(shapeEl: {
-  children: Array<unknown>
-}): { width: number; height: number } | undefined {
-  const spPr = findChildEl(shapeEl, "spPr")
+function findShapeExtent(shapeEl: XmlElement): { width: number; height: number } | undefined {
+  const spPr = findChild(shapeEl, "spPr")
   if (!spPr) return undefined
-  const xfrm = findChildEl(spPr, "xfrm")
+  const xfrm = findChild(spPr, "xfrm")
   if (!xfrm) return undefined
-  const ext = findChildEl(xfrm, "ext")
+  const ext = findChild(xfrm, "ext")
   if (!ext) return undefined
   const cx = Number(ext.attrs["cx"])
   const cy = Number(ext.attrs["cy"])
@@ -1196,20 +980,14 @@ function findShapeExtent(shapeEl: {
 }
 
 /** Parse a twoCellAnchor element that contains a textbox shape (sp with txBox="1") */
-function parseTwoCellAnchorTextBox(el: { children: Array<unknown> }): SheetTextBox | null {
+function parseTwoCellAnchorTextBox(el: XmlElement): SheetTextBox | null {
   let from: AnchorPos = { row: 0, col: 0 }
   let to: AnchorPos = { row: 0, col: 0 }
-  let spElement: any = null
+  let spElement: XmlElement | null = null
 
-  for (const child of el.children) {
-    if (typeof child === "string") continue
-    const c = child as {
-      local?: string
-      tag: string
-      children: Array<unknown>
-      attrs: Record<string, string>
-    }
-    const local = c.local || c.tag
+  for (const c of el.children) {
+    if (typeof c === "string") continue
+    const local = c.local
 
     if (local === "from") {
       from = parseAnchorPosition(c)
@@ -1217,10 +995,10 @@ function parseTwoCellAnchorTextBox(el: { children: Array<unknown> }): SheetTextB
       to = parseAnchorPosition(c)
     } else if (local === "sp") {
       // Check if this is a textbox shape
-      const nvSpPr = findChildEl(c, "nvSpPr")
+      const nvSpPr = findChild(c, "nvSpPr")
       if (nvSpPr) {
-        const cNvSpPr = findChildEl(nvSpPr, "cNvSpPr")
-        if (cNvSpPr && (cNvSpPr.attrs["txBox"] === "1" || cNvSpPr.attrs["txBox"] === "true")) {
+        const cNvSpPr = findChild(nvSpPr, "cNvSpPr")
+        if (cNvSpPr && isOn(cNvSpPr.attrs["txBox"])) {
           spElement = c
         }
       }
@@ -1230,7 +1008,7 @@ function parseTwoCellAnchorTextBox(el: { children: Array<unknown> }): SheetTextB
   if (!spElement) return null
 
   // Extract text from txBody
-  const txBody = findChildEl(spElement, "txBody")
+  const txBody = findChild(spElement, "txBody")
   let text = ""
   let fontSize: number | undefined
   let bold: boolean | undefined
@@ -1241,9 +1019,9 @@ function parseTwoCellAnchorTextBox(el: { children: Array<unknown> }): SheetTextB
     const paragraphs: string[] = []
     for (const pChild of txBody.children) {
       if (typeof pChild === "string") continue
-      const pLocal = (pChild as any).local || (pChild as any).tag
+      const pLocal = pChild.local
       if (pLocal === "p") {
-        const pText = extractParagraphText(pChild as any)
+        const pText = extractParagraphText(pChild)
         paragraphs.push(pText.text)
         // Get style from first run with properties
         if (pText.fontSize !== undefined && fontSize === undefined) fontSize = pText.fontSize
@@ -1259,20 +1037,20 @@ function parseTwoCellAnchorTextBox(el: { children: Array<unknown> }): SheetTextB
   // Extract fill and border colors from spPr
   let fillColor: string | undefined
   let borderColor: string | undefined
-  const spPr = findChildEl(spElement, "spPr")
+  const spPr = findChild(spElement, "spPr")
   if (spPr) {
-    const solidFill = findChildEl(spPr, "solidFill")
+    const solidFill = findChild(spPr, "solidFill")
     if (solidFill) {
-      const srgbClr = findChildEl(solidFill, "srgbClr")
+      const srgbClr = findChild(solidFill, "srgbClr")
       if (srgbClr && srgbClr.attrs["val"]) {
         fillColor = srgbClr.attrs["val"]
       }
     }
-    const ln = findChildEl(spPr, "ln")
+    const ln = findChild(spPr, "ln")
     if (ln) {
-      const lnFill = findChildEl(ln, "solidFill")
+      const lnFill = findChild(ln, "solidFill")
       if (lnFill) {
-        const lnClr = findChildEl(lnFill, "srgbClr")
+        const lnClr = findChild(lnFill, "srgbClr")
         if (lnClr && lnClr.attrs["val"]) {
           borderColor = lnClr.attrs["val"]
         }
@@ -1326,27 +1104,8 @@ function parseTwoCellAnchorTextBox(el: { children: Array<unknown> }): SheetTextB
   return tb
 }
 
-/** Find a child element by local name */
-function findChildEl(
-  el: { children: Array<unknown> },
-  localName: string,
-): { local?: string; tag: string; children: Array<unknown>; attrs: Record<string, string> } | null {
-  for (const child of el.children) {
-    if (typeof child === "string") continue
-    const c = child as {
-      local?: string
-      tag: string
-      children: Array<unknown>
-      attrs: Record<string, string>
-    }
-    const local = c.local || c.tag
-    if (local === localName) return c
-  }
-  return null
-}
-
 /** Extract text content from a DrawingML <a:p> paragraph element */
-function extractParagraphText(pEl: { children: Array<unknown> }): {
+function extractParagraphText(pEl: XmlElement): {
   text: string
   fontSize?: number
   bold?: boolean
@@ -1357,39 +1116,30 @@ function extractParagraphText(pEl: { children: Array<unknown> }): {
   let bold: boolean | undefined
   let color: string | undefined
 
-  for (const child of pEl.children) {
-    if (typeof child === "string") continue
-    const c = child as {
-      local?: string
-      tag: string
-      children: Array<unknown>
-      attrs: Record<string, string>
-    }
-    const local = c.local || c.tag
+  for (const c of pEl.children) {
+    if (typeof c === "string") continue
+    const local = c.local
 
     if (local === "r") {
       // Run element: extract rPr and t
-      const rPr = findChildEl(c, "rPr")
+      const rPr = findChild(c, "rPr")
       if (rPr) {
         if (rPr.attrs["sz"]) {
           fontSize = Number(rPr.attrs["sz"]) / 100
         }
-        if (rPr.attrs["b"] === "1" || rPr.attrs["b"] === "true") {
+        if (isOn(rPr.attrs["b"])) {
           bold = true
         }
         // Check for color in solidFill child
-        const solidFill = findChildEl(rPr, "solidFill")
+        const solidFill = findChild(rPr, "solidFill")
         if (solidFill) {
-          const srgbClr = findChildEl(solidFill, "srgbClr")
+          const srgbClr = findChild(solidFill, "srgbClr")
           if (srgbClr && srgbClr.attrs["val"]) {
             color = srgbClr.attrs["val"]
           }
         }
       }
-      const tEl = findChildEl(c, "t")
-      if (tEl) {
-        text += tEl.children.filter((ch: unknown) => typeof ch === "string").join("")
-      }
+      text += readChildText(c, "t")
     }
   }
 
@@ -1399,86 +1149,6 @@ function extractParagraphText(pEl: { children: Array<unknown> }): {
 /** EMU per pixel (at 96 DPI) */
 const EMU_PER_PIXEL = 9525
 
-/** Parse a oneCellAnchor element to extract image position, dimensions, and reference */
-function parseOneCellAnchor(
-  el: { children: Array<unknown> },
-  relMap: Map<string, string>,
-): {
-  mediaPath: string
-  type: SheetImage["type"]
-  anchor: SheetImage["anchor"]
-  width?: number
-  height?: number
-  altText?: string
-  title?: string
-} | null {
-  let from: AnchorPos = { row: 0, col: 0 }
-  let widthEmu = 0
-  let heightEmu = 0
-  let embedId: string | undefined
-  let altText: string | undefined
-  let title: string | undefined
-
-  for (const child of el.children) {
-    if (typeof child === "string") continue
-    const c = child as {
-      local?: string
-      tag: string
-      children: Array<unknown>
-      attrs: Record<string, string>
-    }
-    const local = c.local || c.tag
-
-    if (local === "from") {
-      from = parseAnchorPosition(c)
-    } else if (local === "ext") {
-      // <xdr:ext cx="..." cy="..."/>
-      widthEmu = Number(c.attrs["cx"]) || 0
-      heightEmu = Number(c.attrs["cy"]) || 0
-    } else if (local === "pic") {
-      embedId = findBlipEmbed(c)
-      const meta = findCNvPrMeta(c, "nvPicPr")
-      altText = meta.altText
-      title = meta.title
-    }
-  }
-
-  if (!embedId) return null
-
-  const mediaPath = relMap.get(embedId)
-  if (!mediaPath) return null
-
-  const ext = mediaPath.split(".").pop()?.toLowerCase() ?? ""
-  const imageType = EXT_TO_IMAGE_TYPE[ext] ?? "png"
-
-  const result: {
-    mediaPath: string
-    type: SheetImage["type"]
-    anchor: SheetImage["anchor"]
-    width?: number
-    height?: number
-    altText?: string
-    title?: string
-  } = {
-    mediaPath,
-    type: imageType,
-    anchor: {
-      from,
-    },
-  }
-
-  if (widthEmu > 0) {
-    result.width = Math.round(widthEmu / EMU_PER_PIXEL)
-  }
-  if (heightEmu > 0) {
-    result.height = Math.round(heightEmu / EMU_PER_PIXEL)
-  }
-  if (altText) result.altText = altText
-  if (title) result.title = title
-
-  return result
-}
-
 /**
  * Walk a `<xdr:pic>`, `<xdr:sp>` or `<xdr:graphicFrame>` element and
  * extract `descr=`/`title=` from its `xdr:cNvPr`. The cNvPr element lives
@@ -1487,12 +1157,12 @@ function parseOneCellAnchor(
  * attribute is present.
  */
 function findCNvPrMeta(
-  parentEl: { children: Array<unknown> },
+  parentEl: XmlElement,
   wrapperName: "nvPicPr" | "nvSpPr" | "nvGraphicFramePr",
 ): { altText?: string; title?: string } {
-  const wrapper = findChildEl(parentEl, wrapperName)
+  const wrapper = findChild(parentEl, wrapperName)
   if (!wrapper) return {}
-  const cNvPr = findChildEl(wrapper, "cNvPr")
+  const cNvPr = findChild(wrapper, "cNvPr")
   if (!cNvPr) return {}
   const out: { altText?: string; title?: string } = {}
   if (cNvPr.attrs["descr"]) out.altText = cNvPr.attrs["descr"]
@@ -1511,28 +1181,11 @@ type AnchorPos = { row: number; col: number; colOff?: number; rowOff?: number }
  * rounds back to whole EMU, so the fractional value round-trips exactly
  * (#567).
  */
-function parseAnchorPosition(el: { children: Array<unknown> }): AnchorPos {
-  let row = 0
-  let col = 0
-  let colOff = 0
-  let rowOff = 0
-
-  for (const child of el.children) {
-    if (typeof child === "string") continue
-    const c = child as { local?: string; tag: string; children: Array<unknown> }
-    const local = c.local || c.tag
-    const text = c.children.filter((ch: unknown) => typeof ch === "string").join("")
-
-    if (local === "row") {
-      row = Number(text) || 0
-    } else if (local === "col") {
-      col = Number(text) || 0
-    } else if (local === "colOff") {
-      colOff = Number(text) || 0
-    } else if (local === "rowOff") {
-      rowOff = Number(text) || 0
-    }
-  }
+function parseAnchorPosition(el: XmlElement): AnchorPos {
+  const row = Number(readChildText(el, "row")) || 0
+  const col = Number(readChildText(el, "col")) || 0
+  const colOff = Number(readChildText(el, "colOff")) || 0
+  const rowOff = Number(readChildText(el, "rowOff")) || 0
 
   const pos: AnchorPos = { row, col }
   if (colOff !== 0) pos.colOff = colOff / EMU_PER_PIXEL
@@ -1541,30 +1194,11 @@ function parseAnchorPosition(el: { children: Array<unknown> }): AnchorPos {
 }
 
 /** Find the r:embed attribute on the blip element inside a pic element */
-function findBlipEmbed(picEl: { children: Array<unknown> }): string | undefined {
-  for (const child of picEl.children) {
-    if (typeof child === "string") continue
-    const c = child as {
-      local?: string
-      tag: string
-      children: Array<unknown>
-      attrs: Record<string, string>
-    }
-    const local = c.local || c.tag
-
-    if (local === "blipFill") {
-      for (const blipChild of c.children) {
-        if (typeof blipChild === "string") continue
-        const bc = blipChild as { local?: string; tag: string; attrs: Record<string, string> }
-        const blipLocal = bc.local || bc.tag
-        if (blipLocal === "blip") {
-          // Look for r:embed attribute (namespace prefix may vary)
-          return bc.attrs["r:embed"] ?? bc.attrs["R:embed"] ?? findEmbedAttr(bc.attrs)
-        }
-      }
-    }
-  }
-  return undefined
+function findBlipEmbed(picEl: XmlElement): string | undefined {
+  const fill = findChild(picEl, "blipFill")
+  const blip = fill && findChild(fill, "blip")
+  if (!blip) return undefined
+  return blip.attrs["r:embed"] ?? blip.attrs["R:embed"] ?? findEmbedAttr(blip.attrs)
 }
 
 /** Find an embed attribute regardless of namespace prefix */
@@ -1611,22 +1245,21 @@ function applyPrintDefinedNames(sheets: Sheet[], namedRanges: NamedRange[]): Nam
       remaining.push(nr)
       continue
     }
+    const parts = printReferences(nr.range)
+    if (!parts) {
+      remaining.push(nr)
+      continue
+    }
 
     const pageSetup = sheet.pageSetup ?? (sheet.pageSetup = {})
     if (isPrintArea) {
-      const area = nr.range
-        .split(",")
-        .map(stripSheetQualifier)
-        .filter((part) => part.length > 0)
-        .join(",")
+      const area = parts.join(",")
       if (area) pageSetup.printArea = area
     } else {
       // Print_Titles packs the repeat-rows and repeat-columns ranges into
       // one comma-separated value, in either order. A row range is all
       // digits ("$1:$1"), a column range all letters ("$A:$A").
-      for (const raw of nr.range.split(",")) {
-        const part = stripSheetQualifier(raw)
-        if (!part) continue
+      for (const part of parts) {
         if (/\d/.test(part)) pageSetup.printTitlesRow = part
         else pageSetup.printTitlesColumn = part
       }
@@ -1636,205 +1269,21 @@ function applyPrintDefinedNames(sheets: Sheet[], namedRanges: NamedRange[]): Nam
   return remaining
 }
 
-/**
- * Drop the `Sheet1!` / `'My Sheet'!` prefix from one range of a defined
- * name, leaving the bare A1 reference that {@link PageSetup} stores.
- */
-function stripSheetQualifier(range: string): string {
-  const trimmed = range.trim()
-  const bang = trimmed.lastIndexOf("!")
-  return bang === -1 ? trimmed : trimmed.slice(bang + 1)
-}
-
-// ── Workbook XML Parsing ─────────────────────────────────────────────
-
-interface SheetInfo {
-  name: string
-  sheetId: number
-  rId: string
-  state?: "visible" | "hidden" | "veryHidden"
-}
-
-/**
- * Read workbook settings and the references used to load sheets and pivot caches.
- * Preserve sheet order so localSheetId continues to identify the correct sheet.
- */
-function parseWorkbookXml(
-  xml: string,
-  options?: ReadOptions,
-): {
-  sheets: SheetInfo[]
-  dateSystem: "1900" | "1904"
-  namedRanges: NamedRange[]
-  workbookProtection?: Workbook["workbookProtection"]
-  /**
-   * `<bookViews><workbookView activeTab>` — the tab Excel opens on.
-   * Omitted when the file declares tab 0, which is the OOXML default and
-   * therefore indistinguishable from "the file said nothing"; the same
-   * collapse the chart reader applies to `<c:overlay val="0"/>`.
-   */
-  activeSheet?: number
-  /**
-   * Pivot cache wiring read off the workbook's `<pivotCaches>` block.
-   * Each entry maps a cacheId (Excel's stable handle) to an rId in
-   * `xl/_rels/workbook.xml.rels`.
-   */
-  pivotCacheRefs: Array<{ cacheId: number; rId: string }>
-} {
-  const doc = parseXml(xml)
-
-  const sheets: SheetInfo[] = []
-  const namedRanges: NamedRange[] = []
-  const pivotCacheRefs: Array<{ cacheId: number; rId: string }> = []
-  let dateSystem: "1900" | "1904" = "1900"
-
-  // Check date system override from options
-  if (options?.dateSystem === "1904") {
-    dateSystem = "1904"
-  } else if (options?.dateSystem === "1900") {
-    dateSystem = "1900"
+function printReferences(range: string): string[] | undefined {
+  const parts: string[] = []
+  let quoted = false
+  let start = 0
+  for (let i = 0; i <= range.length; i++) {
+    if (range[i] === "'") quoted = !quoted
+    if (quoted || (i < range.length && range[i] !== ",")) continue
+    const part = range.slice(start, i).trim()
+    const bang = part.lastIndexOf("!")
+    const ref = part.slice(bang + 1)
+    if (bang < 0 || !ref || /[()]/.test(ref)) return undefined
+    parts.push(ref)
+    start = i + 1
   }
-
-  let wbProtection: Workbook["workbookProtection"]
-  let activeSheet: number | undefined
-
-  // First pass: collect sheets (needed for resolving localSheetId)
-  for (const child of doc.children) {
-    if (typeof child === "string") continue
-    const local = child.local || child.tag
-
-    if (local === "workbookPr") {
-      // Check for 1904 date system
-      if (child.attrs["date1904"] === "1" || child.attrs["date1904"] === "true") {
-        // Only override if auto or not set
-        if (!options?.dateSystem || options.dateSystem === "auto") {
-          dateSystem = "1904"
-        }
-      }
-    }
-
-    if (local === "workbookProtection") {
-      const lockStructure =
-        child.attrs["lockStructure"] === "1" || child.attrs["lockStructure"] === "true"
-      const lockWindows =
-        child.attrs["lockWindows"] === "1" || child.attrs["lockWindows"] === "true"
-      // The digests are read too: dropping them unlocked the structure of a
-      // password-protected template on open -> save (#622).
-      const digest = readPasswordDigest(child.attrs, "workbook")
-      const revisionsDigest = readPasswordDigest(child.attrs, "revisions")
-      // lockRevision pairs with revisionsPassword: carrying the password
-      // without it leaves the digest guarding nothing (#622).
-      const lockRevision =
-        child.attrs["lockRevision"] === "1" || child.attrs["lockRevision"] === "true"
-      if (lockStructure || lockWindows || lockRevision || digest || revisionsDigest) {
-        wbProtection = {}
-        if (lockStructure) wbProtection.lockStructure = true
-        if (lockWindows) wbProtection.lockWindows = true
-        if (lockRevision) wbProtection.lockRevision = true
-        if (digest) wbProtection.digest = digest
-        if (revisionsDigest) wbProtection.revisionsDigest = revisionsDigest
-      }
-    }
-
-    if (local === "bookViews") {
-      for (const viewChild of child.children) {
-        if (typeof viewChild === "string") continue
-        const viewLocal = viewChild.local || viewChild.tag
-        if (viewLocal !== "workbookView") continue
-        const tab = Number(viewChild.attrs["activeTab"])
-        // Excel writes one workbookView per window; the first is the one
-        // that decides the opening tab.
-        if (Number.isInteger(tab) && tab > 0 && activeSheet === undefined) activeSheet = tab
-      }
-    }
-
-    if (local === "sheets") {
-      for (const sheetChild of child.children) {
-        if (typeof sheetChild === "string") continue
-        const sheetLocal = sheetChild.local || sheetChild.tag
-        if (sheetLocal === "sheet") {
-          const name = sheetChild.attrs["name"] ?? ""
-          const sheetId = Number(sheetChild.attrs["sheetId"] ?? "0")
-          const rId =
-            findRIdAttr(sheetChild.attrs, [doc.attrs, child.attrs, sheetChild.attrs]) ?? ""
-          const stateRaw = sheetChild.attrs["state"]
-          let state: SheetInfo["state"] = "visible"
-          if (stateRaw === "hidden") state = "hidden"
-          else if (stateRaw === "veryHidden") state = "veryHidden"
-
-          if (name && rId) {
-            sheets.push({ name, sheetId, rId, state })
-          }
-        }
-      }
-    }
-
-    if (local === "pivotCaches") {
-      for (const pcChild of child.children) {
-        if (typeof pcChild === "string") continue
-        const pcLocal = pcChild.local || pcChild.tag
-        if (pcLocal === "pivotCache") {
-          const cacheIdRaw = pcChild.attrs["cacheId"]
-          const cacheId = cacheIdRaw === undefined ? NaN : Number(cacheIdRaw)
-          const rId = findRIdAttr(pcChild.attrs, [doc.attrs, child.attrs, pcChild.attrs]) ?? ""
-          if (rId && !Number.isNaN(cacheId)) {
-            pivotCacheRefs.push({ cacheId, rId })
-          }
-        }
-      }
-    }
-  }
-
-  // Second pass: collect defined names (named ranges)
-  for (const child of doc.children) {
-    if (typeof child === "string") continue
-    const local = child.local || child.tag
-
-    if (local === "definedNames") {
-      for (const dnChild of child.children) {
-        if (typeof dnChild === "string") continue
-        const dnLocal = dnChild.local || dnChild.tag
-        if (dnLocal === "definedName") {
-          const name = dnChild.attrs["name"] ?? ""
-          const rangeText = dnChild.children.filter((c: unknown) => typeof c === "string").join("")
-
-          if (name && rangeText) {
-            const nr: NamedRange = { name, range: rangeText }
-
-            // Resolve localSheetId to sheet name
-            const localSheetId = dnChild.attrs["localSheetId"]
-            if (localSheetId !== undefined) {
-              const idx = Number(localSheetId)
-              if (idx >= 0 && idx < sheets.length) {
-                nr.scope = sheets[idx].name
-              }
-            }
-
-            // Comment attribute
-            if (dnChild.attrs["comment"]) {
-              nr.comment = dnChild.attrs["comment"]
-            }
-
-            const hidden = dnChild.attrs["hidden"]
-            if (hidden === "1" || hidden === "true") {
-              nr.hidden = true
-            }
-
-            namedRanges.push(nr)
-          }
-        }
-      }
-    }
-  }
-
-  return {
-    sheets,
-    dateSystem,
-    namedRanges,
-    workbookProtection: wbProtection,
-    activeSheet,
-    pivotCacheRefs,
-  }
+  return quoted ? undefined : parts
 }
 
 /** Filter sheet infos based on user-specified sheets option */
@@ -1906,14 +1355,14 @@ function parseTableXml(xml: string): TableDefinition | null {
 
   for (const child of doc.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
 
     if (local === "autoFilter") {
       showAutoFilter = true
     } else if (local === "tableColumns") {
       for (const colChild of child.children) {
         if (typeof colChild === "string") continue
-        const colLocal = colChild.local || colChild.tag
+        const colLocal = colChild.local
         if (colLocal === "tableColumn") {
           const col: TableColumn = {
             name: colChild.attrs["name"] ?? "",
@@ -1927,7 +1376,7 @@ function parseTableXml(xml: string): TableDefinition | null {
           // Parse totalsRowFormula child element
           for (const formulaChild of colChild.children) {
             if (typeof formulaChild === "string") continue
-            const formulaLocal = formulaChild.local || formulaChild.tag
+            const formulaLocal = formulaChild.local
             if (formulaLocal === "totalsRowFormula") {
               const formulaText = formulaChild.children
                 .filter((c: unknown) => typeof c === "string")

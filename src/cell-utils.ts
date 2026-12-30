@@ -1,56 +1,24 @@
 // ── Cell & Range Utility Functions ──────────────────────────────────
 // Re-exports existing utilities and adds new ones.
 
-import { parseCellRef } from "./xlsx/worksheet"
-import { colToLetter } from "./xlsx/worksheet-writer"
+import { parseCellColumn, parseRange as parseBounds } from "./_cell-ref"
+import { colToLetter } from "./_cell-address"
 
 // Re-export existing functions
-export { parseCellRef } from "./xlsx/worksheet"
-export { colToLetter, cellRef, rangeRef } from "./xlsx/worksheet-writer"
+export { parseCellRef } from "./_cell-ref"
+export { colToLetter, cellRef, rangeRef } from "./_cell-address"
 
-// ── New Utilities ──────────────────────────────────────────────────
+const nameChars = "\\p{L}\\p{M}\\p{N}_.\\\\?"
+export const SHEET_NAME: string = `(?:'(?:[^']|'')*'|[${nameChars}]+)`
+export const QUALIFIER: string = `(?:\\$?${SHEET_NAME}[.!])?`
+export function a1Range(columns: string): string {
+  const part = `(${QUALIFIER})(\\$?${columns}{1,3}\\$?\\d+)`
+  return `${part}(?::${part})?`
+}
+export const NAME_END: string = `(?![${nameChars}(!])`
+export const NON_REFERENCE: string = `"[^"]*"?|'(?:[^']|'')*'?|[${nameChars}$!]+`
 
-/**
- * Matches an A1-style cell reference that is NOT part of a larger
- * identifier and NOT a function name. The leading `(^|[^…])` group rejects
- * a preceding letter/digit/underscore/`$` (so the "G10" inside "LOG10" or
- * the tail of a defined name is left alone) and the replacer re-emits it.
- * It is a capture rather than a lookbehind assertion because Safari < 16.4
- * throws a SyntaxError on lookbehind at module load (#591). Two tokens one
- * character apart (`A1+B1`) both still match: a token never contains a
- * character from the excluded class, so it can't need the char the previous
- * match consumed. The negative lookahead rejects a
- * following "(" (so "SUM(" / "ATAN2(" are not treated as the column "SUM"
- * etc.) and a following letter/digit (so "A1B" isn't split).
- */
-const A1_REF_TOKEN = /(^|[^A-Za-z0-9_$])(\$?[A-Z]{1,3}\$?\d+)(?![A-Za-z0-9_(])/g
-
-/**
- * The sheet a reference is qualified with, written either Excel's way
- * (`Sheet2!A1`, `'My Sheet'!A1`) or with the dot separator OpenFormula and
- * LibreOffice's UI use (`Sheet2.A1`). A name needing quotes is quoted the
- * same way in both dialects — single quotes, an embedded quote doubled —
- * so the quoted form passes through untouched.
- */
-const SHEET_QUALIFIER = "(?:\\$?(?:'(?:[^']|'')*'|[A-Za-z_][A-Za-z0-9_]*)[.!])?"
-
-/** The reference itself, as matched inside {@link A1_RANGE_TOKEN}. */
-const A1_REF = "\\$?[A-Z]{1,3}\\$?\\d+"
-
-/**
- * Like {@link A1_REF_TOKEN} but also captures the sheet qualifier of each
- * reference and an optional `:ref2` range tail. The qualifier has to be part
- * of the match, not something the caller finds afterwards: a consumer that
- * only ever sees `A1` cannot tell `Sheet2!A1` from `A1`, and the ODS writer
- * used to prove it by emitting `Sheet2.[.A1]` — brackets around the cell but
- * not the sheet, which is not a reference ODF recognises. The leading prefix
- * group (a capture, not a lookbehind; see {@link A1_REF_TOKEN}) also rejects a preceding `.`/`!` so that a qualifier this pattern failed
- * to parse can never be left outside the match.
- */
-const A1_RANGE_TOKEN = new RegExp(
-  `(^|[^A-Za-z0-9_$.!])(${SHEET_QUALIFIER})(${A1_REF})(?::(${SHEET_QUALIFIER})(${A1_REF}))?(?![A-Za-z0-9_(])`,
-  "g",
-)
+const ranges = new RegExp(`${a1Range("[A-Z]")}${NAME_END}|${NON_REFERENCE}`, "gu")
 
 /** One A1 reference or range matched by {@link replaceA1Ranges}. */
 export interface A1RangeMatch {
@@ -63,62 +31,27 @@ export interface A1RangeMatch {
   ref2?: string
 }
 
-/** Strip the `.`/`!` separator and the `$` of an absolute sheet locator. */
 function normalizeQualifier(raw: string): string | undefined {
-  if (!raw) return undefined
-  const name = raw.slice(0, -1)
-  return name.startsWith("$") ? name.slice(1) : name
+  return raw ? raw.slice(raw[0] === "$" ? 1 : 0, -1) : undefined
 }
 
-/**
- * Run a replacer over the A1 cell references / ranges in an Excel formula,
- * skipping quoted string literals, function names, and embedded
- * identifiers (same safety rules as {@link replaceA1Refs}). `replacer`
- * receives the reference's parts and returns the full replacement for the
- * matched span, sheet qualifier included.
- */
 export function replaceA1Ranges(
   formula: string,
   replacer: (match: A1RangeMatch) => string,
 ): string {
-  const parts = formula.split(/("(?:[^"]|"")*")/)
-  for (let i = 0; i < parts.length; i++) {
-    if (i % 2 === 1) continue
-    parts[i] = parts[i].replace(
-      A1_RANGE_TOKEN,
-      (_m, pre: string, q1: string, r1: string, q2?: string, r2?: string) =>
-        pre +
-        replacer({
-          sheet1: normalizeQualifier(q1),
-          ref1: r1,
-          sheet2: q2 ? normalizeQualifier(q2) : undefined,
-          ref2: r2,
-        }),
-    )
-  }
-  return parts.join("")
+  return formula.replace(ranges, (match, q, ref1, tail, ref2) =>
+    ref1
+      ? replacer({ sheet1: normalizeQualifier(q), ref1, sheet2: normalizeQualifier(tail), ref2 })
+      : match,
+  )
 }
 
-/**
- * Run a replacer over the A1 cell references in an Excel formula while
- * leaving quoted string literals (`"..."`), function names, and embedded
- * identifiers untouched. The naive `/[A-Z]+\d+/g` approach corrupts
- * `LOG10(...)`, `ATAN2`, and `"AB1"` — this splits the formula on string
- * literals first and only rewrites refs in the code spans.
- *
- * `replacer` receives the matched reference text (e.g. `"$A$1"`) and
- * returns its replacement.
- */
 export function replaceA1Refs(formula: string, replacer: (ref: string) => string): string {
-  // Split on double-quoted string literals (Excel doubles "" to escape a
-  // quote, which this regex keeps inside one literal token).
-  const parts = formula.split(/("(?:[^"]|"")*")/)
-  for (let i = 0; i < parts.length; i++) {
-    // Odd indices are the captured string literals — leave them verbatim.
-    if (i % 2 === 1) continue
-    parts[i] = parts[i].replace(A1_REF_TOKEN, (_m, pre: string, ref: string) => pre + replacer(ref))
-  }
-  return parts.join("")
+  return formula.replace(ranges, (match, q, first, tail, last, at) =>
+    first && !(match[0] === "$" && /\d/.test(formula[at - 1]))
+      ? q + replacer(first) + (last ? ":" + tail + replacer(last) : "")
+      : match,
+  )
 }
 
 /**
@@ -128,21 +61,7 @@ export function replaceA1Refs(formula: string, replacer: (ref: string) => string
  *   "A" → 0, "Z" → 25, "AA" → 26, "ZZ" → 701
  */
 export function letterToCol(letter: string): number {
-  let col = 0
-  for (let i = 0; i < letter.length; i++) {
-    const code = letter.charCodeAt(i)
-    // Support both uppercase and lowercase
-    let value: number
-    if (code >= 65 && code <= 90) {
-      value = code - 64 // A=1, B=2, ...
-    } else if (code >= 97 && code <= 122) {
-      value = code - 96 // a=1, b=2, ...
-    } else {
-      break
-    }
-    col = col * 26 + value
-  }
-  return col - 1 // Convert to 0-based
+  return parseCellColumn(letter)
 }
 
 /**
@@ -154,15 +73,7 @@ export function parseRange(range: string): {
   endRow: number
   endCol: number
 } {
-  const parts = range.split(":")
-  const start = parseCellRef(parts[0]!)
-  const end = parts.length > 1 ? parseCellRef(parts[1]!) : start
-  return {
-    startRow: start.row,
-    startCol: start.col,
-    endRow: end.row,
-    endCol: end.col,
-  }
+  return parseBounds(range)
 }
 
 /**

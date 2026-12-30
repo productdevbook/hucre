@@ -17,8 +17,11 @@
 
 import type { CellValue, WorkbookProperties } from "../_types"
 import { zipStream, type ZipStreamEntry } from "../zip/stream-writer"
+import { XmlChunker } from "../xml/chunker"
 import { xmlEscapeAttr } from "../xml/writer"
 import { validateSheetNames } from "../_validate"
+import { dateToSerial } from "../_date"
+import { createStyleCollector, getOrCreateStyleName } from "./style-writer"
 
 import {
   MIMETYPE,
@@ -27,10 +30,12 @@ import {
   writeSettingsXml,
   writeStylesXml,
   formatOdsDateValue,
+  formatOdsTime,
   formatNumberDisplay,
-  excelFormulaToOds,
   odsEscape,
 } from "./writer"
+import { lengthFromChars } from "./units"
+import { excelFormulaToOds } from "./formula-writer"
 
 const encoder = /* @__PURE__ */ new TextEncoder()
 
@@ -105,6 +110,7 @@ const CONTENT_HEAD =
   ' xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"' +
   ' xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"' +
   ' xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"' +
+  ' xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0"' +
   ' xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"' +
   ' xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2"' +
   ' office:version="1.3">'
@@ -115,18 +121,10 @@ async function* contentChunks(
   name: string,
   columns?: Array<{ header?: string; width?: number }>,
 ): AsyncGenerator<Uint8Array> {
-  const CHUNK_BYTES = 64 * 1024
-  let pending: string[] = []
-  let pendingBytes = 0
-
+  const chunker = new XmlChunker()
   const push = function* (text: string): Generator<Uint8Array> {
-    pending.push(text)
-    pendingBytes += text.length
-    if (pendingBytes >= CHUNK_BYTES) {
-      yield encoder.encode(pending.join(""))
-      pending = []
-      pendingBytes = 0
-    }
+    const chunk = chunker.push(text)
+    if (chunk) yield chunk
   }
 
   yield* push(CONTENT_HEAD)
@@ -144,17 +142,25 @@ async function* contentChunks(
     )
   }
 
+  // ODF requires both a column and a row once a table has either.
+  let empty = true
   if (columns?.some((c) => c.header !== undefined)) {
+    empty = false
     yield* push(serializeRow(columns.map((c) => c.header ?? null)))
   }
 
   for await (const row of rows) {
-    yield* push(serializeRow(row))
+    if (empty && !colCount) yield* push("<table:table-column/>")
+    empty = false
+    const chunk = chunker.push(serializeRow(row))
+    if (chunk) yield chunk
   }
+  if (empty && colCount) yield* push(serializeRow([]))
 
   yield* push("</table:table></office:spreadsheet></office:body></office:document-content>")
 
-  if (pending.length > 0) yield encoder.encode(pending.join(""))
+  const rest = chunker.flush()
+  if (rest) yield rest
 }
 
 /**
@@ -167,32 +173,32 @@ function automaticStyles(columns?: Array<{ header?: string; width?: number }>): 
   const parts: string[] = []
   columns?.forEach((col, i) => {
     if (col.width === undefined) return
-    // ODF column widths are a physical measure; the same 7px-per-character
-    // approximation the buffered writer uses, at 96 DPI.
-    const inches = (col.width * 7 + 5) / 96
     parts.push(
       `<style:style style:name="co${i + 1}" style:family="table-column">` +
-        `<style:table-column-properties style:column-width="${inches.toFixed(4)}in"/>` +
+        `<style:table-column-properties style:column-width="${lengthFromChars(col.width)}"/>` +
         "</style:style>",
     )
   })
+  // Declared up front: rows are gone before it is known whether one holds a time.
+  const times = createStyleCollector()
+  getOrCreateStyleName(times, { numFmt: "hh:mm:ss" })
+  parts.push(...times.dataStyleElements.values(), ...times.styleElements.values())
   return `<office:automatic-styles>${parts.join("")}</office:automatic-styles>`
 }
 
 /** One `<table:table-row>`, values only. */
 function serializeRow(row: OdsWriteRow): string {
-  const cells: string[] = []
+  let cells = ""
   for (const cell of row) {
-    cells.push(
+    cells +=
       cell !== null && typeof cell === "object" && !(cell instanceof Date) && !Array.isArray(cell)
         ? serializeCell(
             (cell as { value?: CellValue }).value ?? null,
             (cell as { formula?: string }).formula,
           )
-        : serializeCell(cell as CellValue),
-    )
+        : serializeCell(cell as CellValue)
   }
-  return `<table:table-row>${cells.join("")}</table:table-row>`
+  return `<table:table-row>${cells || "<table:table-cell/>"}</table:table-row>`
 }
 
 /**
@@ -204,7 +210,8 @@ function serializeRow(row: OdsWriteRow): string {
  * garbage and which used to make a corrupt file (#364).
  */
 function serializeCell(value: CellValue, formula?: string): string {
-  const attrs = formula ? ` table:formula="${xmlEscapeAttr(excelFormulaToOds(formula))}"` : ""
+  const translated = formula ? excelFormulaToOds(formula) : undefined
+  const attrs = translated ? ` table:formula="${xmlEscapeAttr(translated)}"` : ""
 
   if (value === null || value === undefined) {
     return attrs ? `<table:table-cell${attrs}/>` : "<table:table-cell/>"
@@ -235,6 +242,14 @@ function serializeCell(value: CellValue, formula?: string): string {
 
   if (value instanceof Date) {
     if (Number.isNaN(value.getTime())) return `<table:table-cell${attrs}></table:table-cell>`
+    const serial = dateToSerial(value)
+    if (serial >= 0 && serial < 1) {
+      const time = formatOdsTime(serial)
+      return (
+        `<table:table-cell${attrs} table:style-name="ce1" office:value-type="time" ` +
+        `office:time-value="${time.value}"><text:p>${time.text}</text:p></table:table-cell>`
+      )
+    }
     const iso = formatOdsDateValue(value)
     return (
       `<table:table-cell${attrs} office:value-type="date" office:date-value="${iso}">` +

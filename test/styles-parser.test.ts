@@ -138,6 +138,7 @@ describe("parseStyles — fonts", () => {
 
   it("maps every underline token", () => {
     expect(font("<u/>").underline).toBe(true)
+    expect(font('<u val="none"/>').underline).toBe(false)
     expect(font('<u val="single"/>').underline).toBe(true)
     expect(font('<u val="double"/>').underline).toBe("double")
     expect(font('<u val="singleAccounting"/>').underline).toBe("singleAccounting")
@@ -768,5 +769,31 @@ describe("parseStyles — realistic workbook stylesheet", () => {
     const styles = parseStyles(XML)
     expect(resolveStyle(styles, 3).numFmt).toBe("m/d/yyyy")
     expect(isDateStyle(styles, 3)).toBe(true)
+  })
+})
+
+describe("differential formats", () => {
+  const dxf = (body: string) =>
+    styleSheet(`<dxfs count="1">\n  <dxf>\n    ${body}\n  </dxf>\n</dxfs>`).dxfs[0]
+
+  it("reads every facet a conditional format can carry", () => {
+    expect(
+      dxf(`<font><b/><color rgb="FF9C0006"/></font>
+        <numFmt numFmtId="190" formatCode="0.0&quot; kg&quot;"/>
+        <fill><patternFill><bgColor rgb="FFFFC7CE"/></patternFill></fill>
+        <alignment horizontal="center" wrapText="1"/>
+        <border><left style="thin"><color rgb="FF00B050"/></left></border>`),
+    ).toMatchObject({
+      font: { bold: true, color: { rgb: "9C0006" } },
+      numFmt: '0.0" kg"',
+      fill: { type: "pattern", bgColor: { rgb: "FFC7CE" } },
+      alignment: { horizontal: "center", wrapText: true },
+      border: { left: { style: "thin", color: { rgb: "00B050" } } },
+    })
+  })
+
+  it("falls back to the builtin code when only its id is written", () => {
+    expect(dxf('<numFmt numFmtId="10"/>')).toEqual({ numFmt: "0.00%" })
+    expect(dxf('<numFmt numFmtId="nope"/>')).toEqual({})
   })
 })

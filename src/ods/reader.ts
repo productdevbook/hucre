@@ -14,38 +14,56 @@ import type {
   Hyperlink,
   NamedRange,
 } from "../_types"
-import { ParseError, ZipError } from "../errors"
+import { ParseError, XmlError, ZipError } from "../errors"
+import { recordOpenedValues } from "../_opened-values"
+import { cloneCellStyle } from "../_style"
 import { assertNotEncrypted, readInputToUint8Array } from "../_input"
 import { ZipReader } from "../zip/reader"
 import { decodePart } from "../_decode"
-import { parseXml } from "../xml/parser"
-import { parseRange } from "../cell-utils"
-import { parseUtcDefaultDateTime } from "../_date"
-import { MAX_COL_INDEX, MAX_REPEAT_COUNT, MAX_ROW_INDEX, MAX_TOTAL_CELLS } from "../limits"
+import { parseXml, type XmlElement } from "../xml/parser"
+import { parseRangeFilter } from "../_cell-ref"
+import { decodeOdsCell, parseOdsDateTime } from "./cell-decoder"
+import {
+  createContentParser,
+  type RowGroup,
+  createTableList,
+  extractTextAndHyperlink,
+  type OnRow,
+  type Segment,
+} from "./content"
+import { odsFormulaToExcel } from "./formula"
+import { addBreaks, MAX_OUTLINE } from "./outline"
+import { MAX_COL_INDEX, MAX_ROW_INDEX, MAX_TOTAL_CELLS } from "../limits"
+import {
+  isHidden,
+  layoutBudget,
+  layoutOf,
+  tableColumns,
+  type LayoutFamily,
+  type LayoutStyles,
+  parseCellStyles,
+  type ParsedStyles,
+  parseLayoutStyles,
+  readColumnDefaultStyles,
+  readColumns,
+  toRowDefs,
+  type RowRun,
+} from "./style-reader"
+import { readViews } from "./settings"
+import { readDatabaseRanges } from "./filter"
+import { readFrames, type Frame } from "./images"
+import { readConditionalRules } from "./conditional"
+import { readProtection } from "./protection"
+import { masterPagesOfTables, readPrintSettings } from "./print"
+import { createValidationReader, type TableValidations } from "./validation"
 
-/**
- * Bound a repeat count taken from the file so it can drive
- * `String.repeat` safely. Non-numeric and non-positive values collapse
- * to 1, matching the ODF default for an omitted `text:c`.
- */
-function clampRepeat(raw: string | undefined): number {
-  const value = Number(raw ?? "1")
-  if (!Number.isFinite(value) || value < 1) return 1
-  return Math.min(Math.trunc(value), MAX_REPEAT_COUNT)
-}
-import type { XmlElement } from "../xml/parser"
+export { parseOdsDateTime }
 
 // ── Helpers ─────────────────────────────────────────────────────────
 
-function decodeUtf8(data: Uint8Array, path = "(unknown)"): string {
-  return decodePart(data, path)
-}
-
 function findChild(el: XmlElement, localName: string): XmlElement | undefined {
   for (const child of el.children) {
-    if (typeof child === "string") continue
-    const local = child.local || child.tag
-    if (local === localName) return child
+    if (typeof child !== "string" && child.local === localName) return child
   }
   return undefined
 }
@@ -53,592 +71,51 @@ function findChild(el: XmlElement, localName: string): XmlElement | undefined {
 function findChildren(el: XmlElement, localName: string): XmlElement[] {
   const result: XmlElement[] = []
   for (const child of el.children) {
-    if (typeof child === "string") continue
-    const local = child.local || child.tag
-    if (local === localName) result.push(child)
+    if (typeof child !== "string" && child.local === localName) result.push(child)
   }
   return result
 }
 
-// ── Style Parsing ───────────────────────────────────────────────────
-
-interface OdsStyleDef {
-  bold?: boolean
-  italic?: boolean
-  fontSize?: number
-  fontColor?: string // hex with '#' prefix
-  backgroundColor?: string // hex with '#' prefix
-  /** Excel-style number format reconstructed from a data style */
-  numFmt?: string
-}
-
-function parseStyles(doc: XmlElement): Map<string, OdsStyleDef> {
-  const styles = new Map<string, OdsStyleDef>()
-
-  // Styles live in <office:automatic-styles>
-  const autoStyles = findChild(doc, "automatic-styles")
-  if (!autoStyles) return styles
-
-  // First pass — collect data-style definitions (`<number:*-style>`) so we
-  // can resolve `style:data-style-name` references in the second pass.
-  const dataStyleMap = parseDataStyles(autoStyles)
-
-  const styleElements = findChildren(autoStyles, "style")
-  for (const styleEl of styleElements) {
-    const family = styleEl.attrs["style:family"]
-    if (family !== "table-cell") continue
-
-    const name = styleEl.attrs["style:name"]
-    if (!name) continue
-
-    const def: OdsStyleDef = {}
-
-    // Parse text properties
-    const textProps = findChild(styleEl, "text-properties")
-    if (textProps) {
-      if (textProps.attrs["fo:font-weight"] === "bold") {
-        def.bold = true
-      }
-      if (textProps.attrs["fo:font-style"] === "italic") {
-        def.italic = true
-      }
-      const fontSize = textProps.attrs["fo:font-size"]
-      if (fontSize) {
-        // Parse "12pt" → 12
-        const match = fontSize.match(/^(\d+(?:\.\d+)?)/)
-        if (match) def.fontSize = parseFloat(match[1])
-      }
-      const color = textProps.attrs["fo:color"]
-      if (color) {
-        def.fontColor = color
-      }
-    }
-
-    // Parse cell properties (background)
-    const cellProps = findChild(styleEl, "table-cell-properties")
-    if (cellProps) {
-      const bgColor = cellProps.attrs["fo:background-color"]
-      if (bgColor && bgColor !== "transparent") {
-        def.backgroundColor = bgColor
-      }
-    }
-
-    // Resolve `style:data-style-name` to an Excel-style format code
-    const dataStyleRef = styleEl.attrs["style:data-style-name"]
-    if (dataStyleRef) {
-      const numFmt = dataStyleMap.get(dataStyleRef)
-      if (numFmt) def.numFmt = numFmt
-    }
-
-    styles.set(name, def)
-  }
-
-  return styles
-}
-
-// ── Data-style (number format) parsing ──────────────────────────────
-
-/**
- * Parse `<number:number-style>`, `<number:percentage-style>`,
- * `<number:date-style>`, `<number:time-style>`, and
- * `<number:currency-style>` elements into Excel-compatible format codes.
- */
-function parseDataStyles(autoStyles: XmlElement): Map<string, string> {
-  const out = new Map<string, string>()
-  /** style name → the sections it maps to, by `<style:map>` condition */
-  const mapped = new Map<string, Array<{ condition: string; target: string }>>()
-
-  for (const child of autoStyles.children) {
-    if (typeof child === "string") continue
-    const local = child.local || child.tag
-    const name = child.attrs["style:name"]
-    if (!name) continue
-
-    let code: string | undefined
-    if (local === "number-style") {
-      code = serializeDataStyleChildren(child, "number")
-    } else if (local === "percentage-style") {
-      code = serializeDataStyleChildren(child, "percentage")
-    } else if (local === "currency-style") {
-      code = serializeDataStyleChildren(child, "currency")
-    } else if (local === "date-style") {
-      code = serializeDataStyleChildren(child, "date")
-    } else if (local === "text-style") {
-      code = serializeDataStyleChildren(child, "text")
-    } else if (local === "time-style") {
-      const truncate = child.attrs["number:truncate-on-overflow"]
-      code = serializeDataStyleChildren(child, "time", truncate === "false")
-    }
-    if (!code) continue
-    out.set(name, code)
-
-    const maps = findChildren(child, "map")
-    if (maps.length > 0) {
-      mapped.set(
-        name,
-        maps.map((m) => ({
-          condition: m.attrs["style:condition"] ?? "",
-          target: m.attrs["style:apply-style-name"] ?? "",
-        })),
-      )
-    }
-  }
-
-  // Reassemble Excel's `positive;negative;zero` from the styles a
-  // `<style:map>` chains together. The style a cell points at holds the
-  // negative section, and the maps name the styles for the other two — the
-  // inverse of what getOrCreateDataStyleName writes, and of what
-  // LibreOffice writes.
-  for (const [name, maps] of mapped) {
-    let positive: string | undefined
-    let zero: string | undefined
-    for (const { condition, target } of maps) {
-      const code = out.get(target)
-      if (!code) continue
-      if (condition.includes(">")) positive = code
-      else if (condition.includes("=")) zero = code
-    }
-    // Without a section for the values the main style does not cover, the
-    // maps describe something this reader cannot express — keep the main
-    // style's own code rather than inventing sections around it.
-    if (!positive) continue
-    const negative = out.get(name)!
-    out.set(name, zero ? `${positive};${negative};${zero}` : `${positive};${negative}`)
-  }
-
-  return out
-}
-
-/**
- * The integer half of a number format, from the digit counts ODF gives.
- *
- * `min-integer-digits="0"` means no digit is mandatory — `#` — and one
- * or more means that many `0`s. Grouping needs three positions before
- * the separator, so a single mandatory digit is `#,##0` and two is
- * `#,#00`.
- */
-function integerPattern(minInteger: number, grouping: boolean): string {
-  if (!grouping) return minInteger <= 0 ? "#" : "0".repeat(minInteger)
-  if (minInteger <= 0) return "#,###"
-  const mandatory = "0".repeat(minInteger)
-  return minInteger >= 3 ? `#,${mandatory}` : `#,${"#".repeat(3 - minInteger)}${mandatory}`
-}
-
-function serializeDataStyleChildren(
-  el: XmlElement,
-  kind: "number" | "percentage" | "currency" | "date" | "time" | "text",
-  bracketDuration = false,
-): string {
-  let out = ""
-  for (const child of el.children) {
-    if (typeof child === "string") continue
-    const local = child.local || child.tag
-    if (local === "number") {
-      // Reached while parsing styles.xml, before any cell data.
-      const clamp = (raw: string | undefined, fallback: number): number => {
-        if (raw === undefined) return fallback
-        const n = parseInt(raw, 10)
-        return Number.isFinite(n) ? Math.min(Math.max(n, 0), MAX_REPEAT_COUNT) : fallback
-      }
-
-      const maxDecimals = clamp(child.attrs["number:decimal-places"], 0)
-      // Absent means every decimal is shown, which is what this reader
-      // assumed before it read the attribute at all — so a file written
-      // by a tool that omits it reads exactly as it used to.
-      const minDecimals = Math.min(
-        clamp(child.attrs["number:min-decimal-places"], maxDecimals),
-        maxDecimals,
-      )
-      const minInteger = clamp(child.attrs["number:min-integer-digits"], 1)
-      const grouping = child.attrs["number:grouping"] === "true"
-
-      // `0` is a digit always shown and `#` one shown only when there is
-      // something to show, so the two counts are the difference between
-      // `0.00` and `#.##`. See #535, which recorded this as a loss.
-      out += integerPattern(minInteger, grouping)
-      if (maxDecimals > 0) {
-        out += `.${"0".repeat(minDecimals)}${"#".repeat(maxDecimals - minDecimals)}`
-      }
-    } else if (local === "scientific-number") {
-      // `<number:scientific-number number:decimal-places="2"
-      //  number:min-integer-digits="1" number:min-exponent-digits="2"/>`
-      // is Excel's `0.00E+00`. The sign is always written: ODF has no
-      // attribute for a bare `E00`, and Excel's own scientific formats
-      // all carry one.
-      const decimals = Math.min(
-        parseInt(child.attrs["number:decimal-places"] ?? "0", 10) || 0,
-        MAX_REPEAT_COUNT,
-      )
-      const integerDigits = Math.min(
-        parseInt(child.attrs["number:min-integer-digits"] ?? "1", 10) || 1,
-        MAX_REPEAT_COUNT,
-      )
-      const exponentDigits = Math.min(
-        parseInt(child.attrs["number:min-exponent-digits"] ?? "2", 10) || 2,
-        MAX_REPEAT_COUNT,
-      )
-      // `##0` is engineering notation — the exponent steps in threes so
-      // the integer part stays between 1 and 999. The interval is the
-      // width of the run; the mandatory digits sit at its right.
-      const interval = Math.min(
-        Math.max(parseInt(child.attrs["number:exponent-interval"] ?? "1", 10) || 1, 1),
-        MAX_REPEAT_COUNT,
-      )
-      const optional = Math.max(interval - integerDigits, 0)
-      // `E+` forces a sign on a positive exponent, `E-` shows one only
-      // when the exponent is negative. Absent means not forced.
-      const sign = child.attrs["number:forced-exponent-sign"] === "true" ? "+" : "-"
-
-      out +=
-        "#".repeat(optional) +
-        "0".repeat(integerDigits) +
-        (decimals > 0 ? `.${"0".repeat(decimals)}` : "") +
-        `E${sign}${"0".repeat(exponentDigits)}`
-    } else if (local === "text-content") {
-      // The placeholder for the cell's own text — Excel's `@`.
-      out += "@"
-    } else if (local === "currency-symbol") {
-      const text = child.children.filter((c: unknown) => typeof c === "string").join("")
-      out += `"${text}"`
-    } else if (local === "text") {
-      const text = child.children.filter((c: unknown) => typeof c === "string").join("")
-      // Single-character separators stay bare; longer literals get quoted.
-      if (text.length === 1 && /[\s\-/:.,()%]/.test(text)) {
-        out += text
-      } else {
-        out += `"${text}"`
-      }
-    } else if (local === "year") {
-      out += child.attrs["number:style"] === "long" ? "yyyy" : "yy"
-    } else if (local === "month") {
-      const long = child.attrs["number:style"] === "long"
-      const textual = child.attrs["number:textual"] === "true"
-      out += textual ? (long ? "mmmm" : "mmm") : long ? "mm" : "m"
-    } else if (local === "day") {
-      out += child.attrs["number:style"] === "long" ? "dd" : "d"
-    } else if (local === "day-of-week") {
-      out += child.attrs["number:style"] === "long" ? "dddd" : "ddd"
-    } else if (local === "hours") {
-      const tok = child.attrs["number:style"] === "long" ? "hh" : "h"
-      out += bracketDuration && !out.includes("[") ? `[${tok}]` : tok
-    } else if (local === "minutes") {
-      out += child.attrs["number:style"] === "long" ? "mm" : "m"
-    } else if (local === "seconds") {
-      out += child.attrs["number:style"] === "long" ? "ss" : "s"
-      // `number:decimal-places` on seconds is Excel's `ss.0` / `ss.00`.
-      const places = Math.min(
-        parseInt(child.attrs["number:decimal-places"] ?? "0", 10) || 0,
-        MAX_REPEAT_COUNT,
-      )
-      if (places > 0) out += `.${"0".repeat(places)}`
-    } else if (local === "am-pm") {
-      out += "AM/PM"
-    }
-  }
-  if (kind === "percentage" && !out.endsWith("%")) out += "%"
-  // ODS time elements may emit elapsed-hour brackets via the writer; if the
-  // reader detects truncate-on-overflow=false, surface the bracket form.
-  return out
-}
-
-/** Convert a parsed ODS style def into a CellStyle */
-function odsStyleToCellStyle(def: OdsStyleDef): CellStyle {
-  const style: CellStyle = {}
-
-  if (def.bold || def.italic || def.fontSize || def.fontColor) {
-    style.font = {}
-    if (def.bold) style.font.bold = true
-    if (def.italic) style.font.italic = true
-    if (def.fontSize) style.font.size = def.fontSize
-    if (def.fontColor) {
-      // Strip '#' prefix for the rgb field
-      const hex = def.fontColor.startsWith("#") ? def.fontColor.slice(1) : def.fontColor
-      style.font.color = { rgb: hex.toUpperCase() }
-    }
-  }
-
-  if (def.backgroundColor) {
-    const hex = def.backgroundColor.startsWith("#")
-      ? def.backgroundColor.slice(1)
-      : def.backgroundColor
-    style.fill = {
-      type: "pattern",
-      pattern: "solid",
-      fgColor: { rgb: hex.toUpperCase() },
-    }
-  }
-
-  if (def.numFmt) {
-    style.numFmt = def.numFmt
-  }
-
-  return style
-}
-
-// ── Hyperlink Parsing ───────────────────────────────────────────────
-
-/** Find the first <text:a> hyperlink anywhere under an element. */
-function findHyperlink(el: XmlElement): { href: string; display: string } | undefined {
-  for (const child of el.children) {
-    if (typeof child === "string") continue
-    const local = child.local || child.tag
-    if (local === "a") {
-      const href = child.attrs["xlink:href"]
-      if (href) return { href, display: collectText(child) }
-    }
-    const nested = findHyperlink(child)
-    if (nested) return nested
-  }
-  return undefined
-}
-
-/** Extract text and hyperlink from a cell's children */
-function extractTextAndHyperlink(cell: XmlElement): { text: string; hyperlink?: Hyperlink } {
-  // A cell may hold multiple <text:p> paragraphs (ODF joins them with a
-  // newline). Collect the full text of every paragraph — including any text
-  // surrounding a hyperlink — rather than only the first paragraph or only
-  // the anchor text.
-  const paragraphs = findChildren(cell, "p")
-  if (paragraphs.length === 0) return { text: "" }
-
-  const text = paragraphs.map((p) => collectText(p)).join("\n")
-
-  // Surface the first hyperlink found in the cell, if any, without dropping
-  // the surrounding text.
-  for (const p of paragraphs) {
-    const link = findHyperlink(p)
-    if (link) {
-      return { text, hyperlink: { target: link.href, display: link.display } }
-    }
-  }
-
-  return { text }
-}
-
-/** Recursively collect text from an element and its children,
- *  handling ODS special elements: text:span, text:s, text:line-break, text:tab */
-function collectText(el: XmlElement): string {
-  let text = ""
-  for (const child of el.children) {
-    if (typeof child === "string") {
-      text += child
-    } else {
-      const local = child.local || child.tag
-      if (local === "s") {
-        // <text:s/> or <text:s text:c="N"/> — space characters
-        // Free-form integer from the file — uncapped it reaches a raw
-        // RangeError, or allocates a gigabyte for one cell. See #363.
-        const count = clampRepeat(child.attrs["text:c"])
-        text += " ".repeat(count)
-      } else if (local === "line-break") {
-        // <text:line-break/> — newline
-        text += "\n"
-      } else if (local === "tab") {
-        // <text:tab/> — tab character
-        text += "\t"
-      } else {
-        // <text:span> and any other element — recurse into children
-        text += collectText(child)
-      }
-    }
-  }
-  return text
-}
-
-// ── Formula Parsing ─────────────────────────────────────────────────
-
-/** A cell, whole-column or whole-row address, as it appears after the dot. */
-const ODS_ADDRESS = /^\$?(?:[A-Za-z]{1,3}(?:\$?\d+)?|\d+)$/
-
-/**
- * Convert one side of an OpenFormula reference — everything between the
- * brackets, or between the brackets and the `:` — to its Excel spelling.
- * Returns `undefined` when the text is not an address, which is the signal
- * to leave the reference alone rather than mangle it.
- */
-function odsAddressToExcel(part: string): string | undefined {
-  // The separator is the *last* dot: a sheet name may contain one
-  // (`['Q1.2024'.A1]`), an address never does.
-  const dot = part.lastIndexOf(".")
-  if (dot < 0) return undefined
-  const address = part.slice(dot + 1)
-  if (!ODS_ADDRESS.test(address)) return undefined
-
-  let sheet = part.slice(0, dot)
-  // An external reference (`['budget.ods'#$Sheet1.A1]`) has no Excel
-  // spelling this reader can produce — leave the whole thing verbatim.
-  if (sheet.includes("#")) return undefined
-  // `$Sheet1` marks the sheet absolute; Excel has no notation for that, and
-  // a cross-sheet reference never shifts on copy anyway.
-  if (sheet.startsWith("$")) sheet = sheet.slice(1)
-
-  return sheet ? `${sheet}!${address}` : address
-}
-
-/**
- * Convert an ODS formula to Excel-style formula.
- * ODS: "of:=SUM([.A1:.A10])" → "SUM(A1:A10)"
- */
-function odsFormulaToExcel(formula: string): string {
-  // Strip "of:=" or "oooc:=" prefix
-  let f = formula
-  if (f.startsWith("of:=")) f = f.slice(4)
-  else if (f.startsWith("oooc:=")) f = f.slice(6)
-  else if (f.startsWith("=")) f = f.slice(1)
-
-  // Convert [.A1:.B2] → A1:B2, [.A1] → A1, and the cross-sheet forms
-  // LibreOffice writes — [$Sheet2.A1] / [Sheet2.A1] → Sheet2!A1,
-  // [$Sheet2.A1:.B2] → Sheet2!A1:B2. Matching on a literal `[.` (as this
-  // did) decoded only the local forms and left every cross-sheet reference
-  // in the file as raw ODF text. See #405.
-  //
-  // Split on string literals first, as the writer does, so a bracketed
-  // token inside one is left as the text it is.
-  const parts = f.split(/("(?:[^"]|"")*")/)
-  for (let i = 0; i < parts.length; i++) {
-    if (i % 2 === 1) continue
-    parts[i] = parts[i]!.replace(/\[([^\]]*)\]/g, (match, body: string) => {
-      // A sheet name cannot contain `:`, so this only ever splits a range.
-      const halves = body.split(":")
-      if (halves.length > 2) return match
-      const first = odsAddressToExcel(halves[0]!)
-      if (first === undefined) return match
-      if (halves.length === 1) return first
-      const second = odsAddressToExcel(halves[1]!)
-      if (second === undefined) return match
-      return `${first}:${second}`
-    })
-  }
-
-  return parts.join("")
-}
-
-// ── Date Parsing ────────────────────────────────────────────────────
-
-/**
- * Parse an ODF date (`xsd:date` / `xsd:dateTime`), whose zone designator is
- * optional.
- *
- * `new Date(text)` cannot be used directly: ECMAScript reads an unqualified
- * date-*time* as local but a date-*only* string as UTC. The writer builds
- * `office:date-value` out of UTC components, so the reader used to shift
- * every value by the machine's offset — and because the shifted value was
- * written back out the same way, the error accumulated with each save.
- * Silent on a UTC machine, one day off after four round trips in Tokyo.
- * See #415.
- *
- * An explicit offset (`...+02:00`, `...Z`) is what the file says and is
- * honoured; only an unqualified time is taken to mean UTC.
- */
-export function parseOdsDateTime(text: string): Date | undefined {
-  return parseUtcDefaultDateTime(text)
-}
-
-// ── Cell Value Parsing ──────────────────────────────────────────────
-
-function parseCellValue(cell: XmlElement): CellValue {
-  const valueType = cell.attrs["office:value-type"] ?? cell.attrs["calcext:value-type"] ?? ""
-
-  switch (valueType) {
-    case "string": {
-      // Get text from <text:p> children, including from nested <text:a> elements
-      const { text } = extractTextAndHyperlink(cell)
-      if (text) return text
-      // Check office:string-value attribute
-      const strVal = cell.attrs["office:string-value"]
-      if (strVal !== undefined) return strVal
-      return ""
-    }
-
-    case "float":
-    case "currency":
-    case "percentage": {
-      const val = cell.attrs["office:value"]
-      if (val !== undefined) return Number(val)
-      return null
-    }
-
-    case "boolean": {
-      const boolVal = cell.attrs["office:boolean-value"]
-      if (boolVal === "true") return true
-      if (boolVal === "false") return false
-      return null
-    }
-
-    case "date": {
-      const dateVal = cell.attrs["office:date-value"]
-      if (dateVal) return parseOdsDateTime(dateVal) ?? null
-      return null
-    }
-
-    case "time": {
-      // ODS time values are ISO 8601 durations like PT12H30M
-      const timeVal = cell.attrs["office:time-value"]
-      if (timeVal) {
-        return timeVal
-      }
-      return null
-    }
-
-    default: {
-      // No explicit type — try to extract text
-      const { text } = extractTextAndHyperlink(cell)
-      if (text) return text
-      return null
-    }
-  }
+function directText(el: XmlElement): string {
+  return el.children.filter((c) => typeof c === "string").join("")
 }
 
 // ── Content XML Parsing ─────────────────────────────────────────────
 
-/**
- * `<table:named-expressions>` back into {@link NamedRange}s.
- *
- * ODF writes a range `$Sheet1.$A$1:$Sheet1.$B$5`, both halves carrying
- * the sheet; Excel writes `Sheet1!$A$1:$B$5` with one. A name whose
- * address does not parse is skipped rather than surfaced half-read.
- *
- * `<table:named-expression>` — a formula rather than a range — has no
- * `NamedRange` to land in and is left alone.
- */
-/**
- * The default cell style of each column, expanded by its repeat count.
- *
- * `table:default-cell-style-name` names an automatic style in
- * `content.xml`, which this reader parses — so the format it points at is
- * reachable. A column naming a style from `styles.xml` instead
- * (LibreOffice writes `"Default"` on the columns it did not format)
- * resolves to nothing, which is the right answer: that style *is* the
- * absence of formatting, and `PARITY.md` records that `styles.xml` is not
- * opened.
- */
-function readColumnDefaultStyles(table: XmlElement): Array<string | undefined> {
-  const out: Array<string | undefined> = []
-  for (const column of findChildren(table, "table-column")) {
-    const style = column.attrs["table:default-cell-style-name"]
-    const repeat = Math.min(
-      Math.max(Number(column.attrs["table:number-columns-repeated"] ?? "1") || 1, 1),
-      MAX_COL_INDEX + 1,
-    )
-    for (let i = 0; i < repeat && out.length <= MAX_COL_INDEX; i++) out.push(style)
-  }
-  return out
-}
-
-function parseNamedExpressions(spreadsheet: XmlElement): NamedRange[] | undefined {
-  const block = findChild(spreadsheet, "named-expressions")
-  if (!block) return undefined
-
-  const out: NamedRange[] = []
+// Scope comes from the containing table, even when the address points
+// to another sheet. Only range names have a cell-range-address.
+function readNamedRanges(parent: XmlElement, out: NamedRange[], scope?: string): void {
+  const block = findChild(parent, "named-expressions")
+  if (!block) return
   for (const child of findChildren(block, "named-range")) {
     const name = child.attrs["table:name"]
     const address = child.attrs["table:cell-range-address"]
-    if (!name || !address) continue
+    // `table:print-ranges` and the header rows carry these.
+    if (!name || !address || name === "_xlnm.Print_Area") continue
 
     const range = odsAddressToExcelRange(address)
-    if (range) out.push({ name, range })
+    if (!range) continue
+    const named: NamedRange = { name, range }
+    if (scope !== undefined) named.scope = scope
+    const base = child.attrs["table:base-cell-address"]
+    if (base && !base.includes(":")) {
+      // §19.590 permits the dollar signs on this absolute address to be omitted.
+      const cell = odsAddressToExcelRange(base)?.replace(/!\$?([A-Z]+)\$?(\d+)$/, "!$$$1$$$2")
+      // Calc emits A1 even for fully absolute names. Relative coordinates
+      // need the sheet too if an explicit base differs from our default.
+      if (cell) {
+        const owner = scope ? sheetQualifier(scope) : range.slice(0, range.lastIndexOf("!"))
+        const absolute = /!\$[A-Z]+\$\d+(?::\$[A-Z]+\$\d+)?$/.test(range)
+        if (!cell.endsWith("!$A$1") || (!absolute && cell !== `${owner}!$A$1`))
+          named.baseCell = cell
+      }
+    }
+    out.push(named)
   }
-  return out.length > 0 ? out : undefined
+}
+
+function sheetQualifier(sheet: string): string {
+  return /^[A-Za-z_][\w.]*$/.test(sheet) ? sheet : `'${sheet.replace(/'/g, "''")}'`
 }
 
 /** `$Sheet1.$A$1:$Sheet1.$B$2` -> `Sheet1!$A$1:$B$2`, or undefined. */
@@ -649,8 +126,7 @@ function odsAddressToExcelRange(address: string): string | undefined {
   if (!a) return undefined
 
   const sheet = a[1] !== undefined ? a[1].replace(/''/g, "'") : a[2]!
-  // Quote the sheet the way Excel does when it is not a bare identifier.
-  const qualifier = /^[A-Za-z_][\w.]*$/.test(sheet) ? sheet : `'${sheet.replace(/'/g, "''")}'`
+  const qualifier = sheetQualifier(sheet)
 
   if (end === undefined) return `${qualifier}!${a[3]}`
   const b = half.exec(end)
@@ -658,347 +134,484 @@ function odsAddressToExcelRange(address: string): string | undefined {
   return `${qualifier}!${a[3]}:${b[3]}`
 }
 
-function parseContentXml(
-  xml: string,
-  options?: ReadOptions,
-): { sheets: Sheet[]; namedRanges?: NamedRange[] } {
-  const doc = parseXml(xml)
-  const sheets: Sheet[] = []
+// Repeated cells each get their own runs, so a small file could ask for billions.
+const MAX_REPEATED_RUNS = 1_000_000
 
+/** A `RowRun` whose height is still the name of its style. */
+interface NamedRowRun {
+  start: number
+  count: number
+  style: string | undefined
+  hidden: boolean
+  level: number
+  cellStyle: CellStyle | undefined
+}
+
+/** What one table has collected from its rows. */
+interface SheetRows {
+  rows: CellValue[][]
+  merges: MergeRange[]
+  cells: Map<string, Cell>
+  defaults: CellStyle[]
+  rowRuns: NamedRowRun[]
+  pendingEmptyRows: number
+  /** Rows seen so far, kept or not. */
+  seenRows: number
+  titles?: [number, number]
+  /** The row groups around the last row, and the rows that close a collapsed one. */
+  group?: RowGroup
+  collapsed: number[]
+  frames: Frame[]
+  maxWidth: number
+  validations?: TableValidations
+}
+
+interface ContentReader {
+  addRow: OnRow
+  lacksLayoutStyle: (root: XmlElement, layouts: LayoutStyles) => boolean
+  finish: (
+    root: XmlElement,
+    layouts: LayoutStyles,
+  ) => { sheets: Sheet[]; namedRanges?: NamedRange[]; frames: Array<[Sheet, Frame[]]> }
+}
+
+function createContentReader(
+  options: ReadOptions | undefined,
+  stylesDoc: XmlElement | undefined,
+): ContentReader {
+  const range = options?.range === undefined ? undefined : parseRangeFilter(options.range)
   const cellLimit = options?.maxTotalCells ?? MAX_TOTAL_CELLS
-
-  // Parse styles for use when readStyles is enabled
   const readStyles = options?.readStyles ?? false
-  const styleDefs = readStyles ? parseStyles(doc) : new Map<string, OdsStyleDef>()
+  const filter = options?.sheets
+  // `maxRows` stops collecting; `range` masks afterwards, matching what
+  // readXlsx returns for the same option. See #439 §U.
+  const maxRowsLimit = Math.min(
+    MAX_ROW_INDEX + 1,
+    options?.maxRows && options.maxRows > 0 ? options.maxRows : Infinity,
+  )
 
-  // Navigate: document-content > body > spreadsheet > table
-  const body = findChild(doc, "body")
-  if (!body) return { sheets }
+  let document: XmlElement | undefined
+  let parsed: ParsedStyles | undefined
+  let styleDefs = new Map<string, CellStyle>()
+  let validationReader: ReturnType<typeof createValidationReader> | undefined
+  let repeatedRuns = 0
+  const rowStyles = new Set<string>()
+  const sheetsOf = new Map<XmlElement, SheetRows | null>()
+  const tablesOf = createTableList()
+  let seen = 0
 
-  const spreadsheet = findChild(body, "spreadsheet")
-  if (!spreadsheet) return { sheets }
+  let first: XmlElement | undefined
 
-  const tables = findChildren(spreadsheet, "table")
+  // The automatic styles precede the tables, so they are complete by the first row.
+  function begin(root: XmlElement, spreadsheet: XmlElement | undefined): void {
+    if (document) return
+    document = root
+    const body = findChild(root, "body")
+    first = body && findChild(body, "spreadsheet")
+    parsed = readStyles ? parseCellStyles(root, stylesDoc) : undefined
+    if (parsed) styleDefs = parsed.cells
+    validationReader =
+      spreadsheet &&
+      createValidationReader(spreadsheet, (formula, shift) =>
+        odsFormulaToExcel(`of:=${formula}`, shift),
+      )
+  }
 
-  for (const table of tables) {
-    const name = table.attrs["table:name"] ?? `Sheet${sheets.length + 1}`
+  /** The table's collector, or null when the `sheets` filter leaves it out. */
+  function sheetOf(spreadsheet: XmlElement, table: XmlElement): SheetRows | null {
+    let sheet = sheetsOf.get(table)
+    if (sheet !== undefined) return sheet
+    // A predicate is asked about each table once, in document order.
+    const tables = tablesOf(spreadsheet)
+    for (let index = seen; (sheet = sheetsOf.get(table)) === undefined; index = ++seen) {
+      const at = tables[index]!
+      const name = at.attrs["table:name"] ?? `Sheet${index + 1}`
+      const selected =
+        typeof filter === "function"
+          ? filter({ name, index }, index)
+          : !filter?.length || filter.some((spec) => spec === name || spec === index)
+      sheetsOf.set(
+        at,
+        selected
+          ? {
+              rows: [],
+              merges: [],
+              cells: new Map(),
+              // LibreOffice puts a column's format on the column rather than
+              // on its cells, so a date column's format lives there only. See #464.
+              defaults: [],
+              rowRuns: [],
+              pendingEmptyRows: 0,
+              seenRows: 0,
+              collapsed: [],
+              frames: [],
+              maxWidth: 0,
+              validations: validationReader?.(),
+            }
+          : null,
+      )
+      if (selected && readStyles)
+        sheetsOf.get(at)!.defaults = readColumnDefaultStyles(at, styleDefs)
+    }
+    return sheet
+  }
 
-    // Filter sheets if specified
-    if (options?.sheets !== undefined) {
-      const filter = options.sheets
-      const idx = sheets.length
-      let shouldRead: boolean
-      if (typeof filter === "function") {
-        // ODS does not expose visibility state in the table directory.
-        shouldRead = filter({ name, index: idx }, idx)
-      } else if (filter.length === 0) {
-        shouldRead = true
-      } else {
-        shouldRead = filter.some((spec) => {
-          if (typeof spec === "string") return spec === name
-          if (typeof spec === "number") return spec === idx
-          return false
+  function addRow(
+    tableRow: XmlElement,
+    table: XmlElement,
+    spreadsheet: XmlElement,
+    root: XmlElement,
+    header: boolean,
+    group?: RowGroup,
+  ): void {
+    begin(root, spreadsheet)
+    // Only the first spreadsheet of a document is one.
+    if (spreadsheet !== first) return
+    const styleName = tableRow.attrs["table:style-name"]
+    if (styleName !== undefined) rowStyles.add(styleName)
+    const sheet = sheetOf(spreadsheet, table)
+    if (!sheet) return
+    const rowRepeat = Math.ceil(Number(tableRow.attrs["table:number-rows-repeated"] ?? "1"))
+    // Skip invalid repeats before they can flush or poison a pending gap.
+    if (!(rowRepeat > 0)) return
+    // Validations cover rows that `maxRows` and trimming drop.
+    sheet.validations?.add(tableRow, rowRepeat)
+    if (header && sheet.seenRows <= MAX_ROW_INDEX) {
+      const last = Math.min(sheet.seenRows + rowRepeat - 1, MAX_ROW_INDEX)
+      sheet.titles = [sheet.titles?.[0] ?? sheet.seenRows, last]
+    }
+    if (group !== sheet.group) enterGroup(sheet, group)
+    readFrames(tableRow, sheet.seenRows, sheet.frames)
+    sheet.seenRows += rowRepeat
+
+    const { rows, merges, cells, defaults, rowRuns } = sheet
+    if (rows.length >= maxRowsLimit) return
+    const padding = styleDefs.get("Default")
+
+    const rowStyle = tableRow.attrs["table:default-cell-style-name"]
+    const hidden = isHidden(tableRow)
+    const level = Math.min(group?.depth ?? 0, MAX_OUTLINE)
+    // A blank cell that only restates the row's style adds nothing to it.
+    let rowDefault =
+      rowStyle === undefined || rowStyle === "Default" ? undefined : styleDefs.get(rowStyle)
+    // Collect cell entries with their repeat counts first,
+    // so we can trim trailing nulls before expanding
+    const cellEntries: Array<{
+      value: CellValue
+      repeat: number
+      colSpan: number
+      rowSpan: number
+      // Undefined inherits the column. Null suppresses inheritance.
+      style?: CellStyle | null
+      formula?: string
+      hyperlink?: Hyperlink
+      segments?: Segment[]
+    }> = []
+
+    // Total width before trimming trailing empty repeats.
+    let width = 0
+
+    for (const child of tableRow.children) {
+      if (typeof child === "string") continue
+      const local = child.local
+
+      if (local !== "table-cell" && local !== "covered-table-cell") continue
+      const repeat = Math.min(
+        Math.ceil(Number(child.attrs["table:number-columns-repeated"] ?? "1")),
+        MAX_COL_INDEX + 1,
+      )
+      if (!(repeat > 0)) continue
+      if (local === "table-cell") {
+        const colSpan = Number(child.attrs["table:number-columns-spanned"] ?? "1")
+        const rowSpan = Number(child.attrs["table:number-rows-spanned"] ?? "1")
+        const { text, hyperlink, segments } = extractTextAndHyperlink(child, parsed?.span)
+        const value = decodeOdsCell(child.attrs, text)
+        // Resolve the column only if neither the cell nor row named a style.
+        const styleName = child.attrs["table:style-name"] ?? rowStyle
+        const formulaAttr = child.attrs["table:formula"]
+        const formula = formulaAttr ? odsFormulaToExcel(formulaAttr) : undefined
+        cellEntries.push({
+          value,
+          repeat,
+          colSpan,
+          rowSpan,
+          style: styleName === undefined ? undefined : (styleDefs.get(styleName) ?? null),
+          formula,
+          hyperlink,
+          segments: formula === undefined && typeof value === "string" ? segments : undefined,
         })
+      } else {
+        cellEntries.push({ value: null, repeat, colSpan: 1, rowSpan: 1, style: null })
       }
-      if (!shouldRead) {
-        sheets.push({ name, rows: [] }) // placeholder to maintain index
-        continue
+      // Covered cells also occupy columns when resolving later default styles.
+      width += repeat
+    }
+
+    // How Calc states a row's style: blank cells in it up to the edge of the grid.
+    const edge = cellEntries[cellEntries.length - 1]
+    if (
+      (width === MAX_COL_INDEX + 1 || width === 1024) &&
+      edge!.repeat > 1 &&
+      edge!.value === null &&
+      !edge!.formula &&
+      !edge!.hyperlink &&
+      edge!.style &&
+      edge!.style !== padding
+    ) {
+      rowDefault = edge!.style
+      width -= edge!.repeat
+      cellEntries.pop()
+    }
+    if (styleName !== undefined || hidden || level || rowDefault) {
+      const start = rows.length + sheet.pendingEmptyRows
+      const last = rowRuns[rowRuns.length - 1]
+      if (
+        last &&
+        last.style === styleName &&
+        last.hidden === hidden &&
+        last.level === level &&
+        last.cellStyle === rowDefault &&
+        last.start + last.count === start
+      ) {
+        last.count += rowRepeat
+      } else {
+        const cellStyle = rowDefault
+        rowRuns.push({ start, count: rowRepeat, style: styleName, hidden, level, cellStyle })
       }
     }
 
-    const rows: CellValue[][] = []
-    const merges: MergeRange[] = []
-    const cells = new Map<string, Cell>()
-    const tableRows = findChildren(table, "table-row")
-
-    // LibreOffice puts a column's format on the column rather than on its
-    // cells: `<table:table-column table:default-cell-style-name="ce1"/>`,
-    // where `ce1` names the data style. A date column's `yyyy-mm-dd` lives
-    // there and nowhere else, so a document read without this came back
-    // with its values and none of its formats. See #464.
-    const columnDefaultStyles = readColumnDefaultStyles(table)
-
-    let currentRow = 0
-    let pendingEmptyRows = 0
-
-    // `maxRows` and `range` are on the shared `ReadOptions`, whose doc makes
-    // no format-specific claim — but this reader used to read neither, so a
-    // caller bounding a large ODS file got the whole thing and no warning.
-    // See #439 §U. `maxRows` stops the walk; `range` masks afterwards,
-    // matching what readXlsx returns for the same option.
-    const maxRowsLimit = options?.maxRows ?? 0 // 0 = unlimited
-    const rangeFilter = options?.range ? parseRange(options.range) : undefined
-
-    for (const tableRow of tableRows) {
-      if (maxRowsLimit > 0 && rows.length >= maxRowsLimit) break
-      const rowRepeat = Number(tableRow.attrs["table:number-rows-repeated"] ?? "1")
-
-      // Collect cell entries with their repeat counts first,
-      // so we can trim trailing nulls before expanding
-      const cellEntries: Array<{
-        value: CellValue
-        repeat: number
-        colSpan: number
-        rowSpan: number
-        isCovered: boolean
-        styleName?: string
-        formula?: string
-        hyperlink?: Hyperlink
-      }> = []
-
-      // Which column the next entry starts at, so a cell that names no
-      // style can be given its column's default.
-      let colIndex = 0
-
-      for (const child of tableRow.children) {
-        if (typeof child === "string") continue
-        const local = child.local || child.tag
-
-        if (local === "table-cell") {
-          const colRepeat = Number(child.attrs["table:number-columns-repeated"] ?? "1")
-          const colSpan = Number(child.attrs["table:number-columns-spanned"] ?? "1")
-          const rowSpan = Number(child.attrs["table:number-rows-spanned"] ?? "1")
-          const value = parseCellValue(child)
-          // A cell's own style wins; the column's default only fills in
-          // for cells that named none.
-          const styleName = child.attrs["table:style-name"] ?? columnDefaultStyles[colIndex]
-          const formulaAttr = child.attrs["table:formula"]
-          const formula = formulaAttr ? odsFormulaToExcel(formulaAttr) : undefined
-          const { hyperlink } = extractTextAndHyperlink(child)
-          cellEntries.push({
-            value,
-            repeat: colRepeat,
-            colSpan,
-            rowSpan,
-            isCovered: false,
-            styleName,
-            formula,
-            hyperlink,
-          })
-          colIndex += Number.isFinite(colRepeat) && colRepeat > 0 ? colRepeat : 1
-        } else if (local === "covered-table-cell") {
-          const colRepeat = Number(child.attrs["table:number-columns-repeated"] ?? "1")
-          cellEntries.push({
-            value: null,
-            repeat: colRepeat,
-            colSpan: 1,
-            rowSpan: 1,
-            isCovered: true,
-          })
-          // A covered cell still occupies its columns, so the count has
-          // to advance or every default after a merge lands one column
-          // to the left.
-          colIndex += Number.isFinite(colRepeat) && colRepeat > 0 ? colRepeat : 1
-        }
-      }
-
-      // A style name carries data only when the caller asked for styles
-      // and this reader can resolve it. LibreOffice ends every row with
-      // a default-styled cell repeated to column 16,384; keeping that
-      // unknown style turns five values into 16,384 cells. See #464.
-      while (cellEntries.length > 0) {
-        const last = cellEntries[cellEntries.length - 1]!
-        const hasStyle = readStyles && last.styleName && styleDefs.has(last.styleName)
-        if (
-          last.value !== null ||
-          last.colSpan !== 1 ||
-          last.rowSpan !== 1 ||
-          hasStyle ||
-          last.formula ||
-          last.hyperlink
-        ) {
+    // A style name carries data only when the caller asked for styles
+    // and this reader can resolve it. LibreOffice ends every row with
+    // a default-styled cell repeated to column 16,384; keeping that
+    // unknown style turns five values into 16,384 cells. See #464.
+    while (cellEntries.length > 0) {
+      const last = cellEntries[cellEntries.length - 1]!
+      if (
+        last.value !== null ||
+        last.colSpan !== 1 ||
+        last.rowSpan !== 1 ||
+        (last.style && last.style !== padding && last.style !== rowDefault) ||
+        last.formula ||
+        last.hyperlink
+      )
+        break
+      const start = width - last.repeat
+      if (last.style === undefined && start < defaults.length) {
+        let end = Math.min(width, defaults.length)
+        while (end > start && (!defaults[end - 1] || defaults[end - 1] === padding)) end--
+        if (end > start) {
+          last.repeat = end - start
+          width = end
           break
         }
-        cellEntries.pop()
       }
+      width = start
+      cellEntries.pop()
+    }
 
+    if (!width) {
+      // An empty row is held back rather than pushed. Whether it is data
+      // depends on what comes after it: an interior one carries position
+      // and has to survive, while the run LibreOffice pads the end of a
+      // sheet with — one row repeated a million times — is not. Deciding
+      // that here would need lookahead; deferring costs nothing and keeps
+      // the trailing run from ever being allocated. See #394.
+      sheet.pendingEmptyRows += rowRepeat
+      return
+    }
+
+    // Check the retained bounding box before allocating even the gap.
+    // A wider earlier row still counts. A populated row beyond maxRows
+    // makes the gap interior but does not contribute its own width.
+    const start = Math.min(maxRowsLimit, rows.length + sheet.pendingEmptyRows)
+    const end = Math.min(maxRowsLimit, start + rowRepeat)
+    if (start < end) sheet.maxWidth = Math.max(sheet.maxWidth, width)
+    const projected = end * sheet.maxWidth
+    if (projected > cellLimit) {
+      throw new ParseError(
+        `Sheet spans ${projected} cells, over the ${cellLimit} limit. ` +
+          "Raise `maxTotalCells` if the sheet really is this large.",
+      )
+    }
+
+    while (rows.length < start) rows.push([])
+    sheet.pendingEmptyRows = 0
+    for (let row = start; row < end; row++) {
       // Expand into row data and collect metadata
       const rowData: CellValue[] = []
+      rowData.length = width
       let col = 0
 
       for (const entry of cellEntries) {
-        // Clamp column repeats too: a non-trailing cell with a huge
-        // number-columns-repeated would otherwise allocate past Excel's
-        // column limit. (Trailing empty repeats are already trimmed above.)
-        const repeat = Math.min(entry.repeat, MAX_COL_INDEX + 1)
-        for (let r = 0; r < repeat; r++) {
-          rowData.push(entry.value)
-
+        for (let r = 0; r < entry.repeat; r++, col++) {
           // Collect merge ranges
           if (entry.colSpan > 1 || entry.rowSpan > 1) {
             merges.push({
-              startRow: currentRow,
+              startRow: row,
               startCol: col,
-              endRow: currentRow + entry.rowSpan - 1,
+              endRow: row + entry.rowSpan - 1,
               endCol: col + entry.colSpan - 1,
             })
           }
 
+          // Keep the original shape and merges but skip building dates,
+          // styles and metadata that a masked-out cell would discard.
+          if (
+            range &&
+            (row < range.startRow ||
+              row > range.endRow ||
+              col < range.startCol ||
+              col > range.endCol)
+          ) {
+            rowData[col] = null
+            continue
+          }
+          const value =
+            (row > start || r) && entry.value instanceof Date ? new Date(entry.value) : entry.value
+          rowData[col] = value
+
           // Collect cell metadata (formulas, hyperlinks, styles)
-          const hasMetadata =
-            entry.formula ||
-            entry.hyperlink ||
-            (readStyles && entry.styleName && styleDefs.has(entry.styleName))
-
-          if (hasMetadata) {
+          let style = entry.style === undefined ? defaults[col] : entry.style
+          // "Default" inside a formatted row or column is a cell that stays plain.
+          if (style === null && entry.value !== null && (rowDefault ?? defaults[col])) style = {}
+          if (entry.value === null && style === rowDefault) style = null
+          if (entry.formula || entry.hyperlink || entry.segments || style) {
             const cellData: Cell = {
-              value: entry.value,
-              type:
-                entry.value === null
+              value,
+              type: entry.formula
+                ? "formula"
+                : value === null
                   ? "empty"
-                  : typeof entry.value === "string"
-                    ? "string"
-                    : typeof entry.value === "number"
-                      ? "number"
-                      : typeof entry.value === "boolean"
-                        ? "boolean"
-                        : entry.value instanceof Date
-                          ? "date"
-                          : "empty",
+                  : value instanceof Date
+                    ? "date"
+                    : (typeof value as Cell["type"]),
             }
 
-            if (entry.formula) {
-              cellData.formula = entry.formula
-              cellData.type = "formula"
-            }
+            if (entry.formula) cellData.formula = entry.formula
             if (entry.hyperlink) {
-              cellData.hyperlink = entry.hyperlink
+              cellData.hyperlink = { ...entry.hyperlink }
             }
-            if (readStyles && entry.styleName) {
-              const styleDef = styleDefs.get(entry.styleName)
-              if (styleDef) {
-                cellData.style = odsStyleToCellStyle(styleDef)
+            if (style) cellData.style = cloneCellStyle(style)
+            if (entry.segments) {
+              if (row > start || r) repeatedRuns += entry.segments.length
+              if (repeatedRuns > MAX_REPEATED_RUNS) {
+                throw new ParseError(
+                  `Repeated cells expand to more than ${MAX_REPEATED_RUNS} rich text runs`,
+                )
               }
+              cellData.richText = entry.segments.map(([text, font]) =>
+                font ? { text, font: parsed!.runFont(style?.font, font) } : { text },
+              )
             }
 
-            cells.set(`${currentRow},${col}`, cellData)
-          }
-
-          col++
-        }
-      }
-
-      if (rowData.length === 0) {
-        // An empty row is held back rather than pushed. Whether it is data
-        // depends on what comes after it: an interior one carries position
-        // and has to survive, while the run LibreOffice pads the end of a
-        // sheet with — one row repeated a million times — is not. Deciding
-        // that here would need lookahead; deferring costs nothing and keeps
-        // the trailing run from ever being allocated. See #394.
-        // A malformed repeat parses to NaN, and the populated path drops
-        // such a row outright (Math.min(NaN, …) is NaN, so its loop never
-        // runs) — keep NaN out of the accumulator rather than letting it
-        // poison every later flush.
-        if (rowRepeat > 0) pendingEmptyRows += rowRepeat
-        // The row counter still advances: merges and `cells` are keyed off
-        // it, so it has to track the file's own row numbering either way.
-        currentRow += rowRepeat
-        continue
-      }
-
-      // A populated row makes every held-back empty row an interior one, so
-      // flush them at the positions the file gave them. They carry no cells,
-      // which puts them outside the MAX_TOTAL_CELLS guard below — bound them
-      // by the sheet's row limit instead, or a file of nothing but huge
-      // repeated empty rows would allocate without limit.
-      if (pendingEmptyRows > 0) {
-        const flush = Math.min(pendingEmptyRows, MAX_ROW_INDEX + 1 - rows.length)
-        for (let r = 0; r < flush; r++) {
-          rows.push([])
-        }
-        pendingEmptyRows = 0
-      }
-
-      // A hostile file can set a huge number-rows-repeated on a one-cell row
-      // to force millions of allocations — clamp to Excel's row limit.
-      const effectiveRowRepeat = Math.min(rowRepeat, MAX_ROW_INDEX + 1)
-
-      // Each repeat attribute is capped on its own, but the aggregate is
-      // not: one row of 16,384 cells repeated 1,048,576 times is 1.7e10
-      // slots from a couple hundred bytes of content.xml. See #363.
-      const projected = (rows.length + effectiveRowRepeat) * rowData.length
-      if (projected > cellLimit) {
-        throw new ParseError(
-          `Sheet spans ${projected} cells, over the ${cellLimit} limit. ` +
-            "Raise `maxTotalCells` if the sheet really is this large.",
-        )
-      }
-
-      for (let r = 0; r < effectiveRowRepeat; r++) {
-        rows.push(effectiveRowRepeat === 1 && r === 0 ? rowData : [...rowData])
-        if (r > 0 && merges.length > 0) {
-          // For repeated rows with merges, we'd need to duplicate merge info
-          // but this is an edge case; repeated rows with merges are uncommon
-        }
-        currentRow++
-      }
-    }
-
-    // Trim trailing empty rows. The walk above no longer pushes any (a run
-    // of empty rows is only flushed once a populated row follows it), so
-    // this is a backstop rather than the mechanism.
-    while (rows.length > 0 && rows[rows.length - 1].length === 0) {
-      rows.pop()
-    }
-
-    // `maxRows` can overshoot by the tail of a repeated row, since a single
-    // <table-row table:number-rows-repeated="N"> expands after the check.
-    if (maxRowsLimit > 0 && rows.length > maxRowsLimit) rows.length = maxRowsLimit
-
-    // `range` masks rather than drops, so column indexes stay stable and a
-    // row outside the span is present and empty — the same shape readXlsx
-    // returns for the same option.
-    if (rangeFilter) {
-      for (let r = 0; r < rows.length; r++) {
-        const row = rows[r]!
-        const inRowSpan = r >= rangeFilter.startRow && r <= rangeFilter.endRow
-        for (let c = 0; c < row.length; c++) {
-          if (!inRowSpan || c < rangeFilter.startCol || c > rangeFilter.endCol) {
-            row[c] = null
-            cells.delete(`${r},${c}`)
+            if (readStyles) recordOpenedValues(cellData, value)
+            cells.set(`${row},${col}`, cellData)
           }
         }
       }
+
+      rows.push(rowData)
     }
-
-    const sheet: Sheet = { name, rows }
-
-    if (merges.length > 0) {
-      sheet.merges = merges
-    }
-
-    if (cells.size > 0) {
-      sheet.cells = cells
-    }
-
-    sheets.push(sheet)
   }
 
-  // If filter was applied, remove placeholder sheets with empty rows
-  if (options?.sheets !== undefined) {
-    const filter = options.sheets
-    const kept = sheets.filter((s, idx) => {
-      if (s.rows.length > 0 || s.merges !== undefined || s.cells !== undefined) {
-        return true
+  function finish(
+    root: XmlElement,
+    layouts: LayoutStyles,
+  ): { sheets: Sheet[]; namedRanges?: NamedRange[]; frames: Array<[Sheet, Frame[]]> } {
+    const sheets: Sheet[] = []
+    const frames: Array<[Sheet, Frame[]]> = []
+    const body = findChild(root, "body")
+    const spreadsheet = body && findChild(body, "spreadsheet")
+    if (!spreadsheet) return { sheets, frames }
+    begin(root, spreadsheet)
+
+    const budget = layoutBudget()
+    const namedRanges: NamedRange[] = []
+    readNamedRanges(spreadsheet, namedRanges)
+    for (const [index, table] of findChildren(spreadsheet, "table").entries()) {
+      const name = table.attrs["table:name"] ?? `Sheet${index + 1}`
+      // Named ranges describe the whole document even when filtering sheets.
+      readNamedRanges(table, namedRanges, name)
+      // The source index holds even after skipped sheets, and an empty table
+      // selected by name, index or predicate is still a selected sheet.
+      const collected = sheetOf(spreadsheet, table)
+      if (!collected) continue
+
+      const { rows, merges, cells, maxWidth } = collected
+      const sheet: Sheet = { name, rows }
+      const validations = collected.validations?.finish()
+      if (validations) sheet.dataValidations = validations
+      readConditionalRules(table, sheet, styleDefs)
+      readProtection(table, sheet)
+      const titles = collected.titles
+      if (titles) sheet.pageSetup = { printTitlesRow: `$${titles[0] + 1}:$${titles[1] + 1}` }
+
+      const layout = layoutOf(layouts, "table", table)
+      if (layout?.hidden) sheet.hidden = true
+      if (layout?.tabColor) sheet.view = { tabColor: { ...layout.tabColor } }
+      if (layout?.rightToLeft) sheet.view = { ...sheet.view, rightToLeft: true }
+      const { columns, colBreaks, defaultColWidth } = readColumns(
+        table,
+        layouts,
+        maxWidth,
+        budget,
+        readStyles ? styleDefs : undefined,
+      )
+      if (columns) sheet.columns = columns
+      if (defaultColWidth !== undefined) sheet.defaultColWidth = defaultColWidth
+      if (colBreaks.length) sheet.colBreaks = colBreaks
+      const rowRuns: RowRun[] = []
+      const rowBreaks: number[] = []
+      // A run that ends the grid says how high the rest of it is.
+      const tail = collected.rowRuns[collected.rowRuns.length - 1]
+      const defaultRowHeight =
+        tail && !tail.hidden && tail.start + tail.count > MAX_ROW_INDEX
+          ? layouts.get(`table-row/${tail.style}`)?.height
+          : undefined
+      if (defaultRowHeight !== undefined) sheet.defaultRowHeight = defaultRowHeight
+      for (const { start, count, style, hidden, level, cellStyle } of collected.rowRuns) {
+        const layout = layouts.get(`table-row/${style}`)
+        const height = layout?.height === defaultRowHeight ? undefined : layout?.height
+        if (height !== undefined || hidden || level || cellStyle) {
+          rowRuns.push({ start, count, height, hidden, level, style: cellStyle })
+        }
+        if (layout?.breakBefore) {
+          addBreaks(rowBreaks, start, Math.min(start + count, MAX_ROW_INDEX + 1))
+        }
       }
-      // Empty sheets that were genuinely selected by the filter must be kept.
-      if (typeof filter === "function") {
-        return filter({ name: s.name, index: idx }, idx)
+      if (rowBreaks.length) sheet.rowBreaks = rowBreaks
+      let rowDefs = toRowDefs(rowRuns, rows.length, maxRowsLimit, budget)
+      enterGroup(collected, undefined)
+      for (const row of collected.collapsed) {
+        rowDefs ??= new Map()
+        rowDefs.set(row, { ...rowDefs.get(row), collapsed: true })
       }
-      if (filter.length === 0) return true
-      return filter.some((spec) => {
-        if (typeof spec === "string") return spec === s.name
-        return false
-      })
-    })
-    // The filter drops sheets, not names: a range naming a sheet the
-    // caller did not ask for still describes the document.
-    const filteredNames = parseNamedExpressions(spreadsheet)
-    return filteredNames ? { sheets: kept, namedRanges: filteredNames } : { sheets: kept }
+      if (rowDefs) sheet.rowDefs = rowDefs
+
+      if (merges.length > 0) sheet.merges = merges
+      if (cells.size > 0) sheet.cells = cells
+      sheets.push(sheet)
+      if (collected.frames.length) frames.push([sheet, collected.frames])
+    }
+
+    return namedRanges.length ? { sheets, namedRanges, frames } : { sheets, frames }
   }
 
-  const namedRanges = parseNamedExpressions(spreadsheet)
-  return namedRanges ? { sheets, namedRanges } : { sheets }
+  /** Whether a table, column or row names a layout style `layouts` lacks. */
+  function lacksLayoutStyle(root: XmlElement, layouts: LayoutStyles): boolean {
+    for (const style of rowStyles) if (!layouts.has(`table-row/${style}`)) return true
+    const lacks = (family: LayoutFamily, el: XmlElement) =>
+      el.attrs["table:style-name"] !== undefined && !layoutOf(layouts, family, el)
+    const body = findChild(root, "body")
+    const spreadsheet = body && findChild(body, "spreadsheet")
+    for (const table of spreadsheet ? findChildren(spreadsheet, "table") : []) {
+      if (lacks("table", table)) return true
+      for (const column of tableColumns(table)) if (lacks("table-column", column)) return true
+    }
+    return false
+  }
+
+  return { addRow, finish, lacksLayoutStyle }
 }
 
 // ── Meta XML Parsing ────────────────────────────────────────────────
@@ -1013,46 +626,67 @@ function parseMetaXml(xml: string): Partial<WorkbookProperties> {
 
   for (const child of meta.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
-    const text = child.children.filter((c: unknown) => typeof c === "string").join("")
+    const local = child.local
+    const text = directText(child)
 
-    switch (local) {
-      case "title":
-        if (text) props.title = text
-        break
-      case "subject":
-        if (text) props.subject = text
-        break
-      case "initial-creator":
-        if (text) props.creator = text
-        break
-      case "description":
-        if (text) props.description = text
-        break
-      case "keyword":
-        if (text) props.keywords = text
-        break
-      case "creation-date":
-        if (text) {
-          // LibreOffice writes these without a zone designator, so they
-          // need the same UTC reading as office:date-value. See #415.
-          const d = parseOdsDateTime(text)
-          if (d) props.created = d
-        }
-        break
-      case "date":
-        if (text) {
-          const d = parseOdsDateTime(text)
-          if (d) props.modified = d
-        }
-        break
+    if (!text) continue
+    if (local === "title" || local === "subject" || local === "description") props[local] = text
+    else if (local === "initial-creator") props.creator = text
+    else if (local === "keyword") props.keywords = text
+    else if (local === "date" || local === "creation-date") {
+      // LibreOffice writes zoneless timestamps. Use the same UTC rule
+      // as office:date-value. See #415.
+      const date = parseOdsDateTime(text)
+      if (date) props[local === "date" ? "modified" : "created"] = date
     }
   }
 
   return props
 }
 
+/** Move to the groups around the next row, noting the collapsed ones left behind. */
+function enterGroup(sheet: SheetRows, next: RowGroup | undefined): void {
+  let left = sheet.group
+  let entered = next
+  while (entered && entered.depth > (left?.depth ?? 0)) entered = entered.parent
+  let collapsed = false
+  while (left !== entered) {
+    if (!left) break
+    collapsed ||= left.collapsed
+    if (entered && entered.depth === left.depth) entered = entered.parent
+    left = left.parent
+  }
+  const row = sheet.seenRows
+  // The summary row follows its group, which is where Excel marks it collapsed.
+  if (collapsed && row <= MAX_ROW_INDEX) sheet.collapsed.push(row)
+  sheet.group = next
+}
+
+/** Give each sheet the pictures whose parts the package holds. */
+async function readPictures(zip: ZipReader, frames: Array<[Sheet, Frame[]]>): Promise<void> {
+  const parts = new Map<string, Uint8Array>()
+  for (const [sheet, list] of frames) {
+    for (const { path, image } of list) {
+      // A frame may also link to a file outside the package.
+      if (!zip.has(path)) continue
+      let data = parts.get(path)
+      if (!data) parts.set(path, (data = await zip.extract(path)))
+      sheet.images ??= []
+      sheet.images.push({ ...image, data })
+    }
+  }
+}
+
 // ── Main Reader ─────────────────────────────────────────────────────
+
+function parseOptionalXml(xml: string): XmlElement | undefined {
+  try {
+    return parseXml(xml)
+  } catch (error) {
+    if (error instanceof XmlError) return undefined
+    throw error
+  }
+}
 
 /**
  * Read an ODS file and return a Workbook.
@@ -1087,8 +721,8 @@ export async function readOds(input: ReadInput, options?: ReadOptions): Promise<
       "Invalid ODS: missing 'mimetype' entry. The file may not be a valid OpenDocument Spreadsheet.",
     )
   }
-  const mimeData = await zip.extract("mimetype")
-  const mime = decodeUtf8(mimeData).trim()
+  const extract = async (path: string) => decodePart(await zip.extract(path), path)
+  const mime = (await extract("mimetype")).trim()
   if (!mime.startsWith("application/vnd.oasis.opendocument")) {
     throw new ParseError(
       `Invalid ODS mimetype: "${mime}". Expected an OpenDocument type starting with "application/vnd.oasis.opendocument".`,
@@ -1099,16 +733,50 @@ export async function readOds(input: ReadInput, options?: ReadOptions): Promise<
   if (!zip.has("content.xml")) {
     throw new ParseError("Invalid ODS: missing content.xml")
   }
-  const contentXml = decodeUtf8(await zip.extract("content.xml"), "content.xml")
-  const { sheets, namedRanges } = parseContentXml(contentXml, options)
+  const parseStylesXml = async () =>
+    zip.has("styles.xml") ? parseXml(await extract("styles.xml")) : undefined
+  let stylesDoc = options?.readStyles ? await parseStylesXml() : undefined
+  const content = createContentReader(options, stylesDoc)
+  const parser = createContentParser(content.addRow)
+  const stream = zip.extractStream("content.xml", { verifyCrc: true }).getReader()
+  try {
+    for (;;) {
+      const { value, done } = await stream.read()
+      if (done) break
+      parser.feed(value)
+    }
+    parser.feed()
+  } finally {
+    await stream.cancel().catch(() => {})
+  }
+  const doc = parser.finish()
+  const layouts = parseLayoutStyles(doc, "automatic-styles")
+  if (content.lacksLayoutStyle(doc, layouts)) {
+    stylesDoc ??= await parseStylesXml()
+    if (stylesDoc) parseLayoutStyles(stylesDoc, "styles", layouts)
+  }
+  const { sheets, namedRanges, frames } = content.finish(doc, layouts)
+  await readPictures(zip, frames)
+  if (masterPagesOfTables(doc).size && zip.has("styles.xml")) {
+    stylesDoc ??= parseOptionalXml(await extract("styles.xml"))
+  }
+  readPrintSettings(doc, stylesDoc, sheets)
+  const body = findChild(doc, "body")
+  const spreadsheet = body && findChild(body, "spreadsheet")
+  if (spreadsheet) readDatabaseRanges(spreadsheet, sheets, namedRanges)
+
+  if (zip.has("settings.xml")) {
+    const settings = parseOptionalXml(await extract("settings.xml"))
+    if (settings) readViews(settings, sheets)
+  }
 
   // 4. Parse meta.xml (optional)
   let properties: WorkbookProperties | undefined
   if (zip.has("meta.xml")) {
-    const metaXml = decodeUtf8(await zip.extract("meta.xml"), "meta.xml")
+    const metaXml = await extract("meta.xml")
     const metaProps = parseMetaXml(metaXml)
     if (Object.keys(metaProps).length > 0) {
-      properties = { ...metaProps }
+      properties = metaProps
     }
   }
 

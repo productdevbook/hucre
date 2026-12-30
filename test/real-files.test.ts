@@ -1,3 +1,7 @@
+import { openXlsx, saveXlsx } from "../src/xlsx/roundtrip"
+import { ZipReader } from "../src/zip/reader"
+import { parseXml } from "../src/xml/parser"
+import { findDescendant, childElements } from "../src/xml/tree"
 import { describe, expect, it } from "vitest"
 import { readFileSync } from "node:fs"
 import { read, readXls, readXlsb, readXlsx, streamXlsxRows } from "../src/index"
@@ -457,6 +461,9 @@ describe("workbooks written by Excel, not by this test suite", () => {
     })
 
     it("keeps the chart sheet as a tab, so the indices are Excel's", async () => {
+      // ECMA-376 Part 1 §18.2.20 includes multiple sheet kinds in <sheets>.
+      // Under §18.2.19, r:id identifies the part. Here the chart precedes
+      // the worksheet in workbook order despite its higher sheetId.
       // Skipping it would renumber every sheet after it, which is a
       // quieter kind of wrong than throwing.
       const wb = await readXlsx(bytes("excel-chartsheet.xlsx"))
@@ -531,12 +538,27 @@ describe("workbooks written by Excel, not by this test suite", () => {
     })
   })
 
+  // ECMA-376 Part 1 §18.2.28 defines both flags on workbookPr. Excel
+  // stores the default theme version separately from the theme part.
+  it("keeps the Excel privacy flag and default theme version after a cell edit", async () => {
+    const book = await openXlsx(bytes("excel-basic.xlsx"))
+    book.sheets[0]!.rows[1]![0] = "Changed"
+    const edited = await saveXlsx(book)
+    const xml = new TextDecoder().decode(await new ZipReader(edited).extract("xl/workbook.xml"))
+    const props = xml.match(/<workbookPr\b[^>]*>/)?.[0]
+    expect(props).toContain('filterPrivacy="1"')
+    expect(props).toContain('defaultThemeVersion="202300"')
+    expect((await readXlsx(edited)).sheets[0]!.rows[1]![0]).toBe("Changed")
+  })
+
   // Excel formats a whole row by writing `s` and `customFormat="1"` on
   // `<row>`. Rows 3 and 4 here have a format and no cells at all, so the
   // `<row>` is the only place it lives — and the reader used to drop it.
   // See #601.
   describe("excel-styleonly.xlsx", () => {
     it("#601 — reads the row formats Excel wrote", async () => {
+      // ECMA-376 Part 1 §18.3.1.73 applies row style s when customFormat
+      // is set. Rows 3 and 4 carry both attributes without any <c> children.
       const wb = await readXlsx(bytes("excel-styleonly.xlsx"), { readStyles: true })
       const rowDefs = wb.sheets[0]!.rowDefs!
 
@@ -562,4 +584,47 @@ describe("workbooks written by Excel, not by this test suite", () => {
       expect(bytes(file).byteLength).toBeGreaterThan(1000)
     }
   })
+})
+
+async function editedPart(file: string, part: string) {
+  const book = await openXlsx(bytes(file))
+  book.sheets[0]!.rows[0]![0] = "Edited"
+  const zip = new ZipReader(await saveXlsx(book))
+  return parseXml(new TextDecoder().decode(await zip.extract(part)))
+}
+
+// ECMA-376 Part 1 §18.2.30. These attributes are carried as a group,
+// so a vocabulary search alone cannot demonstrate their preservation.
+it("retains openpyxl window controls across an edit", async () => {
+  const xml = await editedPart("openpyxl-styled.xlsx", "xl/workbook.xml")
+  expect(findDescendant(xml, "workbookView")?.attrs).toMatchObject({
+    minimized: "0",
+    showHorizontalScroll: "1",
+    showVerticalScroll: "1",
+    showSheetTabs: "1",
+    tabRatio: "600",
+    firstSheet: "0",
+    autoFilterDateGrouping: "1",
+  })
+})
+
+// ECMA-376 Part 1 §18.3.1.78 and §18.3.1.66. Excel leaves the active
+// cell implicit for the bottom-right pane in this frozen split.
+it("retains Excel pane selections and the implicit active cell after editing A1", async () => {
+  const xml = await editedPart("excel-layout.xlsx", "xl/worksheets/sheet1.xml")
+  const view = findDescendant(xml, "sheetView")!
+  expect(findDescendant(view, "pane")?.attrs).toMatchObject({
+    state: "frozenSplit",
+    topLeftCell: "B3",
+    activePane: "bottomRight",
+  })
+  expect(
+    childElements(view)
+      .filter((el) => el.local === "selection")
+      .map((el) => el.attrs),
+  ).toEqual([
+    { pane: "bottomLeft", activeCell: "A3", sqref: "A3" },
+    { pane: "topRight", activeCell: "B1", sqref: "B1" },
+    { pane: "bottomRight" },
+  ])
 })

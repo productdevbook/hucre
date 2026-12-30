@@ -13,6 +13,7 @@ import type {
 } from "../_types"
 import { xmlDocument, xmlElement, xmlSelfClose } from "../xml/writer"
 import { cloneBorder, cloneFill, cloneFont } from "../_style"
+import { KEPT_XF, type Kept } from "../_kept"
 import { FPB_NS, FPB_XF_EXT_URI } from "./feature-property-bag"
 
 const NS_SPREADSHEET = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -212,6 +213,8 @@ function borderKey(b: BorderStyle): string {
 export interface StylesCollector {
   /** Register a cell style, return its xf index */
   addStyle(style: CellStyle): number
+  /** `style` with the number format a date cell without one needs. */
+  dateStyle(style: CellStyle, numFmt: string): CellStyle
   /**
    * Register a cell style and tag the resulting xf with the Excel 2024
    * checkbox feature complement. Returns the xf index. Same `style` is
@@ -249,6 +252,13 @@ interface NumFmtEntry {
   formatCode: string
 }
 
+const APPLY_FLAGS = [
+  ["numFmtId", "applyNumberFormat"],
+  ["fontId", "applyFont"],
+  ["fillId", "applyFill"],
+  ["borderId", "applyBorder"],
+] as const
+
 interface XfEntry {
   key: string
   numFmtId: number
@@ -257,11 +267,28 @@ interface XfEntry {
   borderId: number
   alignment?: AlignmentStyle
   protection?: CellProtection
+  quotePrefix?: boolean
+  xfId?: number
+  pivotButton?: boolean
   /** Excel 2024 checkbox feature: emit `<extLst>` with xfComplement. */
   hasCheckboxFeature?: boolean
 }
 
+export interface NamedStyles {
+  /** `<cellStyleXfs>`: each entry's attributes, child XML and formatting. */
+  xfs: { attrs: Record<string, string>; children: string; style: CellStyle }[]
+  /** `<cellStyles>` as XML. */
+  cellStyles: string
+  owner: object
+}
+
 export interface StylesCollectorOptions {
+  /** Alignment and protection of the cells that name no format. */
+  defaultXf?: { alignment?: AlignmentStyle; protection?: CellProtection }
+  /** Differential formats to keep at their positions, as XML and as parsed. */
+  dxfs?: [string, CellStyle][]
+  tableStyles?: string
+  namedStyles?: NamedStyles
   /**
    * Reuse a cell format across cells that pass the *same* style object,
    * skipping the key rebuild. Only sound when the caller cannot mutate a
@@ -279,6 +306,25 @@ export interface StylesCollectorOptions {
    */
   builtinNumFmtIds?: ReadonlyMap<string, number>
 }
+
+// ── Default date format ────────────────────────────────────────────
+
+export const DEFAULT_DATE_FORMAT = "yyyy-mm-dd"
+
+/**
+ * The style a bare `Date` gets, as one object rather than one per cell.
+ *
+ * `serializeCell` used to build `{ ...style, numFmt: DEFAULT_DATE_FORMAT }`
+ * fresh for every date cell, which defeated the xf identity cache #435
+ * added: measured on the 100,000 x 12 benchmark, `registerXf` was called
+ * 400,000 times — exactly the date-cell count — with **zero** identity
+ * hits, to produce one xf. Every one of those paid for an object, a
+ * seven-element key array, a join and a Map lookup.
+ *
+ * Sharing one frozen object makes the cache hit on the second date cell
+ * and every one after it. See #472.
+ */
+export const BARE_DATE_STYLE: CellStyle = Object.freeze({ numFmt: DEFAULT_DATE_FORMAT })
 
 export function createStylesCollector(
   defaultFont?: FontStyle,
@@ -322,7 +368,7 @@ export function createStylesCollector(
   // `registerXf` builds one, checkbox flag included, or a style that sets
   // nothing — `{}` — never finds it and gets a second, identical xf. A
   // cell read back as explicitly unformatted (#601) relies on landing here.
-  const defaultXfKey = "nf:0|f:0|fl:0|b:0|a:|p:|cb:0"
+  const defaultXfKey = "x:0|pb:0|nf:0|f:0|fl:0|b:0|a:|p:|q:0|cb:0"
   const xfs: XfEntry[] = [
     {
       key: defaultXfKey,
@@ -330,6 +376,8 @@ export function createStylesCollector(
       fontId: 0,
       fillId: 0,
       borderId: 0,
+      alignment: options?.defaultXf?.alignment,
+      protection: options?.defaultXf?.protection,
     },
   ]
   const xfMap = new Map<string, number>([[defaultXfKey, 0]])
@@ -423,6 +471,21 @@ export function createStylesCollector(
     return id
   }
 
+  // Named styles keep their positions, so a kept xfId still points at the same one.
+  const styleXfs = (options?.namedStyles?.xfs ?? []).map(({ attrs, children, style }) => {
+    const numFmtId = Number(attrs.numFmtId ?? 0)
+    const ids = {
+      numFmtId: style.numFmt ? addNumFmt(style.numFmt) : numFmtId,
+      fontId: style.font ? addFont(inheritBaseFont(style.font)) : 0,
+      fillId: style.fill ? addFill(style.fill) : Number(attrs.fillId ?? 0) === 1 ? 1 : 0,
+      borderId: style.border ? addBorder(style.border) : 0,
+    }
+    return { ...ids, attrs: { ...attrs, ...ids }, children }
+  })
+  const styleXfXml = styleXfs.map(({ attrs, children }) =>
+    children ? xmlElement("xf", attrs, children) : xmlSelfClose("xf", attrs),
+  )
+
   function alignmentKey(a?: AlignmentStyle): string {
     if (!a) return ""
     const parts: string[] = []
@@ -445,7 +508,7 @@ export function createStylesCollector(
   }
 
   // ── Differential Formats (dxf) ──
-  const dxfs: CellStyle[] = []
+  const dxfs: (CellStyle | string)[] = []
   const dxfMap = new Map<string, number>()
 
   function dxfKey(style: CellStyle): string {
@@ -456,6 +519,11 @@ export function createStylesCollector(
     if (style.numFmt) parts.push(`nf:${style.numFmt}`)
     if (style.alignment) parts.push(`a:${alignmentKey(style.alignment)}`)
     return parts.join("|")
+  }
+
+  for (const [xml, style] of options?.dxfs ?? []) {
+    dxfMap.set(dxfKey(style), dxfs.length)
+    dxfs.push(xml)
   }
 
   function addDxf(style: CellStyle): number {
@@ -469,7 +537,22 @@ export function createStylesCollector(
     return id
   }
 
+  const dateStyles = reuseStyleIdentity ? new WeakMap<CellStyle, CellStyle>() : undefined
+
+  function dateStyle(style: CellStyle, numFmt: string): CellStyle {
+    let derived = dateStyles?.get(style)
+    if (!derived) {
+      derived = { ...style, numFmt }
+      dateStyles?.set(style, derived)
+    }
+    return derived
+  }
+
+  let bareDateXf: number | undefined
+
   function addStyle(style: CellStyle): number {
+    // Frozen and ours, so unlike a caller's style it is safe to cache by identity.
+    if (style === BARE_DATE_STYLE) return (bareDateXf ??= registerXf(style, false))
     return registerXf(style, false)
   }
 
@@ -501,13 +584,21 @@ export function createStylesCollector(
       ? (builtinNumFmtIds?.get(style.numFmt) ?? addNumFmt(style.numFmt))
       : 0
 
+    const kept = (style as Kept<CellStyle>)[KEPT_XF]
+    const known = kept && kept.owner === options?.namedStyles?.owner
+    const xfId = known && kept.xfId < styleXfs.length ? kept.xfId : 0
+    const pivotButton = kept?.pivotButton
+
     const key = [
+      `x:${xfId}`,
+      pivotButton ? "pb:1" : "pb:0",
       `nf:${numFmtId}`,
       `f:${fontId}`,
       `fl:${fillId}`,
       `b:${borderId}`,
       `a:${alignmentKey(style.alignment)}`,
       `p:${protectionKey(style.protection)}`,
+      style.quotePrefix ? "q:1" : "q:0",
       checkbox ? "cb:1" : "cb:0",
     ].join("|")
 
@@ -526,6 +617,9 @@ export function createStylesCollector(
       borderId,
       alignment: style.alignment ? { ...style.alignment } : undefined,
       protection: style.protection ? { ...style.protection } : undefined,
+      quotePrefix: style.quotePrefix,
+      xfId,
+      pivotButton,
       hasCheckboxFeature: checkbox || undefined,
     })
     xfMap.set(key, id)
@@ -586,16 +680,14 @@ export function createStylesCollector(
     const borderChildren = borders.map((b) => serializeBorder(b.border))
     parts.push(xmlElement("borders", { count: borders.length }, borderChildren))
 
-    // cellStyleXfs (one default entry)
     parts.push(
-      xmlElement("cellStyleXfs", { count: 1 }, [
-        xmlSelfClose("xf", {
-          numFmtId: 0,
-          fontId: 0,
-          fillId: 0,
-          borderId: 0,
-        }),
-      ]),
+      xmlElement(
+        "cellStyleXfs",
+        { count: styleXfXml.length || 1 },
+        styleXfXml.length
+          ? styleXfXml
+          : [xmlSelfClose("xf", { numFmtId: 0, fontId: 0, fillId: 0, borderId: 0 })],
+      ),
     )
 
     // cellXfs
@@ -605,13 +697,17 @@ export function createStylesCollector(
         fontId: xf.fontId,
         fillId: xf.fillId,
         borderId: xf.borderId,
-        xfId: 0,
+        xfId: xf.xfId ?? 0,
       }
 
-      if (xf.numFmtId !== 0) attrs["applyNumberFormat"] = true
-      if (xf.fontId !== 0) attrs["applyFont"] = true
-      if (xf.fillId !== 0) attrs["applyFill"] = true
-      if (xf.borderId !== 0) attrs["applyBorder"] = true
+      if (xf.quotePrefix) attrs["quotePrefix"] = true
+      if (xf.pivotButton) attrs["pivotButton"] = true
+      // Without the flag, LibreOffice takes a facet from the named style instead.
+      const parent = styleXfs[xf.xfId ?? 0]
+      for (const [id, flag] of APPLY_FLAGS) {
+        if (xf.xfId) attrs[flag] = xf[id] !== parent[id]
+        else if (xf[id] !== 0) attrs[flag] = true
+      }
 
       const hasAlignment = xf.alignment !== undefined
       const hasProtection = xf.protection !== undefined
@@ -649,14 +745,16 @@ export function createStylesCollector(
 
     // cellStyles — required by OOXML validators
     parts.push(
-      xmlElement("cellStyles", { count: 1 }, [
-        xmlSelfClose("cellStyle", { name: "Normal", xfId: 0, builtinId: 0 }),
-      ]),
+      options?.namedStyles?.cellStyles ??
+        xmlElement("cellStyles", { count: 1 }, [
+          xmlSelfClose("cellStyle", { name: "Normal", xfId: 0, builtinId: 0 }),
+        ]),
     )
 
     // dxfs (differential formatting for conditional formatting) — always emit
     if (dxfs.length > 0) {
       const dxfChildren = dxfs.map((style) => {
+        if (typeof style === "string") return style
         const children: string[] = []
         if (style.font) children.push(serializeFont(style.font))
         if (style.numFmt) {
@@ -680,11 +778,12 @@ export function createStylesCollector(
 
     // tableStyles — required by OOXML validators when empty
     parts.push(
-      xmlSelfClose("tableStyles", {
-        count: 0,
-        defaultTableStyle: "TableStyleMedium2",
-        defaultPivotStyle: "PivotStyleLight16",
-      }),
+      options?.tableStyles ??
+        xmlSelfClose("tableStyles", {
+          count: 0,
+          defaultTableStyle: "TableStyleMedium2",
+          defaultPivotStyle: "PivotStyleLight16",
+        }),
     )
 
     return xmlDocument("styleSheet", { xmlns: NS_SPREADSHEET }, parts)
@@ -692,6 +791,7 @@ export function createStylesCollector(
 
   return {
     addStyle,
+    dateStyle,
     addCheckboxStyle,
     addNumFmt,
     addDxf,

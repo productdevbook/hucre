@@ -1,3 +1,4 @@
+import { validatePackage } from "./_xlsx-package"
 import { describe, it, expect } from "vitest"
 import { ZipWriter } from "../src/zip/writer"
 import { ZipReader } from "../src/zip/reader"
@@ -327,7 +328,7 @@ describe("saveXlsx — cellimages roundtrip", () => {
     const buf = await buildXlsxWithCellImages()
     const rt = await openXlsx(buf)
     const out = await saveXlsx(rt)
-    const zip = new ZipReader(out)
+    const zip = await validatePackage(out)
 
     // Body parts survive in raw entries.
     expect(zip.has("xl/cellimages.xml")).toBe(true)
@@ -466,4 +467,12 @@ describe("writeWorkbookRels — hasCellImages", () => {
     const rels = writeWorkbookRels(1, false)
     expect(rels).not.toContain(REL_CELL_IMAGES)
   })
+})
+
+it("reserves WPS cell picture targets when adding an image to a sheet", async () => {
+  const book = await openXlsx(await buildXlsxWithCellImages())
+  book.sheets[0].images = [{ type: "png", data: fakePng(3), anchor: { from: { row: 1, col: 1 } } }]
+  const saved = await validatePackage(await saveXlsx(book))
+  expect(await saved.extract("xl/media/image1.png")).toEqual(fakePng(1))
+  expect(await saved.extract("xl/media/image3.png")).toEqual(fakePng(3))
 })

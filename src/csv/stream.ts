@@ -1,7 +1,7 @@
 // ── CSV Streaming ────────────────────────────────────────────────────
 // Stream CSV rows as a synchronous generator (line by line).
 //
-// Two writers share the row formatter below:
+// Both writers share their row formatter with writeCsv:
 //
 // • `CsvStreamWriter` — incremental. Formats each row on arrival but
 //   retains every line until `finish()` joins them, so peak memory is
@@ -12,11 +12,11 @@
 //   so peak memory is independent of the row count.
 
 import type { CellValue, CsvReadOptions, CsvWriteOptions, SpreadsheetStreamWriter } from "../_types"
-import { stripBom, detectDelimiter, startsWith } from "./reader"
-import { escapeFormula, unescapeFormula } from "./formula"
+import { stripBom, detectDelimiter, scanRecord } from "./reader"
+import { unescapeFormula } from "./formula"
 import { inferType } from "../_infer"
 import { decodeCsvInput, type CsvInput } from "./encoding"
-import { formatDate as formatExcelDate } from "../_date"
+import { CsvRowFormatter } from "./row-formatter"
 
 const TEXT_ENCODER = /* @__PURE__ */ new TextEncoder()
 
@@ -69,108 +69,18 @@ export function* streamCsvRows(
   if (text.length === 0) return
 
   const delimiter = options?.delimiter ?? detectDelimiter(text)
-  const len = text.length
+  const opening = fastMode ? "" : quote
 
-  let i = 0
   let isFirstRow = true
   let headerRow: string[] | null = null
   let physicalLine = 0 // counts every parsed physical row (for skipLines)
   let emittedDataRows = 0 // counts rows yielded (for maxRows)
 
-  while (i < len) {
-    // Parse one row
+  for (let at = 0; at < text.length;) {
     const row: string[] = []
-    let currentField = ""
-    let inQuoted = false
-    let rowDone = false
-    // Whether the current field was opened with a quote char.
-    let fieldWasQuoted = false
-    // Whether the FIRST field of this row was quoted.
-    let rowFirstQuoted = false
-
-    while (i < len && !rowDone) {
-      const ch = text[i]!
-
-      if (inQuoted) {
-        // Check for escape sequence
-        if (ch === escape && i + 1 < len && text[i + 1] === quote) {
-          currentField += quote
-          i += 2
-          continue
-        }
-        // End of quoted field
-        if (ch === quote) {
-          inQuoted = false
-          i++
-          continue
-        }
-        // Any other character inside quotes
-        currentField += ch
-        i++
-        continue
-      }
-
-      // Not in quoted field
-      if (startsWith(text, delimiter, i)) {
-        if (row.length === 0) rowFirstQuoted = fieldWasQuoted
-        row.push(currentField)
-        currentField = ""
-        fieldWasQuoted = false
-        i += delimiter.length
-        continue
-      }
-
-      // Check for line endings
-      if (ch === "\r") {
-        if (row.length === 0) rowFirstQuoted = fieldWasQuoted
-        row.push(currentField)
-        currentField = ""
-        fieldWasQuoted = false
-        if (i + 1 < len && text[i + 1] === "\n") {
-          i += 2
-        } else {
-          i++
-        }
-        rowDone = true
-        continue
-      }
-
-      if (ch === "\n") {
-        if (row.length === 0) rowFirstQuoted = fieldWasQuoted
-        row.push(currentField)
-        currentField = ""
-        fieldWasQuoted = false
-        i++
-        rowDone = true
-        continue
-      }
-
-      // Start of quoted field. In fast mode the quote char is just another
-      // character, so `inQuoted` is never entered and the branches above
-      // stay dead — matching parseFast's plain split.
-      if (!fastMode && ch === quote && currentField === "") {
-        inQuoted = true
-        fieldWasQuoted = true
-        i++
-        continue
-      }
-
-      currentField += ch
-      i++
-    }
-
-    // End of text without trailing newline.
-    // Preserve a final row whose single field was an explicit quoted-empty
-    // field ("").
-    if (!rowDone) {
-      if (currentField !== "" || row.length > 0 || fieldWasQuoted) {
-        if (row.length === 0) rowFirstQuoted = fieldWasQuoted
-        row.push(currentField)
-      } else {
-        // Nothing left
-        break
-      }
-    }
+    const end = scanRecord(text, at, delimiter, opening, escape, row)
+    const rowFirstQuoted = end < 0
+    at = rowFirstQuoted ? ~end : end
 
     // Skip leading physical lines if configured
     physicalLine++
@@ -240,114 +150,6 @@ export function* streamCsvRows(
 // ── Streaming CSV Writer ─────────────────────────────────────────────
 
 const UTF8_BOM = "\uFEFF"
-
-/**
- * Turns row values into a CSV line. Both writers share one of these so
- * their output stays character-identical.
- */
-class CsvRowFormatter {
-  readonly delimiter: string
-  readonly lineSeparator: string
-  readonly bom: boolean
-  private quote: string
-  private quoteStyle: "all" | "required" | "none"
-  private dateFormat: string | undefined
-  private nullValue: string
-  private escapeFormulae: boolean
-  private comment: string | undefined
-
-  constructor(options?: CsvWriteOptions) {
-    this.delimiter = options?.delimiter ?? ","
-    this.lineSeparator = options?.lineSeparator ?? "\r\n"
-    this.quote = options?.quote ?? '"'
-    this.quoteStyle = options?.quoteStyle ?? "required"
-    this.bom = options?.bom ?? false
-    this.dateFormat = options?.dateFormat
-    this.nullValue = options?.nullValue ?? ""
-    // Both of these were honoured by writeCsv alone until #408, so the
-    // same options produced different bytes depending on which writer you
-    // reached for — and one of the two was the injection escape.
-    this.escapeFormulae = options?.escapeFormulae ?? false
-    // "" would make startsWith() true for every value, so treat it as unset.
-    this.comment = options?.comment || undefined
-  }
-
-  /** Format one row of values into a delimited line. */
-  formatRow(values: CellValue[]): string {
-    return values.map((v) => this.formatAndQuote(v)).join(this.delimiter)
-  }
-
-  /** Format a header line — plain strings, quoted by the same rules. */
-  formatHeader(headers: string[]): string {
-    return headers.map((h) => this.quoteField(h)).join(this.delimiter)
-  }
-
-  private formatAndQuote(value: CellValue): string {
-    if (value === null || value === undefined) {
-      if (this.quoteStyle === "all") {
-        return this.quote + this.nullValue + this.quote
-      }
-      return this.nullValue
-    }
-
-    if (typeof value === "boolean") {
-      return this.quoteField(value ? "true" : "false")
-    }
-
-    if (typeof value === "number") {
-      return this.quoteField(this.formatNumber(value))
-    }
-
-    if (value instanceof Date) {
-      return this.quoteField(this.formatDate(value))
-    }
-
-    const str = String(value)
-    return this.quoteField(this.escapeFormulae ? escapeFormula(str) : str)
-  }
-
-  private quoteField(value: string): string {
-    if (this.quoteStyle === "none") {
-      return value
-    }
-
-    const needsQuoting =
-      this.quoteStyle === "all" ||
-      value.includes(this.delimiter) ||
-      value.includes(this.quote) ||
-      value.includes("\n") ||
-      value.includes("\r") ||
-      // A leading comment character is quoted so a reader configured with
-      // `comment` keeps the row rather than dropping the line (#408).
-      (this.comment !== undefined && value.startsWith(this.comment))
-
-    if (!needsQuoting) {
-      return value
-    }
-
-    const escaped = value.replaceAll(this.quote, this.quote + this.quote)
-    return this.quote + escaped + this.quote
-  }
-
-  private formatNumber(n: number): string {
-    if (Number.isInteger(n) && Math.abs(n) >= 1e15) {
-      return n.toFixed(0)
-    }
-    if (Math.abs(n) > 0 && Math.abs(n) < 1e-6) {
-      return n.toFixed(20).replace(/0+$/, "").replace(/\.$/, ".0")
-    }
-    return String(n)
-  }
-
-  /** Same contract as the buffered writer's — see src/csv/writer.ts. */
-  private formatDate(d: Date): string {
-    // See #364 — an unparseable Date threw a raw RangeError, and in a
-    // streaming writer that lands after bytes have gone to the client.
-    if (Number.isNaN(d.getTime())) return ""
-    if (!this.dateFormat) return d.toISOString()
-    return formatExcelDate(d, this.dateFormat)
-  }
-}
 
 // ── Incremental CSV Writer (buffered) ────────────────────────────────
 

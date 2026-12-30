@@ -178,6 +178,7 @@ describe("ODS spec — #119: table:table-column in reader", () => {
   })
 
   it("reader correctly counts columns despite table:number-columns-repeated on table-column", async () => {
+    // ODF 1.3 Part 3 §19.679.4. One column description can apply to successive columns.
     // Write a sheet with multiple columns (will generate number-columns-repeated)
     const data = await writeOds({
       sheets: [{ name: "Sheet1", rows: [["A", "B", "C", "D", "E"]] }],

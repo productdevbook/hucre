@@ -34,10 +34,12 @@
 //
 //   node scripts/spec-coverage.mjs --sml xsd/sml.xsd --odf OpenDocument-v1.3-schema.rng
 //
-// Either may be omitted; the report covers what it was given.
+// Either may be omitted. Add --inventory inventory.json for a full
+// vocabulary listing alongside the Markdown report.
 
+import { execFileSync } from "node:child_process"
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
-import { join, extname } from "node:path"
+import { join, extname, resolve } from "node:path"
 
 // ── Arguments ────────────────────────────────────────────────────────
 
@@ -48,8 +50,23 @@ for (let i = 2; i < process.argv.length; i += 2) {
 const smlPath = args.get("sml")
 const odfPath = args.get("odf")
 const outPath = args.get("out") ?? "docs/SPEC-COVERAGE.md"
+const inventoryPath = args.get("inventory")
+if (
+  args.has("inventory") &&
+  (!inventoryPath || inventoryPath.startsWith("--") || resolve(inventoryPath) === resolve(outPath))
+) {
+  throw new Error("--inventory requires a JSON path distinct from --out")
+}
 const srcDir = args.get("src") ?? "src"
 const fixturesDir = args.get("fixtures") ?? "test/fixtures"
+
+// Offline test evidence is independent of the schema vocabulary report.
+//   node scripts/spec-coverage.mjs --list-tests
+//   node scripts/spec-coverage.mjs --evidence evidence.json [--vitest vitest.json]
+if (args.has("list-tests") || args.has("evidence") || args.has("vitest")) {
+  testEvidence()
+  process.exit(process.exitCode ?? 0)
+}
 
 if (!smlPath && !odfPath) {
   console.error("usage: node scripts/spec-coverage.mjs --sml <sml.xsd> --odf <odf.rng>")
@@ -81,7 +98,7 @@ function sourceLiterals(dir) {
         const text = readFileSync(p, "utf8")
         corpusText += text + "\n"
         // A quoted literal — `case "sheetPr"` — is how a reader switches.
-        for (const m of text.matchAll(/["'`]([A-Za-z_][\w:.\-]*)["'`]/g)) exact.add(m[1])
+        for (const m of text.matchAll(/["'`]([A-Za-z_][\w:.-]*)["'`]/g)) exact.add(m[1])
         // An object key — `xmlSelfClose("calcPr", { calcId: 0 })` — is how
         // a writer emits an attribute. Missing this form reported a dozen
         // attributes hucre writes on every workbook as unknown to it.
@@ -110,83 +127,14 @@ function sourceLiterals(dir) {
 
 // ── The names the corpus actually contains ───────────────────────────
 
-/** Minimal ZIP entry reader — enough to pull the XML parts out. */
-async function zipEntries(bytes) {
-  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  let eocd = -1
-  for (let i = bytes.length - 22; i >= 0 && i > bytes.length - 66000; i--) {
-    if (dv.getUint32(i, true) === 0x06054b50) {
-      eocd = i
-      break
-    }
+function corpusNames({ fileCount, examples }) {
+  const keys = Object.keys(examples)
+  function names(prefix) {
+    return new Set(
+      keys.filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length)),
+    )
   }
-  if (eocd < 0) return []
-
-  const count = dv.getUint16(eocd + 10, true)
-  let at = dv.getUint32(eocd + 16, true)
-  const out = []
-
-  for (let n = 0; n < count && at + 46 <= bytes.length; n++) {
-    if (dv.getUint32(at, true) !== 0x02014b50) break
-    const method = dv.getUint16(at + 10, true)
-    const compSize = dv.getUint32(at + 20, true)
-    const nameLen = dv.getUint16(at + 28, true)
-    const extraLen = dv.getUint16(at + 30, true)
-    const commentLen = dv.getUint16(at + 32, true)
-    const local = dv.getUint32(at + 42, true)
-    const name = new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLen))
-    at += 46 + nameLen + extraLen + commentLen
-
-    if (!name.endsWith(".xml") && !name.endsWith(".rels")) continue
-
-    const lnameLen = dv.getUint16(local + 26, true)
-    const lextraLen = dv.getUint16(local + 28, true)
-    const start = local + 30 + lnameLen + lextraLen
-    const raw = bytes.subarray(start, start + compSize)
-
-    if (method === 0) {
-      out.push(new TextDecoder().decode(raw))
-    } else if (method === 8) {
-      const ds = new DecompressionStream("deflate-raw")
-      const stream = new Blob([raw]).stream().pipeThrough(ds)
-      out.push(new TextDecoder().decode(new Uint8Array(await new Response(stream).arrayBuffer())))
-    }
-  }
-  return out
-}
-
-/** Element and attribute local names present in the fixture corpus. */
-async function corpusNames(dir, match) {
-  const elements = new Set()
-  const attributes = new Set()
-
-  const files = []
-  const walk = (d) => {
-    for (const entry of readdirSync(d)) {
-      const p = join(d, entry)
-      if (statSync(p).isDirectory()) walk(p)
-      else if (/\.(xlsx|xlsb|ods)$/.test(p)) files.push(p)
-    }
-  }
-  walk(dir)
-
-  const wanted = files.filter(match)
-  for (const file of wanted) {
-    for (const xml of await zipEntries(new Uint8Array(readFileSync(file)))) {
-      // ODF names its elements with the prefix — `table:table-row` — and
-      // SpreadsheetML does not, so both forms are collected and each
-      // schema looks up whichever it uses.
-      for (const m of xml.matchAll(/<\/?(([A-Za-z_][\w.-]*):)?([A-Za-z_][\w.-]*)/g)) {
-        elements.add(m[3])
-        if (m[2]) elements.add(`${m[2]}:${m[3]}`)
-      }
-      for (const m of xml.matchAll(/[\s](([A-Za-z_][\w.-]*):)?([A-Za-z_][\w.-]*)=["']/g)) {
-        attributes.add(m[3])
-        if (m[2]) attributes.add(`${m[2]}:${m[3]}`)
-      }
-    }
-  }
-  return { elements, attributes, fileCount: wanted.length }
+  return { fileCount, examples, elements: names("element:"), attributes: names("attribute:") }
 }
 
 // ── SpreadsheetML, from the XSD ──────────────────────────────────────
@@ -326,28 +274,60 @@ const REVIEWED_ODF = new Map(
 
     // Worth attention, and open.
     "table:named-expressions":
-      "read and written since #557, workbook-level. ODF scopes a name to a sheet by putting the block inside that `<table:table>`, which is not done yet; `<table:named-expression>` — a formula rather than a range — has no field to land in",
+      "workbook and sheet-local ranges preserve relative base cells. Formula names remain outside the model",
     "table:default-cell-style-name":
-      "read since #558 — a column's default fills in for cells that name no style of their own, which is where LibreOffice puts a column's number format. A column naming a style from `styles.xml` still resolves to nothing, and `PARITY.md` says so",
+      "with readStyles enabled, cell styles take precedence over row and column defaults. Common and automatic cell styles are resolved. Parent chains remain outside the model",
   }),
 )
 
 // ── Report ───────────────────────────────────────────────────────────
 
-function classify(name, literals, corpus) {
-  const inCorpus = corpus.has(name)
-  const handled = literals.exact.has(name)
-  const mentioned = handled || literals.mentions(name)
+// Keep word matches separate from exact literals and keys. Both are
+// lexical signals, including matches in comments and unrelated modules.
+const smlItems = []
+const odfItems = []
+function inventory(items, corpus) {
+  if (!items.length) throw new Error("No recognized vocabulary in supplied schema")
+  const count = (predicate) => items.filter(predicate).length
+  const summary = {
+    schemaItems: items.length,
+    sourceMentions: count((i) => i.source !== "absent"),
+    sourceExact: count((i) => i.source === "exact"),
+    fixtureHits: count((i) => i.fixture),
+    sourceAndFixture: count((i) => i.source !== "absent" && i.fixture),
+    absentFromSource: count((i) => i.source === "absent"),
+    absentFromFixtures: count((i) => !i.fixture),
+    absentFromBoth: count((i) => i.source === "absent" && !i.fixture),
+    fixtureOnly: count((i) => i.source === "absent" && i.fixture),
+  }
+  const examples = {}
+  for (const item of items) {
+    if (!item.fixture) continue
+    const key = item.kind + ":" + item.name
+    examples[key] = corpus.examples[key]
+  }
+  return { summary, items, examples }
+}
 
-  if (handled && inCorpus) return "both"
-  if (handled) return "code"
-  if (inCorpus) return mentioned ? "weak" : "gap"
-  return "neither"
+function sourceMatch(name, local = name) {
+  if (literals.exact.has(name) || literals.exact.has(local)) return "exact"
+  if (literals.mentions(name) || (local !== name && literals.mentions(local))) return "word"
+  return "absent"
+}
+
+function classify(source, fixture) {
+  if (source === "exact") return fixture ? "both" : "code"
+  if (!fixture) return "neither"
+  return source === "word" ? "weak" : "gap"
 }
 
 const literals = sourceLiterals(srcDir)
-const corpus = await corpusNames(fixturesDir, (f) => /\.(xlsx|xlsb)$/.test(f))
-const odsCorpus = await corpusNames(fixturesDir, (f) => f.endsWith(".ods"))
+const [corpus, odsCorpus] = JSON.parse(
+  execFileSync("bun", [join(import.meta.dirname, "fixture-vocabulary.mjs"), fixturesDir], {
+    encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024,
+  }),
+).map(corpusNames)
 
 const lines = []
 lines.push("# Spec coverage")
@@ -380,7 +360,10 @@ if (smlPath) {
     ]) {
       for (const name of names) {
         const bucket = kind === "element" ? corpus.elements : corpus.attributes
-        const verdict = classify(name, literals, bucket)
+        const source = sourceMatch(name)
+        const fixture = bucket.has(name)
+        if (inventoryPath) smlItems.push({ type: type.name, kind, name, source, fixture })
+        const verdict = classify(source, fixture)
         totals[verdict]++
         if (verdict === "gap" || verdict === "weak")
           rows.push({ type: type.name, kind, name, verdict })
@@ -451,7 +434,10 @@ if (odfPath) {
       const local = name.includes(":") ? name.split(":")[1] : name
       // Prefixed or bare: the ODS reader switches on the local name, the
       // writer emits the prefixed one.
-      if (literals.exact.has(name) || literals.exact.has(local)) {
+      const exact = literals.exact.has(name) || literals.exact.has(local)
+      if (inventoryPath)
+        odfItems.push({ kind, name, source: sourceMatch(name, local), fixture: bucket.has(name) })
+      if (exact) {
         known++
         continue
       }
@@ -522,5 +508,430 @@ if (odfPath) {
   }
 }
 
+if (inventoryPath) {
+  const schemas = {}
+  if (smlPath) schemas.sml = inventory(smlItems, corpus)
+  if (odfPath) schemas.odf = inventory(odfItems, odsCorpus)
+  const scope =
+    "Vocabulary only. No test results or conformance checks. SpreadsheetML counts named element and attribute declarations in CT_ types, matching SpreadsheetML and unqualified fixture XML by local name across types. ODF counts distinct table:, office: and number: names per kind, normalizing fixture namespaces. Examples identify owners and parts, not XSD type assignments. Source mentions include exact quoted tokens or keys and weaker word matches, including ODF local names. Absence means no lexical match in the scanned inputs."
+  writeFileSync(inventoryPath, JSON.stringify({ schemaVersion: 1, scope, schemas }, null, 2) + "\n")
+}
+
 writeFileSync(outPath, lines.join("\n"))
 console.log(`wrote ${outPath} (${lines.length} lines)`)
+
+// A clause here is a reference used in this repository. A test exercises
+// one behavior related to it. Do not infer either the number of normative
+// requirements or the correctness of the references from this inventory.
+function testEvidence() {
+  const ecma = "ECMA-376 Part 1"
+  const odf = "ODF 1.3 Part 3"
+  const inventory = [
+    [
+      ecma,
+      "18.2.28",
+      "real-files",
+      "keeps the Excel privacy flag and default theme version after a cell edit",
+    ],
+    [
+      ecma,
+      "18.2.28",
+      "roundtrip",
+      "keeps literal workbook preferences while honoring date system edits",
+    ],
+    [ecma, "18.2.30", "real-files", "retains openpyxl window controls across an edit"],
+    [
+      ecma,
+      "18.3.1.78",
+      "real-files",
+      "retains Excel pane selections and the implicit active cell after editing A1",
+    ],
+    [
+      ecma,
+      "18.3.1.66",
+      "real-files",
+      "retains Excel pane selections and the implicit active cell after editing A1",
+    ],
+    [
+      odf,
+      "19.619",
+      "ods-column-default-style",
+      "preserves a named column format and explicit cell style across a value edit",
+    ],
+    [
+      odf,
+      "19.473.3",
+      "ods-column-default-style",
+      "preserves a named column format and explicit cell style across a value edit",
+    ],
+    [
+      odf,
+      "19.730.13",
+      "ods-column-default-style",
+      "preserves a named column format and explicit cell style across a value edit",
+    ],
+    [odf, "19.619", "coverage-ods-branches", "applies ODS defaults in cell, row and column order"],
+    [
+      odf,
+      "19.679.3",
+      "coverage-ods-branches",
+      "resolves column defaults within repeated cells and trims unstyled tails",
+    ],
+    [
+      ecma,
+      "18.3.1.81",
+      "roundtrip-sheet-format",
+      "keeps the base width and both outline levels across an unrelated cell edit",
+      "derives outline levels from the edited rows and effective column ranges",
+    ],
+    [
+      "ISO/IEC 29500-1 (1st ed.)",
+      "14.4.2.3",
+      "comments",
+      "keeps VML comment boxes inside the worksheet without moving their target cells",
+    ],
+    [
+      ecma,
+      "18.8.45",
+      "styles-xf-identity",
+      "keeps a shared string identical across quoted and plain formats",
+    ],
+    [
+      ecma,
+      "18.4.9",
+      "quick-fixes",
+      "counts string references separately from unique entries in the shared table",
+    ],
+    [
+      odf,
+      "19.590",
+      "ods-named-ranges",
+      "preserves non-A1 bases for workbook and sheet-local relative ranges after an edit",
+    ],
+    [
+      ecma,
+      "18.3.1.66",
+      "roundtrip-views",
+      "retains each pane selection and the selected tab across unrelated edits",
+    ],
+    [
+      ecma,
+      "18.3.1.78",
+      "roundtrip-views",
+      "retains each pane selection and the selected tab across unrelated edits",
+    ],
+    [
+      ecma,
+      "18.3.1.87",
+      "roundtrip-views",
+      "retains each pane selection and the selected tab across unrelated edits",
+    ],
+    [
+      ecma,
+      "18.2.30",
+      "roundtrip-views",
+      "keeps the first window on tab zero and selections in their own views",
+    ],
+    [
+      ecma,
+      "18.3.1.87",
+      "roundtrip-views",
+      "keeps the first window on tab zero and selections in their own views",
+    ],
+    [ecma, "18.2.19", "real-files", "keeps the chart sheet as a tab, so the indices are Excel's"],
+    [ecma, "18.2.20", "real-files", "keeps the chart sheet as a tab, so the indices are Excel's"],
+    [
+      ecma,
+      "18.3.1.35",
+      "xlsx-row-encoding",
+      "serializes resolved rows before reading subsequent data, including auto widths",
+    ],
+    [
+      ecma,
+      "18.3.1.13",
+      "xlsx-row-encoding",
+      "writes collapsed columns and range styles consistently before row styles",
+    ],
+    [
+      ecma,
+      "18.3.1.96",
+      "xlsx-stream-writer-office-formulas",
+      "keeps non-numeric cached results typed",
+    ],
+    [
+      ecma,
+      "18.3.1.40",
+      "xlsx-stream-cell-types",
+      "types a formula with no cached result as a formula",
+    ],
+    [
+      ecma,
+      "18.3.1.53",
+      "xlsx-stream-cell-types",
+      "keeps pronunciation hints out of worksheet values",
+    ],
+    [ecma, "18.4.6", "xlsx-stream-cell-types", "keeps pronunciation hints out of worksheet values"],
+    [
+      ecma,
+      "18.4.9",
+      "shared-strings-stream",
+      "reads SST entries split at every UTF-8 byte, including rich text and escapes",
+    ],
+    [
+      ecma,
+      "18.4.4",
+      "shared-strings-stream",
+      "reads SST entries split at every UTF-8 byte, including rich text and escapes",
+    ],
+    [odf, "9.1.5", "ods-parity", "writes covered-table-cell for cells covered by a merge"],
+    [
+      odf,
+      "9.1.7",
+      "ods-stream-parity",
+      "reads print headers and nested row groups in order without annotation text",
+    ],
+    [
+      odf,
+      "9.1.8",
+      "ods-stream-parity",
+      "reads print headers and nested row groups in order without annotation text",
+    ],
+    [
+      odf,
+      "9.1.9",
+      "ods-stream-parity",
+      "reads print headers and nested row groups in order without annotation text",
+    ],
+    [
+      odf,
+      "9.4.11",
+      "ods-named-ranges",
+      "keeps identically named ranges local to each sheet even with a sheet filter",
+    ],
+    [
+      odf,
+      "9.4.12",
+      "ods-named-ranges",
+      "writes local named ranges after their table rows and before the table closes",
+    ],
+    [
+      odf,
+      "19.597.8",
+      "ods-named-ranges",
+      "anchors a relative local range at A1 on its owning sheet",
+    ],
+    [odf, "19.371", "ods", "writes boolean cells with office:boolean-value attribute"],
+    [odf, "19.374", "ods", "writes date cells with office:date-value attribute in ISO 8601 format"],
+    [
+      odf,
+      "19.383",
+      "ods-stream-parity",
+      "preserves attribute-only strings and durations in repeated cells",
+    ],
+    [
+      odf,
+      "19.386",
+      "ods-stream-parity",
+      "preserves attribute-only strings and durations in repeated cells",
+    ],
+    [odf, "19.388", "ods", "writes numeric cells correctly"],
+    [odf, "19.389", "ods", "round-trips all cell types in one row"],
+    [odf, "19.646", "ods-parity", "writes table:formula attribute with of:= prefix"],
+    [odf, "19.679.3", "coverage-ods-branches", "expands table:number-columns-repeated in place"],
+    [
+      odf,
+      "19.679.4",
+      "ods-spec-fixes",
+      "reader correctly counts columns despite table:number-columns-repeated on table-column",
+    ],
+    [
+      odf,
+      "19.680",
+      "ods-parity",
+      "writes number-columns-spanned and number-rows-spanned attributes",
+    ],
+    [
+      odf,
+      "19.682",
+      "ods-parity",
+      "writes number-columns-spanned and number-rows-spanned attributes",
+    ],
+    [
+      odf,
+      "19.681",
+      "coverage-ods-branches",
+      "records the merge at each repeated row's own position",
+    ],
+    [ecma, "18.2.27", "writer-spec-compliance", "emits workbookProtection before bookViews"],
+    [ecma, "18.3.1.4", "xlsx-empty-cell-no-style", "is read as the same cell as one with s=0"],
+    [ecma, "18.3.1.32", "roundtrip-validation-without-type", "is read as type none"],
+    [ecma, "18.3.1.73", "row-style", "writes s and customFormat on <row>, beside the height"],
+    [
+      ecma,
+      "18.3.1.99",
+      "writer-spec-compliance",
+      "emits picture before tableParts, with sparkline extLst strictly last",
+    ],
+    [
+      ecma,
+      "18.4.8",
+      "rich-text-shared-strings",
+      "reads the rich text back from the shared string table",
+    ],
+    [ecma, "18.8.27", "indexed-color-palette", "is the 64 entries §18.8.27 defines"],
+    [
+      ecma,
+      "18.8.30",
+      "styles-parser",
+      "must let a redefined built-in id override the date-id table",
+    ],
+    [ecma, "18.18.11", "iso-date-cells", "a plain ISO date", "honours a zone the cell does name"],
+    [
+      ecma,
+      "21.2.2.22",
+      "coverage-chart-series",
+      "walks <c:bubbleSize><c:numRef><c:f> to the formula text",
+    ],
+    [
+      ecma,
+      "21.2.2.52",
+      "coverage-chart-series",
+      "requires a well-formed <c:idx> selector on every point",
+    ],
+    [
+      ecma,
+      "21.2.2.55",
+      "coverage-chart-series",
+      "requires all three ST_Err* selectors before admitting the block",
+    ],
+    [
+      ecma,
+      "21.2.2.211",
+      "coverage-chart-series",
+      "requires a recognized ST_TrendlineType before admitting the block",
+    ],
+    [
+      ecma,
+      "21.2.3.42",
+      "coverage-chart-series",
+      "reads every ST_Shape token Excel's 3-D bar UI exposes",
+    ],
+    [
+      "MS-XLSX",
+      "2.2.2",
+      "formula-future-prefix",
+      "prefixes dotted names and the dynamic-array family",
+    ],
+    ["MS-XLSB", "2.5.10", "xlsb-short-records", "a styled cell, which uses the full record form"],
+    [
+      "MS-XLS",
+      "2.4.265",
+      "coverage-binary-formats",
+      "decodes every SST string flavour, including one split across CONTINUE",
+    ],
+    [
+      "ODF 1.3 Part 2",
+      "3.3",
+      "ods",
+      "writes mimetype as the first entry and uncompressed",
+      "writes mimetype entry with no extra field in local file header",
+    ],
+    ["XML 1.0", "2.3", "xml-names", "round-trips a non-ASCII name through the reader"],
+    ["XML 1.0", "2.11", "xml-eol-normalization", "CRLF becomes LF", "a lone CR becomes LF"],
+  ]
+  const path = (name) => `test/${name}.test.ts`
+  if (args.has("list-tests")) {
+    if (process.argv.length !== 3) throw new Error("Use --list-tests on its own")
+    for (const file of new Set(inventory.map(([, , name]) => path(name)))) console.log(file)
+    return
+  }
+  const output = args.get("evidence")
+  const results = args.get("vitest")
+  if (
+    !output ||
+    output.startsWith("--") ||
+    (args.has("vitest") && !results) ||
+    args.size !== (results ? 2 : 1) ||
+    process.argv.length !== 2 + args.size * 2
+  ) {
+    throw new Error(
+      "usage: node scripts/spec-coverage.mjs --evidence evidence.json [--vitest vitest.json]",
+    )
+  }
+  const report = results ? JSON.parse(readFileSync(results, "utf8")) : undefined
+  // Several files can exercise the same clause. Each must pass, but
+  // the clause contributes only once to the denominator.
+  const groups = new Map()
+  for (const [standard, clause, name, ...titles] of inventory) {
+    const file = path(name)
+    const source = readFileSync(file, "utf8").split("\n")
+    const citations = source.flatMap((line, i) =>
+      [...line.matchAll(/§([\d.]*\d)/g)].some((m) => m[1] === clause) ? [i + 1] : [],
+    )
+    if (!citations.length) throw new Error(`Missing §${clause} reference in ${file}`)
+    const suites =
+      report?.testResults.filter((suite) => resolve(suite.name) === resolve(file)) ?? []
+    const tests = titles.map((title) => {
+      const lines = source.flatMap((line, i) =>
+        line.trimStart().startsWith(`it(${JSON.stringify(title)},`) ? [i + 1] : [],
+      )
+      if (lines.length !== 1) throw new Error(`Expected one test named "${title}" in ${file}`)
+      const matches = suites.flatMap((suite) =>
+        suite.assertionResults.filter((t) => t.title === title),
+      )
+      // Ambiguous matches, skipped tests and missing results give no pass evidence.
+      const status = matches.some((t) => t.status === "failed")
+        ? "failed"
+        : matches.length === 1 && matches[0].status === "passed"
+          ? "passed"
+          : "unverified"
+      return { file, title, line: lines[0], status }
+    })
+    const key = standard + "/" + clause
+    if (!groups.has(key)) groups.set(key, { standard, clause, citations: [], tests: [] })
+    const group = groups.get(key)
+    group.citations.push({ file, lines: citations })
+    for (const test of tests) {
+      if (group.tests.some((t) => t.file === file && t.title === test.title))
+        throw new Error("Duplicate mapping for " + key + " in " + file)
+      group.tests.push(test)
+    }
+  }
+  const clauses = [...groups.values()].map(({ standard, clause, citations, tests }) => {
+    const status = tests.some((t) => t.status === "failed")
+      ? "failed"
+      : tests.every((t) => t.status === "passed")
+        ? "passed"
+        : "unverified"
+    return { standard, clause, citations, tests, status }
+  })
+  function summarize(rows) {
+    const tests = rows.flatMap((row) => row.tests)
+    const count = (list, status) => list.filter((item) => item.status === status).length
+    return {
+      clauses: rows.length,
+      mappings: tests.length,
+      distinctTests: new Set(tests.map((t) => t.file + "#" + t.title)).size,
+      passed: count(tests, "passed"),
+      failed: count(tests, "failed"),
+      unverified: count(tests, "unverified"),
+      passedClauses: count(rows, "passed"),
+      failedClauses: count(rows, "failed"),
+      unverifiedClauses: count(rows, "unverified"),
+    }
+  }
+  const summary = summarize(clauses)
+  const standards = new Set(clauses.map((row) => row.standard))
+  const byStandard = Object.fromEntries(
+    [...standards].map((s) => [s, summarize(clauses.filter((row) => row.standard === s))]),
+  )
+  const scope =
+    "Selected clause citations in repository tests. A passed clause means all mapped tests passed in the supplied Vitest report. Full standards coverage and conformance are unmeasured."
+  const runSuccess = results ? report?.success === true : null
+  writeFileSync(
+    output,
+    JSON.stringify({ schemaVersion: 2, scope, runSuccess, summary, byStandard, clauses }, null, 2) +
+      "\n",
+  )
+  if (results && (summary.failed || summary.unverified || !runSuccess)) process.exitCode = 1
+}

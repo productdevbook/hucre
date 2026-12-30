@@ -9,6 +9,7 @@ import { parseXml } from "../src/xml/parser"
 import { parseRelationships, resolvePath } from "../src/xlsx/relationships"
 import { EncryptedFileError } from "../src/errors"
 import type { CellValue, Chart, SheetChart, WritePivotTable, WriteSheet } from "../src/_types"
+import { validatePackage } from "./_xlsx-package"
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder("utf-8")
@@ -824,7 +825,7 @@ describe("model charts added to an opened workbook", () => {
     ])
   })
 
-  it("skips a sheet whose original drawing hucre is no longer rebuilding", async () => {
+  it("keeps an added chart after the sheet's pictures are removed", async () => {
     const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
     const wb = await openXlsx(
       await writeXlsx({
@@ -838,10 +839,12 @@ describe("model charts added to an opened workbook", () => {
     )
     wb.sheets[0].images = []
     // @ts-expect-error see above — write-model chart on a read-model sheet.
-    wb.sheets[0].charts = [chartOn(7, "Still too late")]
+    wb.sheets[0].charts = [chartOn(7, "Still here")]
     const saved = await saveXlsx(wb)
 
-    expect(entries(saved).some((n) => n.startsWith("xl/charts/"))).toBe(false)
+    await validatePackage(saved)
+    expect(entries(saved).filter((n) => /^xl\/charts\/chart\d+\.xml$/.test(n))).toHaveLength(1)
+    expect(entries(saved).some((n) => n.startsWith("xl/media/"))).toBe(false)
   })
 
   it("drops charts the write model cannot express instead of failing the save", async () => {

@@ -1,3 +1,5 @@
+import { parseFont, parseColor } from "./font-reader"
+import { KEPT_XF, type Kept, type KeptXf } from "../_kept"
 // ── Styles Parser ────────────────────────────────────────────────────
 // Parses xl/styles.xml — number formats, fonts, fills, borders, cell XFs.
 
@@ -29,6 +31,10 @@ export interface ParsedStyles {
   fills: FillStyle[]
   borders: BorderStyle[]
   cellXfs: CellXf[]
+  cellStyleXfs?: CellXf[]
+  /** Set by openXlsx to have resolved styles carry {@link KEPT_XF}, one object per format. */
+  kept?: KeptXf[]
+  owner?: object
   /**
    * Differential formats from `<dxfs>`, indexed by the `dxfId` that
    * conditional-formatting rules (and table styles) reference. Unlike
@@ -45,6 +51,9 @@ export interface CellXf {
   borderId: number
   alignment?: AlignmentStyle
   protection?: CellProtection
+  quotePrefix?: boolean
+  xfId?: number
+  pivotButton?: boolean
   applyNumberFormat?: boolean
   applyFont?: boolean
   applyFill?: boolean
@@ -73,11 +82,12 @@ export function parseStyles(xml: string): ParsedStyles {
   const fills: FillStyle[] = []
   const borders: BorderStyle[] = []
   const cellXfs: CellXf[] = []
+  const cellStyleXfs: CellXf[] = []
   const dxfs: CellStyle[] = []
 
   for (const child of doc.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
 
     switch (local) {
       case "numFmts":
@@ -91,6 +101,9 @@ export function parseStyles(xml: string): ParsedStyles {
         break
       case "borders":
         parseBorders(child, borders)
+        break
+      case "cellStyleXfs":
+        parseCellXfs(child, cellStyleXfs)
         break
       case "cellXfs":
         parseCellXfs(child, cellXfs)
@@ -108,7 +121,7 @@ export function parseStyles(xml: string): ParsedStyles {
   const palette = readIndexedPalette(doc)
   for (const group of [fonts, fills, borders, dxfs]) resolveIndexed(group, palette)
 
-  return { numFmts, fonts, fills, borders, cellXfs, dxfs }
+  return { numFmts, fonts, fills, borders, cellXfs, cellStyleXfs, dxfs }
 }
 
 // ── Indexed colours ──────────────────────────────────────────────────
@@ -124,16 +137,16 @@ export function parseStyles(xml: string): ParsedStyles {
 function readIndexedPalette(doc: XmlElement): readonly string[] {
   for (const child of doc.children) {
     if (typeof child === "string") continue
-    if ((child.local || child.tag) !== "colors") continue
+    if (child.local !== "colors") continue
 
     for (const sub of child.children) {
       if (typeof sub === "string") continue
-      if ((sub.local || sub.tag) !== "indexedColors") continue
+      if (sub.local !== "indexedColors") continue
 
       const entries: string[] = []
       for (const entry of sub.children) {
         if (typeof entry === "string") continue
-        if ((entry.local || entry.tag) !== "rgbColor") continue
+        if (entry.local !== "rgbColor") continue
         const rgb = entry.attrs["rgb"]
         if (rgb) entries.push(rgb.length === 8 ? rgb.slice(2) : rgb)
       }
@@ -177,7 +190,7 @@ function resolveIndexed(value: unknown, palette: readonly string[]): void {
 function parseNumFmts(el: XmlElement, numFmts: Map<number, string>): void {
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     if (local === "numFmt") {
       const id = Number(child.attrs["numFmtId"])
       const code = child.attrs["formatCode"] ?? ""
@@ -193,86 +206,11 @@ function parseNumFmts(el: XmlElement, numFmts: Map<number, string>): void {
 function parseFonts(el: XmlElement, fonts: FontStyle[]): void {
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     if (local === "font") {
       fonts.push(parseFont(child))
     }
   }
-}
-
-function parseFont(el: XmlElement): FontStyle {
-  const font: FontStyle = {}
-
-  for (const child of el.children) {
-    if (typeof child === "string") continue
-    const local = child.local || child.tag
-
-    switch (local) {
-      case "b":
-        font.bold = child.attrs["val"] !== "0" && child.attrs["val"] !== "false"
-        break
-      case "i":
-        font.italic = child.attrs["val"] !== "0" && child.attrs["val"] !== "false"
-        break
-      case "u": {
-        const val = child.attrs["val"]
-        if (val === "double") font.underline = "double"
-        else if (val === "singleAccounting") font.underline = "singleAccounting"
-        else if (val === "doubleAccounting") font.underline = "doubleAccounting"
-        else font.underline = true
-        break
-      }
-      case "strike":
-        font.strikethrough = child.attrs["val"] !== "0" && child.attrs["val"] !== "false"
-        break
-      case "sz":
-        if (child.attrs["val"]) font.size = Number(child.attrs["val"])
-        break
-      case "name":
-        if (child.attrs["val"]) font.name = child.attrs["val"]
-        break
-      case "color":
-        font.color = parseColor(child)
-        break
-      case "vertAlign":
-        if (child.attrs["val"] === "superscript" || child.attrs["val"] === "subscript") {
-          font.vertAlign = child.attrs["val"]
-        }
-        break
-      case "family":
-        if (child.attrs["val"]) font.family = Number(child.attrs["val"])
-        break
-      case "charset":
-        if (child.attrs["val"]) font.charset = Number(child.attrs["val"])
-        break
-      case "scheme":
-        if (
-          child.attrs["val"] === "major" ||
-          child.attrs["val"] === "minor" ||
-          child.attrs["val"] === "none"
-        ) {
-          font.scheme = child.attrs["val"]
-        }
-        break
-    }
-  }
-
-  return font
-}
-
-// ── Colors ───────────────────────────────────────────────────────────
-
-function parseColor(el: XmlElement): Color {
-  const color: Color = {}
-  if (el.attrs["rgb"]) {
-    // ARGB format — strip the alpha channel prefix (first 2 hex chars)
-    const rgb = el.attrs["rgb"]
-    color.rgb = rgb.length === 8 ? rgb.slice(2) : rgb
-  }
-  if (el.attrs["theme"]) color.theme = Number(el.attrs["theme"])
-  if (el.attrs["tint"]) color.tint = Number(el.attrs["tint"])
-  if (el.attrs["indexed"]) color.indexed = Number(el.attrs["indexed"])
-  return color
 }
 
 // ── Fills ────────────────────────────────────────────────────────────
@@ -280,7 +218,7 @@ function parseColor(el: XmlElement): Color {
 function parseFills(el: XmlElement, fills: FillStyle[]): void {
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     if (local === "fill") {
       fills.push(parseFill(child))
     }
@@ -298,7 +236,7 @@ function parseFills(el: XmlElement, fills: FillStyle[]): void {
 function parseFill(el: XmlElement, absentPattern: FillPattern = "none"): FillStyle {
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
 
     if (local === "patternFill") {
       return parsePatternFill(child, absentPattern)
@@ -317,11 +255,11 @@ function parsePatternFill(el: XmlElement, absentPattern: FillPattern): FillStyle
 
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     if (local === "fgColor") {
-      result.fgColor = parseColor(child)
+      result.fgColor = parseColor(child.attrs)
     } else if (local === "bgColor") {
-      result.bgColor = parseColor(child)
+      result.bgColor = parseColor(child.attrs)
     }
   }
 
@@ -336,14 +274,14 @@ function parseGradientFill(el: XmlElement): FillStyle {
 
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     if (local === "stop") {
       const position = Number(child.attrs["position"] ?? "0")
       for (const stopChild of child.children) {
         if (typeof stopChild === "string") continue
-        const stopLocal = stopChild.local || stopChild.tag
+        const stopLocal = stopChild.local
         if (stopLocal === "color") {
-          stops.push({ position, color: parseColor(stopChild) })
+          stops.push({ position, color: parseColor(stopChild.attrs) })
         }
       }
     }
@@ -357,7 +295,7 @@ function parseGradientFill(el: XmlElement): FillStyle {
 function parseBorders(el: XmlElement, borders: BorderStyle[]): void {
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     if (local === "border") {
       borders.push(parseBorder(child))
     }
@@ -373,7 +311,7 @@ function parseBorder(el: XmlElement): BorderStyle {
 
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     const side = parseBorderSide(child)
     if (!side) continue
 
@@ -407,9 +345,9 @@ function parseBorderSide(el: XmlElement): BorderSide | undefined {
 
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     if (local === "color") {
-      side.color = parseColor(child)
+      side.color = parseColor(child.attrs)
     }
   }
 
@@ -421,7 +359,7 @@ function parseBorderSide(el: XmlElement): BorderSide | undefined {
 function parseCellXfs(el: XmlElement, cellXfs: CellXf[]): void {
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     if (local === "xf") {
       cellXfs.push(parseCellXf(child))
     }
@@ -435,6 +373,10 @@ function parseCellXf(el: XmlElement): CellXf {
     fillId: Number(el.attrs["fillId"] ?? "0"),
     borderId: Number(el.attrs["borderId"] ?? "0"),
   }
+
+  const xfId = Number(el.attrs["xfId"] ?? "0")
+  if (xfId > 0) xf.xfId = xfId
+  if (el.attrs["pivotButton"] === "1" || el.attrs["pivotButton"] === "true") xf.pivotButton = true
 
   if (el.attrs["applyNumberFormat"] === "1" || el.attrs["applyNumberFormat"] === "true") {
     xf.applyNumberFormat = true
@@ -455,10 +397,12 @@ function parseCellXf(el: XmlElement): CellXf {
     xf.applyProtection = true
   }
 
+  if (el.attrs.quotePrefix === "1" || el.attrs.quotePrefix === "true") xf.quotePrefix = true
+
   // Parse alignment and protection child elements
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     if (local === "alignment") {
       xf.alignment = parseAlignment(child)
     } else if (local === "protection") {
@@ -478,7 +422,7 @@ function parseCellXf(el: XmlElement): CellXf {
 function parseDxfs(el: XmlElement, dxfs: CellStyle[]): void {
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     if (local === "dxf") {
       dxfs.push(parseDxf(child))
     }
@@ -497,7 +441,7 @@ function parseDxf(el: XmlElement): CellStyle {
 
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
 
     switch (local) {
       case "font":
@@ -535,7 +479,7 @@ function parseDxf(el: XmlElement): CellStyle {
 function extListHasCheckboxFeature(el: XmlElement): boolean {
   for (const child of el.children) {
     if (typeof child === "string") continue
-    const local = child.local || child.tag
+    const local = child.local
     if (local !== "ext") continue
     if (child.attrs["uri"] === FPB_XF_EXT_URI) return true
   }
@@ -595,11 +539,17 @@ function parseAlignment(el: XmlElement): AlignmentStyle {
  * Resolve a cell style index (the `s` attribute on a cell) to a full CellStyle.
  * Returns an object only containing applied style properties.
  */
+/** `{}` says nothing; a style that only names its parent format still has to be kept. */
+export function hasStyle(style: CellStyle): boolean {
+  return Object.keys(style).length > 0 || (style as Kept<CellStyle>)[KEPT_XF] !== undefined
+}
+
 export function resolveStyle(styles: ParsedStyles, styleIndex: number): CellStyle {
   const xf = styles.cellXfs[styleIndex]
   if (!xf) return {}
 
   const result: CellStyle = {}
+  if (xf.quotePrefix) result.quotePrefix = true
 
   // Number format
   if (xf.numFmtId !== 0) {
@@ -643,6 +593,14 @@ export function resolveStyle(styles: ParsedStyles, styleIndex: number): CellStyl
   // Protection
   if (xf.protection) {
     result.protection = xf.protection
+  }
+
+  if (styles.kept && (xf.xfId || xf.pivotButton)) {
+    ;(result as Kept<CellStyle>)[KEPT_XF] = styles.kept[styleIndex] ??= {
+      owner: styles.owner!,
+      xfId: xf.xfId ?? 0,
+      pivotButton: !!xf.pivotButton,
+    }
   }
 
   return result

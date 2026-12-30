@@ -1,27 +1,6 @@
-// ── Chart Helpers ────────────────────────────────────────────────────
-// High-level convenience helpers around the chart read/write data
-// model. `getCharts(workbook)` enumerates every chart anchored on the
-// workbook's sheets, in workbook order, with its sheet context attached
-// so callers don't have to walk `workbook.sheets[].charts` themselves.
-// `addChart(sheet, chart)` pushes a `SheetChart` onto a `WriteSheet`'s
-// chart list, creating the array on the fly.
-//
-// These mirror the `getCharts(workbook)` / `addChart(sheet, ...)`
-// shorthand sketched in the dashboard composition issue (#136).
-
 import type { Chart, Sheet, SheetChart, WriteSheet, Workbook } from "../_types"
 
-// ── getCharts ────────────────────────────────────────────────────────
-
-/**
- * One entry returned by {@link getCharts}. Carries enough sheet context
- * (name + 0-based index) for callers to look up siblings on the same
- * sheet without walking the workbook a second time.
- *
- * `chartIndex` is 0-based inside the sheet's `charts` array, in the
- * order the chart parts were resolved off the drawing — typically the
- * authoring order in Excel.
- */
+/** An anchored chart and its position in the workbook. */
 export interface ChartLocation {
   /** Reference to the sheet that owns the chart. Same identity as `workbook.sheets[sheetIndex]`. */
   sheet: Sheet
@@ -35,23 +14,7 @@ export interface ChartLocation {
   chartIndex: number
 }
 
-/**
- * Enumerate every chart anchored on the workbook's sheets.
- *
- * Visits sheets in workbook order; within a sheet, visits charts in
- * the order surfaced by the reader. Sheets without charts are skipped.
- * Returns an empty array when the workbook has no charts at all.
- *
- * @example
- * ```ts
- * import { openXlsx, getCharts } from "hucre";
- *
- * const wb = await openXlsx(bytes);
- * for (const { sheetName, chart } of getCharts(wb)) {
- *   console.log(sheetName, chart.kinds, chart.title);
- * }
- * ```
- */
+/** List charts in workbook order, preserving each sheet's drawing order. */
 export function getCharts(workbook: Workbook): ChartLocation[] {
   const out: ChartLocation[] = []
   for (let sheetIndex = 0; sheetIndex < workbook.sheets.length; sheetIndex++) {
@@ -71,42 +34,7 @@ export function getCharts(workbook: Workbook): ChartLocation[] {
   return out
 }
 
-// ── addChart ─────────────────────────────────────────────────────────
-
-/**
- * Append a {@link SheetChart} to a {@link WriteSheet}'s `charts` list,
- * lazily creating the array on the first call. Returns the same chart
- * object so callers can inline declarations:
- *
- * @example
- * ```ts
- * import { addChart, writeXlsx } from "hucre";
- *
- * const sheet = {
- *   name: "Dashboard",
- *   rows: [
- *     ["Quarter", "Revenue"],
- *     ["Q1", 12000],
- *     ["Q2", 15500],
- *   ],
- * };
- *
- * addChart(sheet, {
- *   type: "column",
- *   title: "Revenue",
- *   series: [{ name: "Revenue", values: "B2:B3", categories: "A2:A3" }],
- *   anchor: { from: { row: 5, col: 0 } },
- * });
- *
- * await writeXlsx({ sheets: [sheet] });
- * ```
- *
- * Equivalent to:
- *
- * ```ts
- * (sheet.charts ??= []).push(chart);
- * ```
- */
+/** Append a chart to a writable sheet and return the same chart object. */
 export function addChart(sheet: WriteSheet, chart: SheetChart): SheetChart {
   if (!chart || typeof chart !== "object") {
     throw new TypeError("addChart: chart is required")

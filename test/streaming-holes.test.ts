@@ -238,3 +238,66 @@ describe("writeNdjsonStream", () => {
     expect(text(await drain(writeNdjsonStream([])))).toBe("")
   })
 })
+
+it("writes repeated positional dates without hiding mutations or custom JSON hooks", async () => {
+  const date = new Date(0)
+  const custom = new Date(0)
+  custom.toJSON = (key) => {
+    date.setTime(2)
+    return String(key)
+  }
+  function* rows() {
+    yield [date, new Date(0)]
+    date.setTime(1)
+    yield [date, new Date(NaN)]
+    yield [custom, date]
+    yield [date, date]
+  }
+  const result = await drain(writeNdjsonStream(rows(), { columns: ["a", "b"] }))
+  expect(text(result)).toBe(
+    [
+      '{"a":"1970-01-01T00:00:00.000Z","b":"1970-01-01T00:00:00.000Z"}',
+      '{"a":"1970-01-01T00:00:00.001Z","b":null}',
+      '{"a":"a","b":"1970-01-01T00:00:00.002Z"}',
+      '{"a":"1970-01-01T00:00:00.002Z","b":"1970-01-01T00:00:00.002Z"}',
+      "",
+    ].join("\n"),
+  )
+})
+
+it("applies positional date conversion after resolving duplicate columns", async () => {
+  const rows = [
+    [new Date(0), new Date(1)],
+    [new Date(0), "last"],
+  ]
+  const result = await drain(writeNdjsonStream(rows, { columns: ["a", "a"] }))
+  expect(text(result)).toBe('{"a":"1970-01-01T00:00:00.001Z"}\n{"a":"last"}\n')
+})
+
+it("leaves date subclasses and changed JSON methods to the native serializer", async () => {
+  class CustomDate extends Date {
+    override toISOString() {
+      return "custom"
+    }
+  }
+  const withValue = new Date(1)
+  withValue.valueOf = () => NaN
+  const withPrimitive = new Date(1)
+  Object.defineProperty(withPrimitive, Symbol.toPrimitive, { value: () => NaN })
+  const values = [new CustomDate(0), withValue, withPrimitive, new Date(1)]
+  const original = Date.prototype.toJSON
+  try {
+    async function* rows() {
+      yield values
+      Date.prototype.toJSON = (key) => String(key)
+      yield [new Date(0)]
+    }
+    const result = await drain(writeNdjsonStream(rows(), { columns: ["a", "b", "c", "d"] }))
+    expect(text(result)).toBe(
+      '{"a":"custom","b":null,"c":null,"d":"1970-01-01T00:00:00.001Z"}\n' +
+        '{"a":"a","b":null,"c":null,"d":null}\n',
+    )
+  } finally {
+    Date.prototype.toJSON = original
+  }
+})

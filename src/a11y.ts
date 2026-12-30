@@ -23,7 +23,7 @@ import type {
   Workbook,
   WorkbookProperties,
 } from "./_types"
-import { cellRef } from "./xlsx/worksheet-writer"
+import { cellRef } from "./_cell-address"
 
 // ── Public API ─────────────────────────────────────────────────────
 

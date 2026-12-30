@@ -831,3 +831,38 @@ describe("removeSheet", () => {
     expect(workbook.activeSheet).toBeUndefined()
   })
 })
+
+describe("bounded range copies", () => {
+  it("isolates a destination that reuses a source row array", () => {
+    const shared = [1, 2, 3]
+    const sheet = makeSheet({ rows: [shared, shared] })
+    copyRange(sheet, "A1:B1", "B2")
+    expect(sheet.rows).toEqual([
+      [1, 2, 3],
+      [1, 1, 2],
+    ])
+  })
+
+  it.each(["B2:D4", "A2:C4", "C2:E4", "B1:D3", "B3:D5"])(
+    "copies %s over B2 from original values and overrides",
+    (range) => {
+      const rows = Array.from({ length: 5 }, (_, r) =>
+        Array.from({ length: 5 }, (_, c) => r * 5 + c),
+      )
+      const cells = new Map<string, Cell>()
+      for (let r = 0; r < 5; r++)
+        for (let c = 0; c < 5; c++)
+          if ((r + c) % 2) cells.set(`${r},${c}`, { value: rows[r][c], type: "number" })
+      const sheet = makeSheet({ rows, cells })
+      const before = structuredClone(sheet)
+      const sr = Number(range[1]) - 1
+      const sc = range.charCodeAt(0) - 65
+      copyRange(sheet, range, "B2")
+      for (let r = 0; r < 3; r++)
+        for (let c = 0; c < 3; c++) {
+          expect(sheet.rows[r + 1][c + 1]).toBe(before.rows[sr + r][sc + c])
+          expect(cells.get(`${r + 1},${c + 1}`)).toEqual(before.cells?.get(`${sr + r},${sc + c}`))
+        }
+    },
+  )
+})

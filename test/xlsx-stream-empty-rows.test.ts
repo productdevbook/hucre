@@ -296,3 +296,56 @@ describe("the differences docs/PARITY.md names, pinned so the page cannot go sta
     expect(await bufferedRows(bytes, { maxRows: 1 })).toEqual([])
   })
 })
+
+describe("shared XLSX cell decoding", () => {
+  it("bounds the requested width before padding streamed rows", async () => {
+    const bytes = await workbook("<row><c><v>1</v></c></row>")
+    await expect(streamed(bytes, { range: "A1:XFE1" })).rejects.toThrow("supported sheet width")
+  })
+
+  it("counts a data table formula without a cached value in both readers", async () => {
+    const bytes = await workbook('<row><c><f t="dataTable" ref="A1:A2" r1="B1"/></c></row>')
+    expect(await bufferedRows(bytes)).toEqual([0])
+    const rows = await Array.fromAsync(streamXlsxRows(bytes, { cellTypes: true }))
+    expect(rows).toEqual([
+      { index: 0, values: [null], types: ["formula"], formulaResultTypes: [undefined] },
+    ])
+  })
+
+  it("rejects fractional shared string references as unresolved in both readers", async () => {
+    const bytes = await workbook('<row><c t="s"><v>0.5</v></c></row>', { sharedStrings: ["x"] })
+    const warnings: string[] = []
+    const result = await readXlsx(bytes, { onWarning: (w) => warnings.push(w.code) })
+    expect(result.sheets[0].rows).toEqual([[null]])
+    expect(warnings).toContain("unresolved-shared-string")
+    expect(await streamed(bytes)).toEqual([{ index: 0, values: [null] }])
+  })
+
+  it("skips filtered rich text while retaining implicit coordinates and stream width", async () => {
+    const bytes = await workbook(
+      '<row><c r="A1" t="inlineStr"><is><r><t>ignored</t></r></is></c><c t="e"><f>1/0</f><v>#DIV/0!</v></c><c r="D1"><v>3</v></c></row>',
+    )
+    const range = "B1:B1"
+    const result = await readXlsx(bytes, { range })
+    expect(result.sheets[0].rows).toEqual([[null, "#DIV/0!"]])
+    const rows = await Array.fromAsync(streamXlsxRows(bytes, { range, cellTypes: true }))
+    expect(rows).toEqual([
+      {
+        index: 0,
+        values: [null, "#DIV/0!", null, null],
+        types: ["empty", "formula", "empty", "empty"],
+        formulaResultTypes: [undefined, "error", undefined, undefined],
+      },
+    ])
+  })
+})
+
+it("delivers rows preceding a malformed cell in the same XML fragment", async () => {
+  const bytes = await workbook('<row><c><v>5</v></c></row><row><c r="XFE2"><v>7</v></c></row>')
+  const rows = streamXlsxRows(bytes)
+  expect((await rows.next()).value).toEqual({ index: 0, values: [5] })
+  await expect(rows.next()).rejects.toThrow("supported sheet bounds")
+  expect(await Array.fromAsync(streamXlsxRows(bytes, { maxRows: 1 }))).toEqual([
+    { index: 0, values: [5] },
+  ])
+})

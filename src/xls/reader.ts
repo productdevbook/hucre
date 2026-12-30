@@ -11,10 +11,13 @@ import { MAX_COL_INDEX, MAX_ROW_INDEX, MAX_TOTAL_CELLS } from "../limits"
 import { readInputToUint8Array } from "../_input"
 import { readCfb } from "../xlsx/crypto/cfb"
 import { isBuiltinDateFormatId, isDateFormat, serialToDate } from "../_date"
+import { parseRangeFilter, type RangeFilter } from "../_cell-ref"
+import { selectSheets } from "../_sheet-filter"
 import {
   decodeChars,
   decodeRk,
   parseSst,
+  readContinuedString,
   Reader,
   RecordCursor,
   recordStarts,
@@ -152,24 +155,34 @@ export interface XlsGlobals {
   boundSheets: Array<{ name: string; pos: number; hsState: number }>
 }
 
-function parseWorkbookRecords(stream: Uint8Array, options?: ReadOptions): Workbook {
+function parseWorkbookRecords(stream: Uint8Array, options: ReadOptions = {}): Workbook {
   const globals = readGlobals(stream, options)
+  const limits: SheetLimits = {
+    range: options.range === undefined ? undefined : parseRangeFilter(options.range),
+    maxRows: options.maxRows && options.maxRows > 0 ? options.maxRows : 0,
+    cellLimit: options.maxTotalCells ?? MAX_TOTAL_CELLS,
+  }
 
   // ── Sheet substreams ──
+  const selected = selectSheets(globals.boundSheets, options.sheets)
   const starts = recordStarts(
     stream,
-    globals.boundSheets.map((bs) => bs.pos),
+    selected.map((bs) => bs.pos),
   )
+  // Real substreams are disjoint. Bounding what all of them walk by the
+  // stream stops many BOUNDSHEETs from reading one sheet over and over.
+  let walked = 0
+  const counted = new Set<object>()
   const sheets: Sheet[] = []
-  for (const bs of globals.boundSheets) {
-    const sheet: Sheet = starts.has(bs.pos)
-      ? parseSheet(
-          new RecordCursor(stream, bs.pos),
-          bs.name,
-          globals,
-          options?.maxTotalCells ?? MAX_TOTAL_CELLS,
-        )
-      : { name: bs.name, rows: [] }
+  for (const bs of selected) {
+    let sheet: Sheet = { name: bs.name, rows: [] }
+    if (starts.has(bs.pos)) {
+      const parsed = parseSheet(stream, bs.pos, bs.name, globals, limits)
+      sheet = parsed.sheet
+      if (!counted.has(bs)) walked += parsed.length
+      counted.add(bs)
+      if (walked > stream.length) throw new ParseError("Invalid XLS: sheet substreams overlap")
+    }
     if (bs.hsState === 1) sheet.hidden = true
     if (bs.hsState === 2) sheet.veryHidden = true
     sheets.push(sheet)
@@ -217,8 +230,8 @@ export function readGlobals(stream: Uint8Array, options?: ReadOptions): XlsGloba
   const boundSheets: XlsGlobals["boundSheets"] = []
   const sst: string[] = []
 
-  for (let rec: BiffRecord | undefined = bof; rec; rec = cursor.next()) {
-    if (rec.id === SID.EOF) break
+  let rec: BiffRecord | undefined = bof
+  for (; rec && rec.id !== SID.EOF; rec = cursor.next()) {
     switch (rec.id) {
       case SID.DATEMODE: {
         if (!options?.dateSystem || options.dateSystem === "auto") {
@@ -268,6 +281,7 @@ export function readGlobals(stream: Uint8Array, options?: ReadOptions): XlsGloba
         break
     }
   }
+  assertEof(rec)
 
   // The workbook's own FORMAT records win over the built-in id table: a
   // file may redefine a built-in id (ECMA-376 §18.8.30), and 1C allocates
@@ -292,14 +306,56 @@ export function readGlobals(stream: Uint8Array, options?: ReadOptions): XlsGloba
   return { strings, sst, isDate, date1904, boundSheets }
 }
 
+interface SheetLimits {
+  range: RangeFilter | undefined
+  /** 0 for no limit. */
+  maxRows: number
+  cellLimit: number
+}
+
+/**
+ * The index of the `count`th row the sheet holds, through a ROW record or a
+ * cell, which is where `maxRows` cuts: `readXlsx` counts the same rows.
+ */
+function lastRowWithin(stream: Uint8Array, pos: number, count: number): number {
+  const present = new Uint8Array(0x10000)
+  const cursor = new RecordCursor(stream, pos)
+  cursor.skip()
+  for (let rec = cursor.next(); rec && rec.id !== SID.EOF; rec = cursor.next()) {
+    if (ROW_RECORDS.has(rec.id) && rec.data.length >= 2) {
+      present[rec.data[0]! | (rec.data[1]! << 8)] = 1
+    }
+  }
+  for (let row = 0; row < present.length; row++) {
+    if (present[row] && --count === 0) return row
+  }
+  return MAX_ROW_INDEX
+}
+
+const ROW_RECORDS: ReadonlySet<number> = new Set([
+  SID.ROW,
+  SID.BLANK,
+  SID.MULBLANK,
+  SID.LABELSST,
+  SID.RK,
+  SID.NUMBER,
+  SID.MULRK,
+  SID.BOOLERR,
+  SID.LABEL,
+  SID.RSTRING,
+  SID.FORMULA,
+])
+
 function parseSheet(
-  cursor: RecordCursor,
+  stream: Uint8Array,
+  pos: number,
   name: string,
   globals: XlsGlobals,
-  cellLimit: number,
-): Sheet {
+  { range, maxRows, cellLimit }: SheetLimits,
+): { sheet: Sheet; length: number } {
   const rows: CellValue[][] = []
   const merges: MergeRange[] = []
+  const lastRow = maxRows ? lastRowWithin(stream, pos, maxRows) : MAX_ROW_INDEX
 
   // BIFF row/col are u16, so each is bounded at 65,535 on its own — but
   // their product is not, and `rows` is a dense rectangle. 65,535 rows of
@@ -308,6 +364,13 @@ function parseSheet(
   // not. See #363.
   let widestCol = 0
   const setCell = (row: number, col: number, value: CellValue): void => {
+    if (row > lastRow) return
+    if (
+      range &&
+      (row < range.startRow || row > range.endRow || col < range.startCol || col > range.endCol)
+    ) {
+      return
+    }
     assertInSheetBounds(row, col)
     if (col >= widestCol) widestCol = col + 1
     const boundingBox = Math.max(rows.length, row + 1) * widestCol
@@ -322,9 +385,10 @@ function parseSheet(
     placeCell(r, col, value)
   }
 
+  const cursor = new RecordCursor(stream, pos)
   cursor.skip() // the sheet's BOF
-  for (let rec = cursor.next(); rec; rec = cursor.next()) {
-    if (rec.id === SID.EOF) break
+  let rec = cursor.next()
+  for (; rec && rec.id !== SID.EOF; rec = cursor.next()) {
     if (rec.id !== SID.MERGECELLS) {
       decodeCells(rec, cursor, globals, setCell)
       continue
@@ -339,6 +403,7 @@ function parseSheet(
       merges.push({ startRow: rwFirst, endRow: rwLast, startCol: colFirst, endCol: colLast })
     }
   }
+  assertEof(rec)
 
   // `rows` is a dense rectangle — the bounding-box guard above is sized
   // on that assumption and `CellValue` has no `undefined` member — but
@@ -351,7 +416,12 @@ function parseSheet(
 
   const sheet: Sheet = { name, rows }
   if (merges.length > 0) sheet.merges = merges
-  return sheet
+  return { sheet, length: rec!.offset + 4 - pos }
+}
+
+/** A substream that stops short of its EOF would read as a shorter sheet. */
+export function assertEof(last: BiffRecord | undefined): void {
+  if (last?.id !== SID.EOF) throw new ParseError("Invalid XLS: substream has no EOF record")
 }
 
 /** BIFF rows and columns are u16s; the model is narrower, and a cell past it is refused, not dropped. */
@@ -450,6 +520,7 @@ export function decodeCells(
         col = r.u16(),
         ixfe = r.u16()
       const b = rec.data.subarray(r.pos, r.pos + 8)
+      if (b.length < 8) throw new ParseError("Invalid XLS: FORMULA record has no result")
       if (b[6] === 0xff && b[7] === 0xff) {
         const kind = b[0]
         if (kind === 1)
@@ -458,19 +529,33 @@ export function decodeCells(
           set(row, col, ERROR_TEXT[b[2]] ?? "#ERR!") // error
         else if (kind === 0) {
           // string: value is in the following STRING record
-          const next = cursor.peek()
-          if (next && next.id === SID.STRING) set(row, col, strings.long(new Reader(next.data)))
+          if (cursor.peek()?.id === SID.STRING) set(row, col, readFormulaString(cursor, strings))
         }
         // kind === 3 → blank/empty
       } else {
-        const num = new DataView(b.buffer, b.byteOffset, 8).getFloat64(0, true)
-        numeric(row, col, ixfe, num)
+        numeric(row, col, ixfe, r.f64())
       }
       break
     }
     default:
       break
   }
+}
+
+/** The STRING record at the cursor, joined with the CONTINUE records after it. */
+function readFormulaString(cursor: RecordCursor, strings: BiffStrings): string {
+  const blocks = [cursor.next()!.data]
+  while (cursor.peek()?.id === SID.CONTINUE) blocks.push(cursor.next()!.data)
+  if (blocks.length === 1) return strings.long(new Reader(blocks[0]!))
+  if (strings === BIFF8_STRINGS) return readContinuedString(blocks)
+  // BIFF5 continues the bytes as they are, with no flag to skip.
+  const whole = new Uint8Array(blocks.reduce((length, block) => length + block.length, 0))
+  let at = 0
+  for (const block of blocks) {
+    whole.set(block, at)
+    at += block.length
+  }
+  return strings.long(new Reader(whole))
 }
 
 /**
@@ -508,16 +593,13 @@ function readChars(r: Reader, cch: number): string {
   const grbit = r.u8()
   const compressed = (grbit & 0x01) === 0
   const bytes = compressed ? cch : cch * 2
-  if (bytes <= r.remaining()) {
-    const s = decodeChars(r.buf, r.pos, cch, compressed)
-    r.skip(bytes)
-    return s
+  if (bytes > r.remaining()) {
+    throw new ParseError(
+      `Invalid XLS: string claims ${bytes} bytes but its record has ${r.remaining()} left`,
+    )
   }
-  // A string running past its record — truncated, or a long formula result
-  // continued into a CONTINUE record, which is not followed here — reads
-  // as it always has, a character at a time.
-  let s = ""
-  for (let i = 0; i < cch; i++) s += String.fromCharCode(compressed ? r.u8() : r.u16())
+  const s = decodeChars(r.buf, r.pos, cch, compressed)
+  r.skip(bytes)
   return s
 }
 

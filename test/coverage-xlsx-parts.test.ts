@@ -643,6 +643,7 @@ describe("parseComments", () => {
     expect(parseComments(xml).get("A1")).toEqual({
       author: "Ada Lovelace",
       text: "Ada Lovelace: check this",
+      richText: [{ text: "Ada Lovelace:", font: { bold: true } }, { text: " check this" }],
     })
   })
 
@@ -677,6 +678,11 @@ describe("parseComments", () => {
     const comments = parseComments(xml)
     expect(comments.size).toBe(1)
     expect(comments.get("A1")).toEqual({ author: "Ada", text: "real" })
+  })
+
+  it("resolves authors listed after the comments", () => {
+    const xml = `${XML_DECL}<comments xmlns="${NS_MAIN}"><commentList><comment ref="A1" authorId="0"><text><t>x</t></text></comment></commentList><authors><author>Ada</author></authors></comments>`
+    expect(parseComments(xml).get("A1")).toEqual({ author: "Ada", text: "x" })
   })
 
   it("returns an empty map for a file with no comments", () => {

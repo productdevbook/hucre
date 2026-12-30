@@ -12,12 +12,14 @@ on:
   push:
     branches:
       - main
+      - v2
     paths-ignore:
       - "docs/**"
 
   pull_request:
     branches:
       - main
+      - v2
     paths-ignore:
       - "docs/**"
 
@@ -92,6 +94,30 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run test
 
+  openxml:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "8.0.x"
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: node scripts/excel.mjs --self-test --export-dir excel-fixtures
+      - uses: actions/upload-artifact@v4
+        with:
+          name: excel-fixtures-${{ github.sha }}
+          path: excel-fixtures/
+          if-no-files-found: error
+      - run: node scripts/excel.mjs --openxml
+
   libreoffice:
     # Every other test reads hucre's output back with hucre. #687 shipped
     # writeOdsStream packages that unzip, 7z and hucre's own reader all
@@ -99,6 +125,7 @@ jobs:
     # output in the real consumer and compares the cells.
     runs-on: ubuntu-latest
     name: libreoffice
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v6
@@ -110,10 +137,11 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Install LibreOffice
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends libreoffice-calc-nogui
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 update -qq
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y -qq --no-install-recommends libreoffice-calc-nogui
       - run: bun run build
       - run: node scripts/libreoffice.mjs
+      - run: node scripts/office-roundtrip.mjs calc
 
   runtime:
     # Does the *shipped* artifact run where the README says it does?
@@ -143,3 +171,164 @@ jobs:
       # question here is whether dist/ loads and works on this runtime.
       - if: matrix.runtime == 'bun'
         run: bun scripts/smoke.mjs
+
+  onlyoffice:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/ci-onlyoffice.sh
+
+  gnumeric:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Install Gnumeric
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 update -qq
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y -qq --no-install-recommends gnumeric
+          ssconvert --version
+      - run: node scripts/gnumeric.mjs
+
+  xlsx_schema:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/ci-schemas.sh xlsx
+        env:
+          INVENTORY_DIR: inventory
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: inventory-xlsx
+          path: inventory/
+          if-no-files-found: error
+
+  ods_schema:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/ci-schemas.sh ods
+        env:
+          INVENTORY_DIR: inventory
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: inventory-ods
+          path: inventory/
+          if-no-files-found: error
+
+  excel:
+    # Never execute pull request code on the dedicated interactive Windows runner.
+    if: github.event_name == 'push' && vars.HUCRE_EXCEL_RUNNER == 'true'
+    runs-on: [self-hosted, Windows, X64, hucre-excel]
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: node scripts/excel.mjs
+
+  compatibility:
+    if: always() && !cancelled()
+    needs: [openxml, libreoffice, onlyoffice, gnumeric, xlsx_schema, ods_schema, excel]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+      - run: bun install --frozen-lockfile
+      - name: Run tests mapped to standard clauses
+        run: |
+          mkdir -p evidence
+          bun x vitest run --reporter=json --outputFile=spec-tests.json $(node scripts/spec-coverage.mjs --list-tests)
+      - name: Check mapped assertions
+        if: always()
+        run: node scripts/spec-coverage.mjs --vitest spec-tests.json --evidence evidence/clauses.json
+      - uses: actions/download-artifact@v4
+        if: always()
+        with:
+          pattern: inventory-*
+          path: evidence/
+          merge-multiple: true
+      - name: Report application and schema results
+        if: always()
+        env:
+          CHECK_RESULTS: ${{ toJSON(needs) }}
+        run: node scripts/compatibility.mjs evidence >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compatibility-${{ github.sha }}
+          path: evidence/
+          if-no-files-found: error

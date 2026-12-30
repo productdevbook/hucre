@@ -66,7 +66,7 @@
 //     opc-coreProperties.xsd dc.xsd dcterms.xsd
 
 import { execFileSync } from "node:child_process"
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs"
+import { readFileSync, rmSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -90,6 +90,10 @@ const hucre = await import(dist)
 // ── Compile the validator ────────────────────────────────────────────
 
 const work = mkdtempSync(join(tmpdir(), "hucre-ooxml-"))
+process.once("exit", () => rmSync(work, { recursive: true, force: true }))
+const checksByPart = []
+const packages = []
+
 const javaSrc = fileURLToPath(new URL("./xsd/XsdValidate.java", import.meta.url))
 try {
   execFileSync("javac", ["-d", work, javaSrc], { stdio: "pipe" })
@@ -127,6 +131,19 @@ async function drain(stream) {
 
 async function documents() {
   const out = []
+
+  // Exercise edit preservation on third-party files as well as clean exports.
+  // Both fixtures have text at A1, with styles or frozen pane selections.
+  for (const name of ["excel-layout", "openpyxl-styled"]) {
+    const source = readFileSync(new URL("../test/fixtures/" + name + ".xlsx", import.meta.url))
+    const book = await hucre.openXlsx(source)
+    book.sheets[0].rows[0][0] = "Edited " + name
+    const saved = await hucre.saveXlsx(book)
+    const reopened = await hucre.readXlsx(saved)
+    if (reopened.sheets[0].rows[0][0] !== "Edited " + name)
+      throw new Error("Missing edit in " + name)
+    out.push(["saveXlsx (" + name + ")", saved])
+  }
 
   const cells = new Map([
     ["0,0", { value: "Name", style: STYLE }],
@@ -262,7 +279,7 @@ async function documents() {
  * schema would report the most complex thing hucre writes as an unknown
  * element and call it a day.
  */
-function partsToCheck(pkg, schemaDir) {
+function partsToCheck(pkg, schemaDir, label) {
   const all = execFileSync("unzip", ["-Z1", pkg], { encoding: "utf8" })
     .split("\n")
     .map((s) => s.trim())
@@ -288,11 +305,11 @@ function partsToCheck(pkg, schemaDir) {
     // so it is worth the extra download.
     else if (opc && part === "[Content_Types].xml") {
       out.push([part, join(opc, "opc-contentTypes.xsd")])
-    } else if (opc && /(^|\/)_rels\/[^/]+\.rels$/.test(part)) {
+    } else if (opc && /(^|\/)_rels\/[^/]*\.rels$/.test(part)) {
       out.push([part, join(opc, "opc-relationships.xsd")])
     } else if (opc && part === "docProps/core.xml") {
       out.push([part, join(opc, "opc-coreProperties.xsd")])
-    }
+    } else checksByPart.push({ label, part, status: "skipped" })
     // Not checked, and why:
     //
     //   xl/drawings/vmlDrawing*.vml   `vml-main.xsd` does not load in
@@ -310,23 +327,32 @@ for (const [label, bytes] of await documents()) {
 
   const pkg = join(work, `pkg-${failures}-${label.length}.xlsx`)
   writeFileSync(pkg, bytes)
+  if (process.env.INVENTORY_DIR) {
+    // XSD validation is per part. Check the links between parts separately.
+    const checker = fileURLToPath(new URL("./check-package-links.mjs", import.meta.url))
+    const result = JSON.parse(execFileSync("bun", [checker, pkg], { encoding: "utf8" }))
+    packages.push({ label, ...result })
+  }
   const extracted = join(work, `x-${label.length}`)
   mkdirSync(extracted, { recursive: true })
   execFileSync("unzip", ["-o", "-q", pkg, "-d", extracted])
 
-  for (const [part, partSchema] of partsToCheck(pkg, dirname(schema))) {
+  for (const [part, partSchema] of partsToCheck(pkg, dirname(schema), label)) {
     const file = join(extracted, part)
     let output
+    let valid = false
     try {
       output = execFileSync("java", ["-cp", work, "XsdValidate", partSchema, file], {
         encoding: "utf8",
         stdio: "pipe",
       })
+      valid = output.trim() === "VALID"
     } catch (error) {
-      output = `${error.stdout ?? ""}${error.stderr ?? ""}`
+      output = `${error.stdout ?? ""}${error.stderr ?? ""}` || String(error)
     }
 
-    if (output.includes("VALID")) {
+    checksByPart.push({ label, part, status: valid ? "valid" : "invalid" })
+    if (valid) {
       console.log(`  ${part.padEnd(30)} valid`)
     } else {
       failures++
@@ -336,5 +362,16 @@ for (const [label, bytes] of await documents()) {
   }
 }
 
-console.log(failures === 0 ? "\nAll parts valid." : `\n${failures} invalid part(s).`)
+if (!checksByPart.length) throw new Error("No package parts checked")
+if (process.env.INVENTORY_DIR) {
+  writeFileSync(
+    join(process.env.INVENTORY_DIR, "xlsx-links.json"),
+    JSON.stringify(packages, null, 2) + "\n",
+  )
+  writeFileSync(
+    join(process.env.INVENTORY_DIR, "xlsx-parts.json"),
+    JSON.stringify(checksByPart, null, 2) + "\n",
+  )
+}
+console.log(failures === 0 ? "\nAll checked parts valid." : `\n${failures} invalid part(s).`)
 process.exit(failures === 0 ? 0 : 1)

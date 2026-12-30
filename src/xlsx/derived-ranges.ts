@@ -11,7 +11,7 @@
 
 import { quoteSheetName } from "./sheet-name"
 import type { NamedRange, TableDefinition, WriteSheet } from "../_types"
-import { colToLetter } from "./worksheet-writer"
+import { colToLetter } from "../_cell-address"
 
 /**
  * Build the full list of named ranges, merging user-defined ranges with
@@ -33,7 +33,10 @@ export function buildNamedRanges(sheets: WriteSheet[], userRanges?: NamedRange[]
     if (ps.printArea) {
       result.push({
         name: "_xlnm.Print_Area",
-        range: `${qualifier}!${ps.printArea}`,
+        range: ps.printArea
+          .split(",")
+          .map((area) => `${qualifier}!${area.trim()}`)
+          .join(","),
         scope: sheet.name,
       })
     }

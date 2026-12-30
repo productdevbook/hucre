@@ -415,14 +415,12 @@ describe("ODS reader — value types", () => {
     return wb.sheets[0]!.rows[0]?.[0]
   }
 
-  it("returns an ISO 8601 duration for office:value-type=time", async () => {
-    // ODF stores times as durations (`PT12H30M`); there is no Date that can
-    // represent "12:30 of no particular day", so the string is preserved.
+  it("reads office:value-type=time as the Date XLSX would hold", async () => {
     expect(
       await firstCell(
         `<table:table-cell office:value-type="time" office:time-value="PT12H30M00S"><text:p>12:30:00</text:p></table:table-cell>`,
       ),
-    ).toBe("PT12H30M00S")
+    ).toEqual(new Date("1899-12-31T12:30:00Z"))
   })
 
   it("yields null for a time cell with no office:time-value", async () => {
@@ -589,6 +587,7 @@ describe("ODS reader — formula namespace prefixes", () => {
 
 describe("ODS reader — repeated cells, covered cells and merges", () => {
   it("expands table:number-columns-repeated in place", async () => {
+    // ODF 1.3 Part 3 §19.679.3. A repeated table:table-cell occupies successive columns.
     const wb = await readBody(
       table(
         `<table:table-row>` +
@@ -642,9 +641,9 @@ describe("ODS reader — repeated cells, covered cells and merges", () => {
     expect(wb.sheets[0]!.rows[0]).toEqual(["wide", null, null, "after"])
   })
 
-  it("repeats a row that carries a merge without cloning the merge range", async () => {
-    // Repeated rows containing merges are unusual; the reader duplicates the
-    // row data but records the merge once, from the first occurrence.
+  it("records the merge at each repeated row's own position", async () => {
+    // ODF 1.3 Part 3 §19.681. Row repetition permits the horizontal span used here. Vertical
+    // merges preclude repetition.
     const wb = await readBody(
       table(
         `<table:table-row table:number-rows-repeated="2">` +
@@ -657,7 +656,10 @@ describe("ODS reader — repeated cells, covered cells and merges", () => {
     const sheet = wb.sheets[0]!
     expect(sheet.rows.length).toBe(2)
     expect(sheet.rows[1]).toEqual(["m", null, "z"])
-    expect(sheet.merges).toEqual([{ startRow: 0, startCol: 0, endRow: 0, endCol: 1 }])
+    expect(sheet.merges).toEqual([
+      { startRow: 0, startCol: 0, endRow: 0, endCol: 1 },
+      { startRow: 1, startCol: 0, endRow: 1, endCol: 1 },
+    ])
   })
 
   it("keeps empty repeated rows that sit between populated ones", async () => {
@@ -822,8 +824,6 @@ describe("ODS reader — the sheets filter", () => {
   })
 
   it("keeps a selected sheet that genuinely has no rows", async () => {
-    // The skipped sheets are represented by empty placeholders, so the final
-    // pass has to tell "empty because skipped" from "empty in the file".
     const content = contentXml(
       table(
         `<table:table-row><table:table-cell office:value-type="string"><text:p>a</text:p></table:table-cell></table:table-row>`,
@@ -833,9 +833,17 @@ describe("ODS reader — the sheets filter", () => {
     const byName = await readOds(await odsFile({ content }), { sheets: ["Empty"] })
     expect(byName.sheets.map((s) => s.name)).toEqual(["Empty"])
 
+    const byIndex = await readOds(await odsFile({ content }), { sheets: [1] })
+    expect(byIndex.sheets.map((s) => s.name)).toEqual(["Empty"])
+
+    const seen: number[] = []
     const byPredicate = await readOds(await odsFile({ content }), {
-      sheets: (info) => info.name === "Empty",
+      sheets: (info, index) => {
+        seen.push(index)
+        return info.name === "Empty"
+      },
     })
+    expect(seen).toEqual([0, 1])
     expect(byPredicate.sheets.map((s) => s.name)).toEqual(["Empty"])
   })
 })
@@ -1063,13 +1071,11 @@ describe("streamOdsRows — options and failure modes", () => {
       ),
   )
 
-  it("streams every sheet when the filter names sheets it cannot resolve", async () => {
-    // The SAX pass never sees table names, so a name-only filter degrades to
-    // "stream everything" rather than silently yielding nothing.
+  it("matches names and indices together without duplicating selected sheets", async () => {
     const data = await odsFile({ content: twoSheets })
     const rows: StreamRow[] = []
-    for await (const row of streamOdsRows(data, { sheets: ["Beta"] })) rows.push(row)
-    expect(rows.length).toBe(3)
+    for await (const row of streamOdsRows(data, { sheets: ["Beta", 0, "Alpha"] })) rows.push(row)
+    expect(rows.map((r) => r.values[0])).toEqual(["a1", "a2", "b1"])
   })
 
   it("restricts streaming to the requested sheet index", async () => {
@@ -1407,4 +1413,53 @@ describe("readOdsObjects / writeOdsObjects", () => {
       { Name: "Grace", Age: 45 },
     ])
   })
+})
+
+// ODF 1.3 Part 3 §19.679.3 repeats the cell, not the first column's default.
+it("resolves column defaults within repeated cells and trims unstyled tails", async () => {
+  const styles =
+    '<style:style style:name="B" style:family="table-cell"><style:text-properties fo:font-weight="bold"/></style:style>'
+  const bytes = await odsFile({
+    content: contentXml(
+      `<table:table table:name="S">
+    <table:table-column/><table:table-column table:default-cell-style-name="B"/><table:table-column/>
+    <table:table-row><table:table-cell table:number-columns-repeated="3" office:value-type="float" office:value="7"/></table:table-row>
+    <table:table-row><table:table-cell table:number-columns-repeated="16384"/></table:table-row>
+    <table:table-row><table:table-cell table:number-columns-repeated="3" table:style-name="unknown" office:value-type="float" office:value="2"/></table:table-row>
+    </table:table>`,
+      styles,
+    ),
+  })
+  const sheet = (await readOds(bytes, { readStyles: true, maxTotalCells: 9 })).sheets[0]!
+  expect(sheet.rows).toEqual([
+    [7, 7, 7],
+    [null, null],
+    [2, 2, 2],
+  ])
+  expect([...sheet.cells!.keys()]).toEqual(["0,1", "1,1", "2,1"])
+  expect(sheet.cells!.get("0,1")!.style?.font?.bold).toBe(true)
+  expect(sheet.columns?.[1]?.style?.font?.bold).toBe(true)
+  // The column is bold, so a cell that is not has to say so.
+  expect(sheet.cells!.get("2,1")!.style).toEqual({})
+  expect((await readOds(bytes)).sheets[0]!.rows).toEqual([[7, 7, 7], [], [2, 2, 2]])
+})
+
+// ODF 1.3 Part 3 §19.619 gives the row default precedence over the column.
+it("applies ODS defaults in cell, row and column order", async () => {
+  const styles =
+    '<style:style style:name="B" style:family="table-cell"><style:text-properties fo:font-weight="bold"/></style:style><style:style style:name="I" style:family="table-cell"><style:text-properties fo:font-style="italic"/></style:style>'
+  const bytes = await odsFile({
+    content: contentXml(
+      `<table:table table:name="S">
+ <table:table-column table:number-columns-repeated="2" table:default-cell-style-name="B"/>
+ <table:table-row table:default-cell-style-name="I">
+ <table:table-cell office:value-type="float" office:value="1"/>
+ <table:table-cell table:style-name="B" office:value-type="float" office:value="2"/>
+ </table:table-row></table:table>`,
+      styles,
+    ),
+  })
+  const sheet = (await readOds(bytes, { readStyles: true })).sheets[0]!
+  expect(sheet.cells!.get("0,0")!.style?.font).toEqual({ italic: true })
+  expect(sheet.cells!.get("0,1")!.style?.font).toEqual({ bold: true })
 })

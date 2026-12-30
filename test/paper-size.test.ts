@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { writeXlsx } from "../src/xlsx/writer"
 import { readXlsx } from "../src/xlsx/reader"
-import { PAPER_SIZE_MAP } from "../src/xlsx/worksheet-writer"
+import { PAPER_SIZE_MAP } from "../src/xlsx/worksheet-codes"
 import type { PaperSize } from "../src/_types"
 
 // ═══════════════════════════════════════════════════════════════════════

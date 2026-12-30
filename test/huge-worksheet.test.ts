@@ -354,12 +354,8 @@ describe("a workbook whose worksheet part is past the string ceiling", () => {
     expect(wb.sheets[0]!.rows).toEqual(expected)
   }, 120_000)
 
-  it("reads when the ZIP declares no size and the ceiling is met head-on", async () => {
-    // With no size in the central directory there is nothing to decide
-    // on up front: the buffered read runs, fails at the ceiling, and that
-    // error is the signal to retry as a stream. The slow path, and the
-    // one that has to work for a file whose ZIP is less forthcoming than
-    // Excel's.
+  it("reads when the ZIP declares no size", async () => {
+    // No reliable size. Stream immediately without attempting a full decode.
     huge.declare(0)
 
     const wb = await readXlsx(huge.bytes)
@@ -369,13 +365,7 @@ describe("a workbook whose worksheet part is past the string ceiling", () => {
 })
 
 describe("a declared size the compressed body could not have produced", () => {
-  // The declared size decides whether a part is read whole — and so
-  // CRC-32 checked — or streamed, which has no whole entry to check.
-  // Nothing verifies the field, so a small entry claiming to be enormous
-  // would take the streaming route and skip the checksum: corruption
-  // buying its way out of verification by lying about its size. A STORE
-  // entry expands not at all, so the claim is refused and the buffered,
-  // verified path runs.
+  // STORE does not expand. Ignore a size larger than the entry itself.
   const tiny = `<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>`
 
   const { bytes: zip } = storeZip([
@@ -390,7 +380,22 @@ describe("a declared size the compressed body could not have produced", () => {
     expect(new ZipReader(zip).declaredSize("xl/worksheets/sheet1.xml")).toBeUndefined()
   })
 
-  it("still reads, by the buffered path it was trying to escape", async () => {
+  it("still reads with an implausible declaration", async () => {
     expect((await readXlsx(zip)).sheets[0]!.rows).toEqual([[1]])
   })
+})
+
+it("checks a nonzero worksheet checksum on a chunked workbook read", async () => {
+  const name = "xl/worksheets/sheet1.xml"
+  const { bytes } = storeZip([
+    textEntry(name, HUGE_HEAD + " ".repeat(9 * 1024 * 1024) + HUGE_TAIL),
+    textEntry("[Content_Types].xml", CONTENT_TYPES),
+    textEntry("_rels/.rels", ROOT_RELS),
+    textEntry("xl/workbook.xml", WORKBOOK),
+    textEntry("xl/_rels/workbook.xml.rels", WORKBOOK_RELS),
+  ])
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const central = view.getUint32(bytes.length - 6, true)
+  view.setUint32(central + 16, 42, true)
+  await expect(readXlsx(bytes)).rejects.toThrow("CRC-32 mismatch for " + name)
 })

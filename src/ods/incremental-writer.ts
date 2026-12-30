@@ -15,17 +15,19 @@ import type { CellValue, CellStyle, WorkbookProperties } from "../_types"
 import { validateSheetNames } from "../_validate"
 import { xmlElement, xmlSelfClose } from "../xml/writer"
 import { ZipWriter } from "../zip/writer"
+import { XmlChunker } from "../xml/chunker"
 import {
   MIMETYPE,
   cellToOds,
-  createStyleCollector,
-  getOrCreateStyleName,
+  odsCellStyle,
   writeManifestXml,
   writeMetaXml,
   writeSettingsXml,
   writeStylesXml,
 } from "./writer"
 import type { CellContext } from "./writer"
+import { createStyleCollector, getOrCreateStyleName } from "./style-writer"
+import { lengthFromChars } from "./units"
 
 const encoder = /* @__PURE__ */ new TextEncoder()
 
@@ -73,7 +75,9 @@ export class OdsStreamWriter {
   private columns: OdsStreamWriterOptions["columns"]
   private properties: WorkbookProperties | undefined
   private collector = createStyleCollector()
-  private rowFragments: string[] = []
+  private chunker = new XmlChunker()
+  private rowChunks: Uint8Array[] = []
+  private rowCount = 0
   private maxCols = 0
   private done = false
 
@@ -98,7 +102,7 @@ export class OdsStreamWriter {
     }
     if (values.length > this.maxCols) this.maxCols = values.length
 
-    const cells: string[] = []
+    let cells = ""
     for (let i = 0; i < values.length; i++) {
       const raw = values[i]
       const styled = isStyled(raw) ? raw : undefined
@@ -106,20 +110,28 @@ export class OdsStreamWriter {
 
       // A cell's own style wins over its column's, which is the same
       // precedence XlsxStreamWriter uses.
-      const style = styled?.style ?? this.columns?.[i]?.style
-      const ctx: CellContext = {}
-      if (style) {
-        const name = getOrCreateStyleName(this.collector, style)
-        if (name) ctx.styleName = name
+      const own = styled?.style ?? this.columns?.[i]?.style
+      let ctx: CellContext | undefined
+      if (own || value instanceof Date) {
+        const { style, time } = odsCellStyle(value, own)
+        if (time) ctx = { time: true }
+        if (style) {
+          const name = getOrCreateStyleName(this.collector, style)
+          if (name) (ctx ??= {}).styleName = name
+        }
       }
       if (styled?.formula !== undefined) {
-        ctx.cellOverride = { formula: styled.formula }
+        ;(ctx ??= {}).cellOverride = { formula: styled.formula }
       }
 
-      cells.push(cellToOds(value, ctx, this.collector))
+      cells += cellToOds(value, ctx, this.collector)
     }
 
-    this.rowFragments.push(`<table:table-row>${cells.join("")}</table:table-row>`)
+    this.rowCount++
+    const chunk = this.chunker.push(
+      `<table:table-row>${cells || "<table:table-cell/>"}</table:table-row>`,
+    )
+    if (chunk) this.rowChunks.push(chunk)
   }
 
   /**
@@ -144,7 +156,7 @@ export class OdsStreamWriter {
     // mimetype MUST be first and MUST be stored uncompressed.
     zip.add("mimetype", encoder.encode(MIMETYPE), { compress: false })
     zip.add("META-INF/manifest.xml", encoder.encode(writeManifestXml()))
-    zip.add("content.xml", encoder.encode(this.contentXml()))
+    zip.add("content.xml", this.contentXml())
     zip.add("meta.xml", encoder.encode(writeMetaXml(this.properties)))
     zip.add("styles.xml", encoder.encode(writeStylesXml()))
     zip.add("settings.xml", encoder.encode(writeSettingsXml()))
@@ -175,9 +187,14 @@ export class OdsStreamWriter {
    * everything the rows produced, and ODF requires it before the body.
    * Data styles come before the cell styles that reference them.
    */
-  private contentXml(): string {
+  private contentXml(): Uint8Array[] {
+    const rest = this.chunker.flush()
+    if (rest) this.rowChunks.push(rest)
+
     const columnElements: string[] = []
-    const count = Math.max(this.maxCols, this.columns?.length ?? 0)
+    // ODF requires both a column and a row once a table has either.
+    const used = this.maxCols > 0 || this.rowCount > 0 || !!this.columns?.length
+    const count = Math.max(this.maxCols, this.columns?.length ?? 0, used ? 1 : 0)
     for (let i = 0; i < count; i++) {
       const width = this.columns?.[i]?.width
       columnElements.push(
@@ -189,15 +206,10 @@ export class OdsStreamWriter {
       )
     }
 
-    const table = xmlElement("table:table", { "table:name": this.sheetName }, [
-      ...columnElements,
-      ...this.rowFragments,
-    ])
-    const body = xmlElement(
-      "office:body",
-      undefined,
-      xmlElement("office:spreadsheet", undefined, table),
-    )
+    if (used && !this.rowCount) {
+      columnElements.push("<table:table-row><table:table-cell/></table:table-row>")
+    }
+    const open = xmlSelfClose("table:table", { "table:name": this.sheetName })
 
     const styleParts = [
       ...this.collector.dataStyleElements.values(),
@@ -206,12 +218,20 @@ export class OdsStreamWriter {
       ...this.columnStyles.values(),
     ]
 
-    return xmlDocumentContent([
-      xmlSelfClose("office:scripts"),
-      xmlElement("office:font-face-decls", undefined, ""),
-      xmlElement("office:automatic-styles", undefined, styleParts.length > 0 ? styleParts : ""),
-      body,
-    ])
+    const head =
+      CONTENT_OPEN +
+      xmlSelfClose("office:scripts") +
+      xmlElement("office:font-face-decls", undefined, "") +
+      xmlElement("office:automatic-styles", undefined, styleParts.length > 0 ? styleParts : "") +
+      "<office:body><office:spreadsheet>"
+    const tail = "</office:spreadsheet></office:body></office:document-content>"
+
+    if (!used) return [encoder.encode(head + open + tail)]
+    return [
+      encoder.encode(head + open.slice(0, -2) + ">" + columnElements.join("")),
+      ...this.rowChunks,
+      encoder.encode("</table:table>" + tail),
+    ]
   }
 
   private columnStyles = new Map<string, string>()
@@ -220,13 +240,10 @@ export class OdsStreamWriter {
   private columnStyleName(index: number, width: number): string {
     const name = `co${index + 1}`
     if (!this.columnStyles.has(name)) {
-      // ODF column widths are a physical measure; the same
-      // 7px-per-character approximation the buffered writer uses.
-      const inches = (width * 7 + 5) / 96
       this.columnStyles.set(
         name,
         `<style:style style:name="${name}" style:family="table-column">` +
-          `<style:table-column-properties style:column-width="${inches.toFixed(4)}in"/>` +
+          `<style:table-column-properties style:column-width="${lengthFromChars(width)}"/>` +
           "</style:style>",
       )
     }
@@ -244,21 +261,15 @@ function isStyled(value: OdsIncrementalCell): value is OdsStyledCell {
   )
 }
 
-/** The `office:document-content` shell, with the namespaces ODF wants. */
-function xmlDocumentContent(children: string[]): string {
-  return (
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-    '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"' +
-    ' xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"' +
-    ' xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"' +
-    ' xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"' +
-    ' xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"' +
-    ' xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0"' +
-    ' xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"' +
-    ' xmlns:xlink="http://www.w3.org/1999/xlink"' +
-    ' xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2"' +
-    ' office:version="1.3">' +
-    children.join("") +
-    "</office:document-content>"
-  )
-}
+const CONTENT_OPEN =
+  '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+  '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"' +
+  ' xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"' +
+  ' xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"' +
+  ' xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"' +
+  ' xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"' +
+  ' xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0"' +
+  ' xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"' +
+  ' xmlns:xlink="http://www.w3.org/1999/xlink"' +
+  ' xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2"' +
+  ' office:version="1.3">'

@@ -56,6 +56,7 @@ describe("ODS Writer", () => {
     expect(zip.has("META-INF/manifest.xml")).toBe(true)
   })
 
+  // ODF 1.3 Part 2 §3.3 specifies position, storage method and absence of an extra field.
   it("writes mimetype as the first entry and uncompressed", async () => {
     const data = await writeOds({
       sheets: [{ name: "Sheet1", rows: [["test"]] }],
@@ -166,6 +167,7 @@ describe("ODS Writer", () => {
   })
 
   it("writes numeric cells correctly", async () => {
+    // ODF 1.3 Part 3 §19.388. Numeric cell values are stored in office:value.
     const data = await writeOds({
       sheets: [{ name: "Sheet1", rows: [[42, 3.14]] }],
     })
@@ -185,6 +187,7 @@ describe("ODS Writer", () => {
   })
 
   it("writes boolean cells with office:boolean-value attribute", async () => {
+    // ODF 1.3 Part 3 §19.371. Boolean cells store their value in office:boolean-value.
     const data = await writeOds({
       sheets: [{ name: "Sheet1", rows: [[true, false]] }],
     })
@@ -214,6 +217,7 @@ describe("ODS Writer", () => {
   })
 
   it("writes date cells with office:date-value attribute in ISO 8601 format", async () => {
+    // ODF 1.3 Part 3 §19.374. office:date-value accepts a date or a date-time.
     // Use UTC date to ensure consistent behavior across timezones
     const date = new Date(Date.UTC(2026, 2, 24, 10, 30, 0)) // March 24, 2026 10:30 UTC
     const data = await writeOds({
@@ -736,6 +740,7 @@ describe("ODS Reader", () => {
   })
 
   it("round-trips all cell types in one row", async () => {
+    // ODF 1.3 Part 3 §19.389. office:value-type identifies how to interpret each cell value.
     const date = new Date(2026, 2, 25)
     const written = await writeOds({
       sheets: [

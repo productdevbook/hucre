@@ -4,10 +4,10 @@
 import type { CellValue, SpreadsheetStreamWriter } from "../_types"
 import { InvalidArgumentError, ParseError } from "../errors"
 import { flattenValue, reviveDates, type FlattenOptions } from "./flatten"
+import { isoDate } from "../_iso"
 import { unflattenRow } from "./unflatten"
 
 const TEXT_ENCODER = new TextEncoder()
-const TEXT_DECODER = new TextDecoder("utf-8")
 
 /**
  * Constructor options for {@link NdjsonStreamWriter}.
@@ -178,6 +178,8 @@ export async function* streamNdjsonRows<
   options?: NdjsonStreamReadOptions,
 ): AsyncGenerator<T, void, undefined> {
   const reader = stream.getReader()
+  // A streaming decoder holds partial characters, so each stream needs its own.
+  const decoder = new TextDecoder()
   let buffer = ""
   let lineNumber = 0
 
@@ -204,22 +206,24 @@ export async function* streamNdjsonRows<
   try {
     while (true) {
       const { value, done } = await reader.read()
-      if (value) {
-        buffer += TEXT_DECODER.decode(value, { stream: true })
-      }
+      // Search only the new text: rescanning a long unfinished line is quadratic.
+      const text = value ? decoder.decode(value, { stream: true }) : ""
+      let start = 0
       let newlineIdx: number
-      while ((newlineIdx = buffer.indexOf("\n")) !== -1) {
-        const line = buffer.slice(0, newlineIdx).replace(/\r$/, "")
-        buffer = buffer.slice(newlineIdx + 1)
+      while ((newlineIdx = text.indexOf("\n", start)) !== -1) {
+        const line = (buffer + text.slice(start, newlineIdx)).replace(/\r$/, "")
+        buffer = ""
+        start = newlineIdx + 1
         lineNumber++
         if (line.trim() === "") continue
         const parsed = tryParseLine(line, lineNumber, options?.onError)
         if (parsed === SKIP) continue
         yield emit(parsed)
       }
+      buffer += text.slice(start)
       if (done) {
         // Flush trailing partial line (no newline)
-        buffer += TEXT_DECODER.decode()
+        buffer += decoder.decode()
         const trailing = buffer.trim()
         if (trailing !== "") {
           lineNumber++
@@ -316,6 +320,16 @@ export function writeNdjsonStream(
   })
 }
 
+const { toJSON, toISOString, valueOf, [Symbol.toPrimitive]: toPrimitive } = Date.prototype
+
+function plainDate(value: CellValue): boolean {
+  return (
+    value instanceof Date &&
+    Object.getPrototypeOf(value) === Date.prototype &&
+    Reflect.ownKeys(value).length === 0
+  )
+}
+
 /** Serialize rows into ~64 KB encoded chunks, pulling lazily. */
 async function* ndjsonStreamChunks(
   rows: AsyncIterable<NdjsonStreamRow> | Iterable<NdjsonStreamRow>,
@@ -329,6 +343,7 @@ async function* ndjsonStreamChunks(
   const CHUNK_BYTES = 64 * 1024
   let pending: string[] = []
   let pendingBytes = 0
+  const dateKeys: string[] = []
 
   for await (const row of rows) {
     let object: Record<string, CellValue>
@@ -341,7 +356,30 @@ async function* ndjsonStreamChunks(
         )
       }
       object = {}
-      for (let i = 0; i < columns.length; i++) object[columns[i]!] = row[i] ?? null
+      dateKeys.length = 0
+      for (let i = 0; i < columns.length; i++) {
+        const key = columns[i]!
+        const value = row[i] ?? null
+        object[key] = value
+        if (value !== null && typeof value === "object") dateKeys.push(key)
+      }
+      // A custom serializer can mutate a later date, so leave that entire row to JSON.stringify.
+      if (
+        !unflatten &&
+        dateKeys.length &&
+        Date.prototype.toJSON === toJSON &&
+        Date.prototype.toISOString === toISOString &&
+        Date.prototype.valueOf === valueOf &&
+        Date.prototype[Symbol.toPrimitive] === toPrimitive &&
+        Object.getPrototypeOf(object) === Object.prototype &&
+        dateKeys.every((key) => plainDate(object[key]))
+      ) {
+        for (const key of dateKeys) {
+          const value = object[key]
+          if (!(value instanceof Date)) continue
+          object[key] = Number.isNaN(value.valueOf()) ? null : isoDate(value)
+        }
+      }
     } else {
       object = row
     }

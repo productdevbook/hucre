@@ -3,6 +3,7 @@ import { ZipReader } from "../src/zip/reader"
 import { ZipWriter } from "../src/zip/writer"
 import { parseXml } from "../src/xml/parser"
 import { writeXlsx } from "../src/xlsx/writer"
+import { openXlsx, saveXlsx } from "../src/xlsx/roundtrip"
 import { readXlsx } from "../src/xlsx/reader"
 import { writeComments } from "../src/xlsx/comments-writer"
 import { parseComments } from "../src/xlsx/comments-reader"
@@ -115,6 +116,25 @@ describe("writeComments", () => {
     expect(result!.vmlXml).toContain("shapetype")
     expect(result!.vmlXml).toContain("ClientData")
     expect(result!.vmlXml).toContain('ObjectType="Note"')
+  })
+
+  // ISO/IEC 29500-1 (1st ed.) §14.4.2.3 uses zero-based anchor coordinates.
+  it("keeps VML comment boxes inside the worksheet without moving their target cells", () => {
+    for (const [row, col, top, left, ref] of [
+      [0, 0, 0, 1, "A1"],
+      [1048575, 16383, 1048571, 16381, "XFD1048576"],
+      [0, 16383, 0, 16381, "XFD1"],
+      [1048575, 0, 1048571, 1, "A1048576"],
+    ] as const) {
+      const result = writeComments(new Map([[`${row},${col}`, { comment: { text: "Note" } }]]), 0)!
+      expect(result.commentsXml).toContain(`ref="${ref}"`)
+      expect(result.vmlXml).toContain(`<x:Row>${row}</x:Row>`)
+      expect(result.vmlXml).toContain(`<x:Column>${col}</x:Column>`)
+      expect(result.vmlXml).toContain(
+        `<x:Anchor>${left},15,${top},2,${left + 2},31,${top + 4},4</x:Anchor>`,
+      )
+      expect(result.vmlXml).toContain(`margin-left:${left * 48}pt;margin-top:${top * 15}pt`)
+    }
   })
 
   it("generates VML with correct positions for multiple comments", () => {
@@ -741,4 +761,42 @@ describe("XLSX comment round-trip", () => {
     expect(cell!.comment).toBeDefined()
     expect(cell!.comment!.text).toBe("This cell has both")
   })
+})
+
+it("escapes literal OOXML sequences once in comment authors, plain text and runs", async () => {
+  const author = "_x0041_ & B"
+  const plain = { author, text: "_x0041_" }
+  const rich = {
+    author,
+    text: "_x0041_!",
+    richText: [{ text: "_x0041_", font: { bold: true } }, { text: "!" }],
+  }
+  const cells = new Map([
+    ["0,0", { comment: plain }],
+    ["1,0", { comment: rich }],
+  ])
+  const bytes = await writeXlsx({ sheets: [{ name: "S", rows: [[1], [2]], cells }] })
+  for (const data of [bytes, await saveXlsx(await openXlsx(bytes))]) {
+    const xml = await extractXml(data, "xl/comments1.xml")
+    expect(xml.match(/_x005F_x0041_/g)).toHaveLength(3)
+    const sheet = (await readXlsx(data)).sheets[0]
+    expect(sheet.cells!.get("0,0")!.comment).toEqual(plain)
+    expect(sheet.cells!.get("1,0")!.comment).toEqual(rich)
+  }
+})
+
+it("decodes escaped authors and preserves formatting across prefixed comment records", () => {
+  const xml = `<x:comments xmlns:x="urn:test"><x:authors><x:author>_x005F_x0041_</x:author></x:authors>
+    <x:commentList><x:comment ref="A1" authorId="0"><x:text>
+    <x:r><x:rPr><x:i/></x:rPr><x:t>A&amp;B</x:t></x:r><x:r><x:t>!</x:t></x:r>
+    <x:rPh><x:t>ignored</x:t></x:rPh></x:text></x:comment>
+    <x:comment ref="A2"><x:text><x:t>_x0041_</x:t></x:text></x:comment></x:commentList></x:comments>`
+  expect([...parseComments(xml).values()]).toEqual([
+    {
+      author: "_x0041_",
+      text: "A&B!",
+      richText: [{ text: "A&B", font: { italic: true } }, { text: "!" }],
+    },
+    { text: "A" },
+  ])
 })
