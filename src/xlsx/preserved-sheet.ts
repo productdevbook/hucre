@@ -2,7 +2,7 @@
 import type { Chart, Sheet, SheetChart } from "../_types"
 import { xmlEscapeAttr } from "../xml/writer"
 import { parseSax, parseXml, type XmlElement } from "../xml/parser"
-import { childElements, useRelationshipsPrefix } from "../xml/tree"
+import { allElements as all, childElements, cloneXml, useRelationshipsPrefix } from "../xml/tree"
 import { cloneChart } from "./chart-clone"
 import {
   dirname,
@@ -85,20 +85,6 @@ const worksheetOrder = [
 const sparklines = "{05C60535-1F16-4FD2-B633-F4F36F0B64E0}"
 const ruleLink = "{B025F937-C7B1-47D3-B67F-A62EFF666E3E}"
 const x14 = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"
-
-/** The element and everything under it, in document order. */
-function all(root: Node): Node[] {
-  const found: Node[] = []
-  const pending = [root]
-  for (let el; (el = pending.pop());) {
-    found.push(el)
-    for (let i = el.children.length - 1; i >= 0; i--) {
-      const child = el.children[i]
-      if (typeof child !== "string") pending.push(child)
-    }
-  }
-  return found
-}
 
 const localName = (el: Node) => el.tag.slice(el.tag.indexOf(":") + 1)
 
@@ -346,24 +332,49 @@ function reserveBlocks(plan: SheetPlan, xml: string): number[] {
   return data
 }
 
+/** Excel writes HTML into VML, unclosed `<br>` included. */
+function parseVml(xml: string): Node | undefined {
+  const top: Node = { tag: "", attrs: {}, children: [] }
+  const open = [top]
+  const counts = new Map<string, number>()
+  try {
+    parseSax(xml, {
+      onOpenTag(tag, attrs) {
+        const node: Node = { tag, attrs, children: [] }
+        open.at(-1)!.children.push(node)
+        if (/^(?:br|hr|img)$/i.test(tag)) return
+        open.push(node)
+        counts.set(tag, (counts.get(tag) ?? 0) + 1)
+      },
+      onText(text) {
+        open.at(-1)!.children.push(text)
+      },
+      onCloseTag(tag) {
+        // A closing tag nothing opened is ignored; one further out closes what is inside it.
+        if (!counts.get(tag)) return
+        for (let node; (node = open.pop());) {
+          counts.set(node.tag, counts.get(node.tag)! - 1)
+          if (node.tag === tag) break
+        }
+      },
+    })
+  } catch {
+    // An unterminated construct: the part can only be kept as text.
+    return undefined
+  }
+  return top.children.find((child) => typeof child !== "string")
+}
+
 /** A preserved VML drawing and the media it shows, under a name no comment drawing uses. */
 function planVml(plan: SheetPlan, path: string) {
   const base = dirname(path)
   const links = relationshipsOf(plan.entries, path).map((rel) => relationshipFor(rel, rel.id, base))
   const bytes = plan.entries.get(path)!
   const xml = decoder.decode(bytes)
-  let root: XmlElement | undefined
-  try {
-    const parsed = parseXml(xml)
-    writeXml(parsed)
-    root = parsed
-  } catch {
-    // Excel's legacy VML can hold unclosed HTML tags; it is then only copied.
-  }
   return {
     bytes,
     xml,
-    root,
+    root: parseVml(xml),
     keep() {
       for (const target of internalTargets(plan.entries, path)) plan.keep.add(target)
     },
@@ -409,7 +420,6 @@ export function planSheet(
   const fragments: OpenedSheet["fragments"] = []
   const headers: { rel: Relationship; to: string }[] = []
   let controls: ReturnType<typeof planVml> | undefined
-  let unshaped = false
   const resolved = opened.fragments.flatMap((fragment) => {
     const refs = all(fragment.node).flatMap((el) =>
       Object.keys(el.attrs)
@@ -426,20 +436,13 @@ export function planSheet(
     const wanted = vml.root
       ? all(vml.root).some((el) => localName(el) === "shape" && !isNote(el))
       : opened.fragments.some((f) => f.name === "controls" || f.name === "oleObjects")
-    // Comment shapes cannot be merged into VML that cannot be edited.
-    unshaped = wanted && !vml.root && entry.result.hasComments
-    if (wanted && !unshaped) {
+    if (wanted) {
       controls = vml
       vml.keep()
     }
   }
   for (const { fragment, refs } of resolved) {
     if (fragment.name === "legacyDrawing") continue
-    if (unshaped && (fragment.name === "controls" || fragment.name === "oleObjects")) {
-      for (const rel of refs)
-        if (rel.targetMode !== "External") plan.drop.add(resolvePath(dir, rel.target))
-      continue
-    }
     if (fragment.name === "legacyDrawingHF") {
       const vml = planVml(plan, resolvePath(dir, refs[0].target))
       const to = `xl/drawings/vmlDrawingHF${entry.number}.vml`
@@ -469,31 +472,42 @@ export function planSheet(
       vml.link(pkg, to)
       const { root } = vml
       const comments = entry.comments
-      if (!root) {
+      const shapes = root ? all(root).filter((el) => localName(el) === "shape") : []
+      // Nothing to add or remove: the original bytes stand.
+      if (!comments && !shapes.some(isNote)) {
         pkg.zip.add(to, vml.bytes)
         return
       }
-      for (const el of all(root))
-        el.children = el.children.filter(
-          (c) => typeof c === "string" || localName(c) !== "shape" || !isNote(c),
-        )
+      if (root)
+        for (const el of all(root))
+          el.children = el.children.filter(
+            (c) => typeof c === "string" || localName(c) !== "shape" || !isNote(c),
+          )
       if (!comments) {
-        addXml(pkg.zip, to, writeXml(root))
+        addXml(pkg.zip, to, writeXml(root!))
         return
       }
       const generated = moveComments(plan, comments.vmlXml, own)
       const namespaces = Object.entries(generated.attrs)
-      const present = all(root)
+      const present = root ? all(root) : []
       const data = all(generated).find((el) => localName(el) === "idmap")!.attrs.data
       for (const el of present) if (localName(el) === "idmap") el.attrs.data = data
-      for (const el of childElements(generated)) {
-        if (localName(el) === "shapetype" && present.some((p) => p.attrs.id === el.attrs.id))
-          continue
-        if (localName(el) !== "shape" && localName(el) !== "shapetype") continue
-        Object.assign(el.attrs, Object.fromEntries(namespaces))
-        root.children.push(el)
+      const added = childElements(generated).filter((el) =>
+        localName(el) === "shapetype"
+          ? !present.some((p) => p.attrs.id === el.attrs.id)
+          : localName(el) === "shape",
+      )
+      for (const el of added) Object.assign(el.attrs, Object.fromEntries(namespaces))
+      let vmlXml: string
+      if (root) {
+        root.children = root.children.concat(added)
+        vmlXml = writeXml(root)
+      } else {
+        const at = vml.xml.lastIndexOf("</xml>")
+        const end = at < 0 ? vml.xml.length : at
+        vmlXml = vml.xml.slice(0, end) + added.map(writeXml).join("") + vml.xml.slice(end)
       }
-      entry.comments = { ...comments, vmlXml: writeXml(root) }
+      entry.comments = { ...comments, vmlXml }
       plan.merged.add(entry)
     })
   }
@@ -511,7 +525,7 @@ export function planSheet(
     }
     for (const rel of queries) link(rel, targetOf(dir, rel))
     const inserts = fragments.map(({ name, node }) => {
-      const copy = structuredClone(node)
+      const copy = cloneXml(node)
       relink(copy, (id) => {
         const rel = byId.get(id)!
         const header = headers.find((h) => h.rel === rel)
@@ -618,7 +632,7 @@ function splice(
         list = { name: "extLst", node: { tag: "extLst", attrs: {}, children: [] } }
         items.push(list)
       }
-      list.node.children.push(...extensions)
+      list.node.children = list.node.children.concat(extensions)
       continue
     }
     const order = worksheetOrder.indexOf(insert.name)

@@ -113,14 +113,62 @@ describe("preserved XML is read as XML", () => {
     expect(map.get("xl/worksheets/sheet1.xml")).toContain("<control ")
   })
 
-  it("drops controls whose VML cannot take the sheet's comments", async () => {
-    const source = await edit(await objectsWorkbook(), "xl/drawings/vmlDrawing9.vml", unclosed)
+  it.each([
+    ["an unclosed <br>", unclosed],
+    ["an unterminated tag", (x: string) => x.replace("</xml>", "</xml><font")],
+  ])("keeps controls beside comments when their VML has %s", async (_, change) => {
+    const source = await edit(await objectsWorkbook(), "xl/drawings/vmlDrawing9.vml", change)
     const out = await saveXlsx(await openXlsx(source))
     await validatePackage(out)
-    const xml = (await parts(out)).get("xl/worksheets/sheet1.xml")!
-    expect(xml).not.toMatch(/<control |<oleObject /)
+    const map = await parts(out)
+    const xml = map.get("xl/worksheets/sheet1.xml")!
+    expect(xml).toContain("<control ")
+    expect(xml).toContain("<oleObject ")
+    expect(map.has("xl/activeX/activeX1.bin")).toBe(true)
+    expect(map.has("xl/embeddings/oleObject1.bin")).toBe(true)
+    const vml = map.get("xl/drawings/vmlDrawing1.vml")!
+    expect(vml).toContain('ObjectType="Button"')
+    expect(vml).toContain('ObjectType="Note"')
+    if (change === unclosed) expect(vml).toContain("<br/></font>")
     expect((await readXlsx(out)).sheets[0].cells?.get("0,0")?.comment?.text).toBe("note")
   })
+
+  async function withDrawing(change: (xml: string) => string) {
+    return edit(await drawingSource(), drawing, change)
+  }
+
+  it("reads a drawing that declares many prefixes in linear time", async () => {
+    const declarations = Array.from({ length: 20_000 }, (_, i) => ` xmlns:p${i}="u"`).join("")
+    const source = await withDrawing((x) => x.replace("<xdr:wsDr", "<xdr:wsDr" + declarations))
+    const started = performance.now()
+    await readXlsx(source)
+    expect(performance.now() - started).toBeLessThan(5000)
+  })
+
+  it("reads and saves a deeply nested drawing and worksheet", async () => {
+    const nested = "<a>".repeat(20_000) + "</a>".repeat(20_000)
+    const source = await edit(
+      await withDrawing((x) => x.replace("</xdr:wsDr>", nested + "</xdr:wsDr>")),
+      "xl/worksheets/sheet1.xml",
+      (x) =>
+        x.replace("</worksheet>", `<extLst><ext uri="{a}">${nested}</ext></extLst></worksheet>`),
+    )
+    await readXlsx(source)
+    const book = await openXlsx(source)
+    ;(book.sheets[0].charts as unknown as SheetChart[]).push(added)
+    await validatePackage(await saveXlsx(book))
+  })
+
+  it("saves 200,000 worksheet extensions", async () => {
+    const source = await edit(await drawingSource(), "xl/worksheets/sheet1.xml", (x) =>
+      x.replace(
+        "</worksheet>",
+        `<extLst>${'<ext uri="{a}"/>'.repeat(200_000)}</extLst></worksheet>`,
+      ),
+    )
+    const out = await saveXlsx(await openXlsx(source))
+    expect((await parts(out)).get("xl/worksheets/sheet1.xml")!.split("<ext ")).toHaveLength(200_001)
+  }, 60_000)
 
   it("keeps linked objects of an encrypted workbook", async () => {
     const source = await encryptAgile(await objectsWorkbook(), "secret", { spinCount: 1000 })
