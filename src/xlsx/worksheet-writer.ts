@@ -64,19 +64,16 @@ export interface HyperlinkRelationship {
 }
 
 export interface WorksheetResult {
-  xml: string
-  /** The same document as UTF-8 pieces, when rows were encoded as produced. */
-  xmlParts?: Uint8Array[]
   /**
-   * Character offset in {@link xml} where a `<drawing>` element belongs.
-   *
-   * The roundtrip has to insert one for a drawing it preserves rather
-   * than generates, and the worksheet body is serialized before the rId
-   * is known. This is the writer saying where, exactly, instead of the
-   * caller searching the finished string for a tag to sit in front of.
-   * See #474.
+   * The document as UTF-8 pieces. The last one starts where a `<drawing>`
+   * element belongs, for a drawing the roundtrip preserves and only knows
+   * the rId of afterwards. See #474.
    */
-  drawingInsertOffset: number
+  xmlParts: Uint8Array[]
+  /** {@link xmlParts} as one string, decoded on each read. */
+  readonly xml: string
+  /** Character offset in {@link xml} of the `<drawing>` slot. */
+  readonly drawingInsertOffset: number
   hyperlinkRelationships: HyperlinkRelationship[]
   /** The rId used for the drawing reference (if sheet has images) */
   drawingRId: string | null
@@ -104,6 +101,11 @@ export interface WorksheetResult {
 }
 
 const encoder = /* @__PURE__ */ new TextEncoder()
+
+function decodeParts(parts: Uint8Array[]): string {
+  const decoder = new TextDecoder()
+  return parts.map((part) => decoder.decode(part)).join("")
+}
 
 const NS_SPREADSHEET = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 const NS_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -440,10 +442,7 @@ export function encodeSharedStrings(sharedStrings: SharedStringsCollector): Uint
 }
 
 export function writeSharedStringsXml(sharedStrings: SharedStringsCollector): string {
-  const decoder = new TextDecoder()
-  return encodeSharedStrings(sharedStrings)
-    .map((chunk) => decoder.decode(chunk))
-    .join("")
+  return decodeParts(encodeSharedStrings(sharedStrings))
 }
 
 /**
@@ -477,7 +476,6 @@ export function writeWorksheetXml(
     baseColWidth?: number
     restoreViews: (attrs: Record<string, string | number>, pane: string[]) => string[]
   },
-  encodeRows?: boolean,
 ): WorksheetResult {
   const is1904 = dateSystem === "1904"
 
@@ -619,8 +617,8 @@ export function writeWorksheetXml(
   let hasDynamicArray = false
   const hyperlinks = createHyperlinkCollector()
   let rowCount = 0
-  // Rows encoded as they are produced die young; `xml` is then left empty.
-  const chunker = encodeRows ? new XmlChunker() : undefined
+  // Rows are encoded as they are produced, so their strings die young.
+  const chunker = new XmlChunker()
   const rowChunks: Uint8Array[] = []
   let hasRows = false
   for (const { index: r, row } of rows) {
@@ -644,12 +642,10 @@ export function writeWorksheetXml(
     const xml = finishRow(r, def, styles, cells)
     if (!xml) continue
     hasRows = true
-    if (chunker) {
-      const chunk = chunker.push(xml)
-      if (chunk) rowChunks.push(chunk)
-    } else parts.push(xml)
+    const chunk = chunker.push(xml)
+    if (chunk) rowChunks.push(chunk)
   }
-  const lastChunk = chunker?.flush()
+  const lastChunk = chunker.flush()
   if (lastChunk) rowChunks.push(lastChunk)
   if (rowCount > 0 || maxCols > 0) {
     parts[dimensionIndex] = xmlSelfClose("dimension", {
@@ -848,18 +844,22 @@ export function writeWorksheetXml(
   }
 
   parts.push("</worksheet>")
-  // All placeholders have been filled. Count characters through the drawing
-  // slot without joining and searching the entire worksheet a second time.
-  let drawingInsertOffset = 0
-  for (let i = 0; i < drawingSlot; i++) drawingInsertOffset += parts[i].length
+  // The last piece starts at the drawing slot, so a preserved drawing goes in
+  // front of it without touching the encoded bytes.
+  const xmlParts = [
+    encoder.encode(parts.slice(0, headLength).join("")),
+    ...rowChunks,
+    encoder.encode(parts.slice(headLength, drawingSlot).join("")),
+    encoder.encode(parts.slice(drawingSlot).join("")),
+  ]
   return {
-    xml: chunker ? "" : parts.join(""),
-    xmlParts: chunker && [
-      encoder.encode(parts.slice(0, headLength).join("")),
-      ...rowChunks,
-      encoder.encode(parts.slice(headLength).join("")),
-    ],
-    drawingInsertOffset: chunker ? -1 : drawingInsertOffset,
+    xmlParts,
+    get xml() {
+      return decodeParts(xmlParts)
+    },
+    get drawingInsertOffset() {
+      return decodeParts(xmlParts.slice(0, -1)).length
+    },
     hyperlinkRelationships,
     drawingRId,
     legacyDrawingRId,

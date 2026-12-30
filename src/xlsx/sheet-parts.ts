@@ -12,6 +12,8 @@ import { relsPathFor } from "./relationships"
 import * as part from "./package-parts"
 import { addXml, OFFICE_RELS, relationship, relationshipsXml } from "./package-parts"
 
+const encoder = /* @__PURE__ */ new TextEncoder()
+
 export interface SavedSheetLinks {
   slicers: string[]
   timelines: string[]
@@ -116,9 +118,14 @@ function sheetRelationships(entry: SheetParts): string[] {
   return links
 }
 
-function restoreSheetLinks(entry: SheetParts, saved: SavedSheetLinks, links: string[]): string {
+function restoreSheetLinks(
+  entry: SheetParts,
+  saved: SavedSheetLinks,
+  links: string[],
+): Uint8Array[] {
   const { result, drawing } = entry
-  let xml = result.xml
+  let xmlParts = result.xmlParts
+  let drawingId: string | undefined
   // Worksheet IDs are consecutive, even though picture and table links are emitted out of order.
   function add(type: string, target: string) {
     const id = `rId${links.length + 1}`
@@ -131,20 +138,23 @@ function restoreSheetLinks(entry: SheetParts, saved: SavedSheetLinks, links: str
     add("http://schemas.microsoft.com/office/2011/relationships/timeline", target)
   if (!result.drawingRId) {
     const target = drawing ? "../" + drawing.path.slice(3) : saved.drawingTarget
-    if (target) {
-      const id = add(OFFICE_RELS + "/drawing", target)
-      const at = result.drawingInsertOffset
-      xml = `${xml.slice(0, at)}<drawing r:id="${id}"/>${xml.slice(at)}`
-    }
+    if (target) drawingId = add(OFFICE_RELS + "/drawing", target)
   }
   if (saved.threaded)
     add("http://schemas.microsoft.com/office/2017/10/relationships/threadedComment", saved.threaded)
+  // The writer ends a piece at the drawing slot; `<pageSetup>` is in the one before it.
   if (saved.printer) {
     const id = add(OFFICE_RELS + "/printerSettings", saved.printer)
-    xml = xml.replace("<pageSetup ", `<pageSetup r:id="${id}" `)
+    const xml = new TextDecoder().decode(xmlParts.at(-2))
+    xmlParts = xmlParts.with(
+      -2,
+      encoder.encode(xml.replace("<pageSetup ", `<pageSetup r:id="${id}" `)),
+    )
   }
+  if (drawingId)
+    xmlParts = xmlParts.toSpliced(-1, 0, encoder.encode(`<drawing r:id="${drawingId}"/>`))
   for (const target of saved.pivots) add(OFFICE_RELS + "/pivotTable", target)
-  return xml
+  return xmlParts
 }
 
 function addDrawing(zip: ZipWriter, { path, body, charts }: DrawingParts): void {
@@ -162,10 +172,11 @@ export function addSheetParts(zip: ZipWriter, entry: SheetParts): void {
   const { sheet, number, result, saved, background, drawing, comments } = entry
   const path = part.worksheetPath(number)
   const links = sheetRelationships(entry)
-  const xml = saved && restoreSheetLinks(entry, saved, links)
-  if (result.xmlParts) zip.add(path, result.xmlParts)
+  const restored = saved && restoreSheetLinks(entry, saved, links)
+  if (!saved) zip.add(path, result.xmlParts)
   if (links.length) addXml(zip, relsPathFor(path), relationshipsXml(links))
-  if (xml !== undefined) addXml(zip, path, xml)
+  // A saved package has always listed the sheet after its relationships.
+  if (restored) zip.add(path, restored)
   if (!saved && drawing) addDrawing(zip, drawing)
   if (background && result.pictureRId && sheet.backgroundImage)
     zip.add(background, sheet.backgroundImage, { compress: false })

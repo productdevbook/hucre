@@ -66,7 +66,6 @@ export function preparePackage(
       options.stringMode === "inline",
       nextPivot,
       saved?.sheetView(i),
-      !saved,
     )
     nextTable += result.tables.length
     nextPivot += result.pivotTables.length

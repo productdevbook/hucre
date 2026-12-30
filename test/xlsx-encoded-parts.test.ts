@@ -13,28 +13,18 @@ function decode(parts: Uint8Array[]): string {
   return parts.map((part) => decoder.decode(part, { stream: true })).join("") + decoder.decode()
 }
 
-it.each([0, 1, 3000])("encodes a worksheet of %i rows as the same document", (count) => {
+it.each([0, 1, 3000])("encodes a worksheet of %i rows in pieces", (count) => {
   const sheet: WriteSheet = {
     name: "S",
     rows: Array.from({ length: count }, (_, i) => [`İ 東京 ${i}`, i, new Date(0)]),
     merges: ["A1:B1"],
   }
-  const plain = writeWorksheetXml(sheet, createStylesCollector(), createSharedStrings())
-  const encoded = writeWorksheetXml(
-    sheet,
-    createStylesCollector(),
-    createSharedStrings(),
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    true,
-  )
+  const result = writeWorksheetXml(sheet, createStylesCollector(), createSharedStrings())
 
-  expect(encoded.xml).toBe("")
-  expect(decode(encoded.xmlParts!)).toBe(plain.xml)
-  if (count > 1000) expect(encoded.xmlParts!.length).toBeGreaterThan(3)
+  expect(decode(result.xmlParts)).toBe(result.xml)
+  expect(result.xml.match(/<row /g)?.length ?? 0).toBe(count)
+  expect(decode(result.xmlParts.slice(-1))).toBe("</worksheet>")
+  if (count > 1000) expect(result.xmlParts.length).toBeGreaterThan(4)
 })
 
 it("encodes shared strings in pieces as the same document", () => {
