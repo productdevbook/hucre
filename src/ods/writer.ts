@@ -241,7 +241,12 @@ function cellTextP(
 
   let content = runs && runs.length > 0 ? richTextSpans(runs, collector) : odsEscape(display)
   if (hyperlink) {
-    const anchor = hyperlink.display !== undefined ? odsEscape(hyperlink.display) : content
+    // A display that only repeats the runs must not flatten them.
+    const { display: shown } = hyperlink
+    const anchor =
+      shown === undefined || shown === runs?.map((run) => run.text).join("")
+        ? content
+        : odsEscape(shown)
     content = xmlElement(
       "text:a",
       { "xlink:href": dropIllegalXmlChars(hyperlink.target), "xlink:type": "simple" },

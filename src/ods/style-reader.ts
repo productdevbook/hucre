@@ -2,6 +2,7 @@
 // and table properties that are layout rather than cell format.
 
 import type { BorderSide, BorderLineStyle, CellStyle, FontStyle, Sheet } from "../_types"
+import { cloneFont } from "../_style"
 import type { XmlElement } from "../xml/parser"
 import { MAX_COL_INDEX, MAX_REPEAT_COUNT, MAX_ROW_INDEX } from "../limits"
 import { charsFromLength, pointsFromLength } from "./units"
@@ -23,7 +24,7 @@ function directText(el: XmlElement): string {
 
 // ── Cell styles ─────────────────────────────────────────────────────
 
-type Attrs = Record<string, string>
+export type Attrs = Record<string, string>
 
 /** Attributes accumulated down a parent chain, child over parent. */
 export interface Resolved {
@@ -195,10 +196,15 @@ function toCellStyle(
  * styles in content.xml win over common styles of the same name, but a
  * parent is always a common style (ODF 1.3 §19.510).
  */
-export function parseCellStyles(
-  doc: XmlElement,
-  stylesDoc: XmlElement | undefined,
-): Map<string, CellStyle> {
+export interface ParsedStyles {
+  cells: Map<string, CellStyle>
+  /** The text properties of a span, over those of the spans around it. */
+  span: (outer: Attrs | undefined, name: string | undefined) => Attrs | undefined
+  /** A run's font as XLSX holds it: complete, the cell's with the span's over it. */
+  runFont: (base: FontStyle | undefined, attrs: Attrs) => FontStyle
+}
+
+export function parseCellStyles(doc: XmlElement, stylesDoc: XmlElement | undefined): ParsedStyles {
   const faces = new Map<string, string>()
   for (const root of [stylesDoc, doc]) {
     for (const face of elements(root && findChild(root, "font-face-decls"))) {
@@ -210,36 +216,68 @@ export function parseCellStyles(
   const common = elements(stylesDoc && findChild(stylesDoc, "styles"))
   const automatic = elements(findChild(doc, "automatic-styles"))
   const numberFormats = parseDataStyles(common.concat(automatic))
-  const cellStyles = (list: XmlElement[]) => {
+  const inFamily = (list: XmlElement[], family: string) => {
     const out = new Map<string, XmlElement>()
     for (const el of list) {
       const name = el.attrs["style:name"]
-      if (name && el.local === "style" && el.attrs["style:family"] === "table-cell") {
+      if (name && el.local === "style" && el.attrs["style:family"] === family) {
         out.set(name, el)
       }
     }
     return out
   }
-  const parents = cellStyles(common)
-  const named = new Map([...parents, ...cellStyles(automatic)])
-
-  // Iterative, so a hostile chain cannot exhaust the stack, and each
-  // element is folded once. A cycle ends where it closes.
-  const resolved = new Map<XmlElement, Resolved>()
-  const out = new Map<string, CellStyle>()
-  for (const [name, el] of named) {
-    const chain = new Set<XmlElement>()
-    let at: XmlElement | undefined = el
-    while (at && !resolved.has(at) && !chain.has(at)) {
-      chain.add(at)
-      const parent: string | undefined = at.attrs["style:parent-style-name"]
-      at = parent === undefined ? undefined : (parents.get(parent) ?? named.get(parent))
+  const resolve = (family: string): Map<string, Resolved> => {
+    const parents = inFamily(common, family)
+    const named = new Map([...parents, ...inFamily(automatic, family)])
+    // Iterative, so a hostile chain cannot exhaust the stack, and each
+    // element is folded once. A cycle ends where it closes.
+    const resolved = new Map<XmlElement, Resolved>()
+    const out = new Map<string, Resolved>()
+    for (const [name, el] of named) {
+      const chain = new Set<XmlElement>()
+      let at: XmlElement | undefined = el
+      while (at && !resolved.has(at) && !chain.has(at)) {
+        chain.add(at)
+        const parent: string | undefined = at.attrs["style:parent-style-name"]
+        at = parent === undefined ? undefined : (parents.get(parent) ?? named.get(parent))
+      }
+      let value = at && resolved.get(at)
+      for (const link of [...chain].reverse()) {
+        resolved.set(link, (value = inheritStyle(value, link)))
+      }
+      out.set(name, resolved.get(el)!)
     }
-    let value = at && resolved.get(at)
-    for (const link of [...chain].reverse()) resolved.set(link, (value = inheritStyle(value, link)))
-    out.set(name, toCellStyle(resolved.get(el)!, faces, numberFormats))
+    return out
   }
-  return out
+
+  const cells = new Map<string, CellStyle>()
+  for (const [name, value] of resolve("table-cell")) {
+    cells.set(name, toCellStyle(value, faces, numberFormats))
+  }
+  let spans: Map<string, Resolved> | undefined
+  return {
+    cells,
+    span(outer, name) {
+      const own = name === undefined ? undefined : (spans ??= resolve("text")).get(name)?.text
+      if (!own || !Object.keys(own).length) return outer
+      const attrs = { ...outer, ...own }
+      // A percentage is relative to the size around it, which stays.
+      if (own["fo:font-size"]?.endsWith("%")) {
+        delete attrs["fo:font-size"]
+        Object.assign(attrs, outer?.["fo:font-size"] && { "fo:font-size": outer["fo:font-size"] })
+      }
+      return attrs
+    },
+    runFont(base, attrs) {
+      const font: FontStyle = base ? cloneFont(base) : {}
+      // A span can switch off what the cell switches on.
+      if (attrs["fo:font-weight"]) delete font.bold
+      if (attrs["fo:font-style"]) delete font.italic
+      if (attrs["style:text-underline-style"]) delete font.underline
+      if (attrs["style:text-line-through-style"]) delete font.strikethrough
+      return Object.assign(font, toFont(attrs, faces))
+    },
+  }
 }
 
 // ── Columns, rows and tables ────────────────────────────────────────

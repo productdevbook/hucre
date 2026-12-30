@@ -32,6 +32,8 @@ import {
   type LayoutFamily,
   type LayoutStyles,
   parseCellStyles,
+  type Attrs,
+  type ParsedStyles,
   parseLayoutStyles,
   readColumnDefaultStyles,
   readColumns,
@@ -83,21 +85,40 @@ function directText(el: XmlElement): string {
 interface CellText {
   text: string
   hyperlink?: Hyperlink
+  /** Collected only when a caller asks for rich text */
+  segments?: Segment[]
 }
+
+type Segment = [text: string, font: Attrs | undefined]
+
+// Repeated cells each get their own runs, so a small file could ask for billions.
+const MAX_REPEATED_RUNS = 1_000_000
 
 // Collect paragraphs and the first link in one traversal. The full value
 // includes text outside the link, while display contains only the anchor.
-function extractTextAndHyperlink(cell: XmlElement): CellText {
+function extractTextAndHyperlink(cell: XmlElement, span?: ParsedStyles["span"]): CellText {
   const result: CellText = { text: "" }
+  if (span) result.segments = []
   result.text = findChildren(cell, "p")
-    .map((p) => collectText(p, result))
+    .map((p, i) => {
+      if (i) result.segments?.push(["\n", undefined])
+      return collectText(p, result, span)
+    })
     .join("\n")
+  // Text with no font of its own is not rich.
+  if (!result.segments?.some(([, font]) => font)) delete result.segments
   return result
 }
 
-function collectText(el: XmlElement, result: CellText): string {
+function collectText(
+  el: XmlElement,
+  result: CellText,
+  span?: ParsedStyles["span"],
+  font?: Attrs,
+): string {
   let text = ""
   for (const child of el.children) {
+    const before = text.length
     if (typeof child === "string") {
       text += child
     } else {
@@ -118,11 +139,16 @@ function collectText(el: XmlElement, result: CellText): string {
         const target = local === "a" && child.attrs["xlink:href"]
         if (target && !result.hyperlink) {
           const link = (result.hyperlink = { target, display: "" })
-          link.display = collectText(child, result)
+          link.display = collectText(child, result, span, font)
           text += link.display
-        } else text += collectText(child, result)
+        } else {
+          const inner = local === "span" ? span?.(font, child.attrs["text:style-name"]) : undefined
+          text += collectText(child, result, span, inner ?? font)
+        }
+        continue
       }
     }
+    if (text.length > before) result.segments?.push([text.slice(before), font])
   }
   return text
 }
@@ -275,7 +301,9 @@ function parseContentXml(
 
   // Parse styles for use when readStyles is enabled
   const readStyles = options?.readStyles ?? false
-  const styleDefs = readStyles ? parseCellStyles(doc, stylesDoc) : new Map<string, CellStyle>()
+  const parsed = readStyles ? parseCellStyles(doc, stylesDoc) : undefined
+  const styleDefs = parsed?.cells ?? new Map<string, CellStyle>()
+  let repeatedRuns = 0
   const budget = layoutBudget()
 
   // Navigate: document-content > body > spreadsheet > table
@@ -352,6 +380,7 @@ function parseContentXml(
         style?: CellStyle | null
         formula?: string
         hyperlink?: Hyperlink
+        segments?: Segment[]
       }> = []
 
       // Total width before trimming trailing empty repeats.
@@ -370,7 +399,7 @@ function parseContentXml(
         if (local === "table-cell") {
           const colSpan = Number(child.attrs["table:number-columns-spanned"] ?? "1")
           const rowSpan = Number(child.attrs["table:number-rows-spanned"] ?? "1")
-          const { text, hyperlink } = extractTextAndHyperlink(child)
+          const { text, hyperlink, segments } = extractTextAndHyperlink(child, parsed?.span)
           const value = decodeOdsCell(child.attrs, text)
           // Resolve the column only if neither the cell nor row named a style.
           const styleName = child.attrs["table:style-name"] ?? rowStyle
@@ -384,6 +413,7 @@ function parseContentXml(
             style: styleName === undefined ? undefined : (styleDefs.get(styleName) ?? null),
             formula,
             hyperlink,
+            segments: formula === undefined && typeof value === "string" ? segments : undefined,
           })
         } else {
           cellEntries.push({ value: null, repeat, colSpan: 1, rowSpan: 1, style: null })
@@ -486,7 +516,7 @@ function parseContentXml(
 
             // Collect cell metadata (formulas, hyperlinks, styles)
             const style = entry.style === undefined ? defaults[col] : entry.style
-            if (entry.formula || entry.hyperlink || style) {
+            if (entry.formula || entry.hyperlink || entry.segments || style) {
               const cellData: Cell = {
                 value,
                 type: entry.formula
@@ -503,6 +533,17 @@ function parseContentXml(
                 cellData.hyperlink = { ...entry.hyperlink }
               }
               if (style) cellData.style = cloneCellStyle(style)
+              if (entry.segments) {
+                if (row > start || r) repeatedRuns += entry.segments.length
+                if (repeatedRuns > MAX_REPEATED_RUNS) {
+                  throw new ParseError(
+                    `Repeated cells expand to more than ${MAX_REPEATED_RUNS} rich text runs`,
+                  )
+                }
+                cellData.richText = entry.segments.map(([text, font]) =>
+                  font ? { text, font: parsed!.runFont(style?.font, font) } : { text },
+                )
+              }
 
               if (readStyles) recordOpenedValues(cellData, value)
               cells.set(`${row},${col}`, cellData)
