@@ -1101,7 +1101,7 @@ one writable family from a combination.
 | Display blanks-as, plot-vis-only, show-data-labels-over-max, lang, date1904                                                  |  x   |   x   |   x   |
 | 3D walls / floor / view3D                                                                                                    |  x   |   x   |   x   |
 | Chart-space protection block                                                                                                 |  x   |   x   |   x   |
-| Anchor (twoCellAnchor / oneCellAnchor) + relative offsets                                                                    |  x   |   x   |   x   |
+| Anchor and relative offsets. A `oneCellAnchor` is read, and written as a `twoCellAnchor` with a default size                 |  x   |   x   |   x   |
 
 #### Read side — `parseChart` / `getCharts`
 
@@ -1127,9 +1127,9 @@ const chart = parseChart(xml)
 
 `Chart.kinds` lists every chart-type element under `<c:plotArea>` in
 declaration order, so combo charts surface as e.g. `["bar", "line"]`.
-`Chart.series` mirrors the field shape that `ChartSeries` accepts on
-the write side — a parsed series can be fed straight back into
-`SheetChart.series`. Bubble/scatter `<c:numLit>` series (literal
+A parsed series names its ranges `valuesRef` and `categoriesRef`, where
+`ChartSeries` has `values` and `categories`, so convert the chart with
+`cloneChart` before writing it. Bubble/scatter `<c:numLit>` series (literal
 embedded data, no formula) intentionally surface no
 `valuesRef` / `categoriesRef`. `Chart.anchor` mirrors
 `SheetChart.anchor`: `twoCellAnchor` charts surface both `from` and
@@ -1267,10 +1267,8 @@ const out = await saveXlsx(report)
 console.log(getCharts(await openXlsx(out)).length) // includes the copied chart
 ```
 
-The roundtrip path serializes model charts for sheets that don't already
-own a drawing (new or copied sheets); to add a chart to a sheet that
-already carries one, compose it through the fresh `writeXlsx` path
-instead.
+`saveXlsx` also writes charts added to new or copied sheets and to sheets
+that already have a drawing.
 
 ### Unified API
 
