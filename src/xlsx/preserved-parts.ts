@@ -96,6 +96,7 @@ function restoreSheetParts(
     later: [],
     blocks: new Set(),
     merged: new Set(),
+    replaced: new Map(),
   }
   const owners = new Map<number, SheetParts>()
   const drawings = new Set<number>()
@@ -287,7 +288,7 @@ export function copyPreserved(
     if (regenerated.some((prefix) => lower.startsWith(prefix))) continue
     if (!keep.has(path) && /^xl\/(?:drawings\/(?:_rels\/)?drawing|media\/image)/.test(lower))
       continue
-    zip.add(path, data, { compress: false })
+    zip.add(path, plan.replaced.get(path) ?? data, { compress: false })
     copied.add(path)
   }
   keepDeclarations(types, contentTypes, copied)

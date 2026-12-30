@@ -632,8 +632,11 @@ read and survive `saveXlsx`, but `SheetChart` cannot express them.
 On an opened sheet `sheet.charts` is authoritative. An untouched chart
 keeps its original bytes and anchor, whatever its kind and even when
 pictures on the same sheet force the drawing to be rebuilt. A removed chart
-is removed. An edited chart of an authorable kind is written again, which
-drops formatting `SheetChart` cannot express. Edits to a chart of an
+is removed. Changing only its anchor, alt text, frame title or series
+references patches the original XML, for every kind; repointed series lose
+their cached values. Sheet operations do not move a chart or rewrite its
+references. An edited chart of an authorable kind is otherwise written
+again, which drops formatting `SheetChart` cannot express. Edits to a chart of an
 unauthorable kind are ignored and the original is kept; it can only be
 removed. A new chart object of such a kind is dropped. See #465.
 

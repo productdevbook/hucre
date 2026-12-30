@@ -15,6 +15,7 @@ import type { XlsxPackage } from "./package-writer"
 import type { SheetParts } from "./sheet-parts"
 import { writeXml, type Node, type OpenedSheet } from "./sheet-capture"
 import * as part from "./package-parts"
+import { patchable, patchFrame, patchReferences, seriesRefs } from "./preserved-chart"
 import { addXml, OFFICE_RELS, relationship, relationshipsXml } from "./package-parts"
 
 type Entries = ReadonlyMap<string, Uint8Array>
@@ -26,6 +27,7 @@ export interface SheetPlan {
   later: ((pkg: XlsxPackage) => void)[]
   blocks: Set<number>
   merged: Set<SheetParts>
+  replaced: Map<string, Uint8Array>
 }
 
 export function finishSheets(plan: SheetPlan, pkg: XlsxPackage): void {
@@ -40,6 +42,7 @@ export function finishSheets(plan: SheetPlan, pkg: XlsxPackage): void {
 }
 
 const decoder = /* @__PURE__ */ new TextDecoder()
+const encoder = /* @__PURE__ */ new TextEncoder()
 const declaration = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
 
 const worksheetOrder = [
@@ -180,16 +183,28 @@ export function planDrawing(
     else equal.set(snapshot, [i])
   })
   const used = new Set<number>()
-  const kept = new Set<string>()
+  const kept = new Map<string, ((anchor: XmlElement) => void) | undefined>()
   for (const original of opened.charts) {
     let same = equal.get(original.snapshot)?.shift()
+    let frame: ((anchor: XmlElement) => void) | undefined
     if (same === undefined) {
       const i = current.indexOf(original.chart)
-      if (i >= 0 && !used.has(i) && !toWriteCharts([current[i]]).length) same = i
+      if (i < 0 || used.has(i)) continue
+      const edited = current[i] as Chart
+      const before: Chart = JSON.parse(original.snapshot)
+      let patched = patchable(edited) === patchable(before)
+      if (patched && seriesRefs(edited) !== seriesRefs(before)) {
+        const xml = parseXml(decoder.decode(plan.entries.get(original.path)))
+        patched = patchReferences(xml, before, edited)
+        if (patched) plan.replaced.set(original.path, encoder.encode(declaration + writeXml(xml)))
+      }
+      // A kind the writer cannot express keeps its original whatever else changed.
+      if (!patched && toWriteCharts([edited]).length) continue
+      frame = (anchor) => patchFrame(anchor, before, edited)
+      same = i
     }
-    if (same === undefined) continue
     used.add(same)
-    kept.add(original.path)
+    kept.set(original.path, frame)
   }
   entry.charts = toWriteCharts(current.filter((_, i) => !used.has(i)))
 
@@ -213,7 +228,10 @@ export function planDrawing(
     const rel = chart && rels.get(chart.attrs["r:id"])
     if (rel) {
       const target = resolvePath(dirname(path), rel.target)
-      if (charts.has(target) && !kept.has(target)) continue
+      if (charts.has(target)) {
+        if (!kept.has(target)) continue
+        kept.get(target)?.(anchor)
+      }
     }
     for (const el of elements)
       if (localName(el) === "cNvPr") lastId = Math.max(lastId, Number(el.attrs.id) || 0)
