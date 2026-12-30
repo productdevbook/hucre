@@ -24,6 +24,19 @@ export interface ContentParser {
   finish: () => XmlElement
 }
 
+/** The sheets of a spreadsheet still being parsed, looking only at the children added since the last call. */
+export function createTableList(): (spreadsheet: XmlElement) => XmlElement[] {
+  const tables: XmlElement[] = []
+  let at = 0
+  return ({ children }) => {
+    for (; at < children.length; at++) {
+      const child = children[at]!
+      if (typeof child !== "string" && child.local === "table") tables.push(child)
+    }
+    return tables
+  }
+}
+
 export function createContentParser(onRow: OnRow): ContentParser {
   const builder = createTreeBuilder((el, ancestors) => {
     if (el.local !== "table-row") return false

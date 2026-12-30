@@ -123,6 +123,7 @@ export function odsFormulaToExcel(formula: string, shift?: Shift): string | unde
   const scanner = { text, at: 0 }
   const calls: boolean[] = []
   let out = ""
+  let space = ""
   let intersect = false
 
   while (scanner.at < text.length) {
@@ -130,13 +131,13 @@ export function odsFormulaToExcel(formula: string, shift?: Shift): string | unde
     const next = text[scanner.at]!
     let piece: string | undefined
     if ((match = eat(scanner, SPACE))) {
-      if (!intersect) out += match[0]
+      if (!intersect) space += match[0]
       continue
     }
     if (next === "!") {
       if (intersect) return undefined
       scanner.at++
-      out = out.trimEnd() + " "
+      space = " "
       intersect = true
       continue
     }
@@ -177,8 +178,9 @@ export function odsFormulaToExcel(formula: string, shift?: Shift): string | unde
       else if (next === "~" && calls[calls.length - 1] === false) piece = ","
     }
     if (piece === undefined) return undefined
-    out += piece
+    out += space + piece
+    space = ""
     intersect = false
   }
-  return calls.length ? undefined : out
+  return calls.length ? undefined : out + space
 }

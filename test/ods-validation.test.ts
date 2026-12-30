@@ -264,6 +264,7 @@ describe("hostile formula text is read and written in linear time", () => {
     ["quotes", '"'.repeat(n + 1)],
     ["apostrophes", "'".repeat(n + 1)],
     ["intersections", "1" + "!".repeat(n)],
+    ["intersecting references", "[.A1]!".repeat(n) + "[.A1]"],
     ["numbers run together", "1.".repeat(n)],
     ["brackets", "[".repeat(n)],
   ]

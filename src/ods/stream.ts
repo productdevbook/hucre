@@ -8,7 +8,7 @@ import { ZipStreamReader } from "../zip/stream-reader"
 import { ZipReader } from "../zip/reader"
 import type { XmlElement } from "../xml/parser"
 import { decodeOdsCell } from "./cell-decoder"
-import { createContentParser, extractTextAndHyperlink } from "./content"
+import { createContentParser, createTableList, extractTextAndHyperlink } from "./content"
 import { MAX_COL_INDEX, MAX_ROW_INDEX } from "../limits"
 
 // ── Helpers ──────────────────────────────────────────────────────────
@@ -44,9 +44,6 @@ export interface OdsStreamReadOptions {
  * identical apart from `sheetIndex` now being optional.
  */
 export type OdsStreamRow = StreamRow
-
-const isTable = (child: XmlElement | string): boolean =>
-  typeof child !== "string" && child.local === "table"
 
 function rowValues(row: XmlElement): CellValue[] {
   const values: CellValue[] = []
@@ -88,6 +85,7 @@ async function* parseContentRows(
   const wanted = options?.sheets?.length ? new Set(options.sheets) : undefined
   const maxRows = options?.maxRows ?? 0
   let emitted = 0
+  const tablesOf = createTableList()
   let table: XmlElement | undefined
   let sheetIndex = -1
   let selected = false
@@ -97,7 +95,7 @@ async function* parseContentRows(
     if (at !== table) {
       table = at
       // The table being read is the last one the spreadsheet holds so far.
-      sheetIndex = spreadsheet.children.filter(isTable).length - 1
+      sheetIndex = tablesOf(spreadsheet).length - 1
       selected =
         !wanted ||
         wanted.has(sheetIndex) ||

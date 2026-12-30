@@ -23,7 +23,13 @@ import { decodePart } from "../_decode"
 import { parseXml, type XmlElement } from "../xml/parser"
 import { parseRangeFilter } from "../_cell-ref"
 import { decodeOdsCell, parseOdsDateTime } from "./cell-decoder"
-import { createContentParser, extractTextAndHyperlink, type OnRow, type Segment } from "./content"
+import {
+  createContentParser,
+  createTableList,
+  extractTextAndHyperlink,
+  type OnRow,
+  type Segment,
+} from "./content"
 import { odsFormulaToExcel } from "./formula"
 import { MAX_COL_INDEX, MAX_ROW_INDEX, MAX_TOTAL_CELLS } from "../limits"
 import {
@@ -174,6 +180,7 @@ function createContentReader(
   let repeatedRuns = 0
   const rowStyles = new Set<string>()
   const sheetsOf = new Map<XmlElement, SheetRows | null>()
+  const tablesOf = createTableList()
   let seen = 0
 
   // The automatic styles and validations precede the tables, so they are
@@ -195,7 +202,7 @@ function createContentReader(
     let sheet = sheetsOf.get(table)
     if (sheet !== undefined) return sheet
     // A predicate is asked about each table once, in document order.
-    const tables = findChildren(spreadsheet, "table")
+    const tables = tablesOf(spreadsheet)
     for (let index = seen; (sheet = sheetsOf.get(table)) === undefined; index = ++seen) {
       const at = tables[index]!
       const name = at.attrs["table:name"] ?? `Sheet${index + 1}`

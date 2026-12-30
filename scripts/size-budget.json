@@ -20,7 +20,7 @@
     "gzip": 46640
   },
   "readOds (hucre/ods)": {
-    "min": 44800,
-    "gzip": 17000
+    "min": 47000,
+    "gzip": 17900
   }
 }
