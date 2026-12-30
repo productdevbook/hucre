@@ -143,15 +143,31 @@ const SHEET_FIELDS: { [K in keyof Required<WriteSheet>]: Entry<WriteSheet[K]> } 
 
   cells: {
     value: new Map([
-      ["1,0", { value: "North", comment: { text: "a note", author: "hucre" } }],
+      [
+        "1,0",
+        {
+          value: "North",
+          comment: {
+            text: "a note",
+            author: "hucre",
+            richText: [{ text: "a ", font: { bold: true } }, { text: "note" }],
+          },
+        },
+      ],
       ["1,1", { formula: "SUM(B2:B3)", formulaDynamic: true }],
     ]),
     read: (sheet) => ({
       comment: sheet.cells?.get("1,0")?.comment?.text,
+      commentRichText: sheet.cells?.get("1,0")?.comment?.richText,
       formula: sheet.cells?.get("1,1")?.formula,
       dynamic: sheet.cells?.get("1,1")?.formulaDynamic,
     }),
-    expected: { comment: "a note", formula: "SUM(B2:B3)", dynamic: true },
+    expected: {
+      comment: "a note",
+      commentRichText: [{ text: "a ", font: { bold: true } }, { text: "note" }],
+      formula: "SUM(B2:B3)",
+      dynamic: true,
+    },
   },
 
   merges: {

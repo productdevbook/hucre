@@ -1,8 +1,9 @@
 // ── Comments Reader ──────────────────────────────────────────────────
 // Parses xl/commentsN.xml into a map of cell references to CellComment.
 
-import type { CellComment } from "../_types"
-import { parseSax } from "../xml/parser"
+import type { CellComment, FontStyle, RichTextRun } from "../_types"
+import { decodeOoxmlEscapes, parseSax } from "../xml/parser"
+import { applyRunFontProp } from "./shared-strings"
 
 /**
  * Parse xl/commentsN.xml and return a map of cell reference (e.g. "A1")
@@ -14,105 +15,150 @@ export function parseComments(xml: string): Map<string, CellComment> {
 
   // SAX parsing state
   let inAuthors = false
-  let inAuthor = false
   let inCommentList = false
-  let inComment = false
   let inText = false
-  let _inR = false
+  let inR = false
+  let inRPr = false
+  let inRPh = false
   let inT = false
 
-  let authorText = ""
+  let authorText: string | undefined
   let currentRef = ""
   let currentAuthorId = -1
-  let currentText = ""
+  let currentRunText = ""
+  let currentRunFont: FontStyle | undefined
+  let runCount = 0
+  let runs: RichTextRun[] = []
+
+  function resetComment(): void {
+    inText = inR = inRPr = inRPh = inT = false
+    currentRef = currentRunText = ""
+    currentAuthorId = -1
+    currentRunFont = undefined
+    runCount = 0
+    runs = []
+  }
+
+  function appendRun(): void {
+    const text = decodeOoxmlEscapes(currentRunText)
+    const font = currentRunFont
+    runs.push(font && Object.keys(font).length > 0 ? { text, font } : { text })
+    currentRunText = ""
+    currentRunFont = undefined
+  }
 
   parseSax(xml, {
     onOpenTag(tag, attrs) {
-      const local = tag.includes(":") ? tag.slice(tag.indexOf(":") + 1) : tag
+      const local = tag.slice(tag.indexOf(":") + 1)
+
+      if (local === "comment" && inCommentList) {
+        resetComment()
+        currentRef = attrs["ref"] ?? ""
+        currentAuthorId = Number(attrs["authorId"] || -1)
+        return
+      }
+      if (inRPh) return
+      if (inRPr && currentRunFont) {
+        applyRunFontProp(currentRunFont, local, attrs)
+        return
+      }
 
       switch (local) {
         case "authors":
           inAuthors = true
           break
         case "author":
-          if (inAuthors) {
-            inAuthor = true
-            authorText = ""
-          }
+          if (inAuthors) authorText = ""
           break
         case "commentList":
           inCommentList = true
           break
-        case "comment":
-          if (inCommentList) {
-            inComment = true
-            currentRef = attrs["ref"] ?? ""
-            currentAuthorId = attrs["authorId"] ? Number(attrs["authorId"]) : -1
-            currentText = ""
-          }
-          break
         case "text":
-          if (inComment) {
-            inText = true
-          }
+          if (currentRef) inText = true
           break
         case "r":
           if (inText) {
-            _inR = true
+            inR = true
+            currentRunText = ""
+            currentRunFont = undefined
           }
           break
-        case "t":
-          if (inText) {
-            inT = true
+        case "rPr":
+          if (inR) {
+            inRPr = true
+            currentRunFont = {}
           }
+          break
+        case "rPh":
+          if (inText) inRPh = true
+          break
+        case "t":
+          if (inText) inT = true
           break
       }
     },
 
     onText(text) {
-      if (inAuthor) {
+      if (inRPh) return
+      if (authorText !== undefined) {
         authorText += text
       } else if (inT) {
-        currentText += text
+        currentRunText += text
       }
     },
 
     onCloseTag(tag) {
-      const local = tag.includes(":") ? tag.slice(tag.indexOf(":") + 1) : tag
+      const local = tag.slice(tag.indexOf(":") + 1)
+
+      // Close the comment even if a malformed phonetic run never closed.
+      if (local === "comment") {
+        if (currentRef) {
+          const comment: CellComment = { text: runs.map((run) => run.text).join("") }
+          if (runCount > 1 || runs.some((run) => run.font !== undefined)) {
+            comment.richText = runs
+          }
+          const author = authors[currentAuthorId]
+          if (author) comment.author = author
+          comments.set(currentRef, comment)
+        }
+        resetComment()
+        return
+      }
+      if (inRPh) {
+        if (local === "rPh") inRPh = false
+        return
+      }
+      if (inRPr) {
+        if (local === "rPr") inRPr = false
+        return
+      }
 
       switch (local) {
         case "authors":
           inAuthors = false
           break
         case "author":
-          if (inAuthor) {
-            authors.push(authorText)
-            inAuthor = false
+          if (authorText !== undefined) {
+            authors.push(decodeOoxmlEscapes(authorText))
+            authorText = undefined
           }
           break
         case "commentList":
           inCommentList = false
           break
-        case "comment":
-          if (inComment && currentRef) {
-            const comment: CellComment = { text: currentText }
-            if (currentAuthorId >= 0 && currentAuthorId < authors.length) {
-              const authorName = authors[currentAuthorId]
-              if (authorName) {
-                comment.author = authorName
-              }
-            }
-            comments.set(currentRef, comment)
-            inComment = false
-          }
-          break
         case "text":
           inText = false
           break
         case "r":
-          _inR = false
+          if (inR) {
+            appendRun()
+            runCount++
+            inR = inT = false
+          }
           break
         case "t":
+          // Keep direct text in place if a producer mixes <t> and <r>.
+          if (inT && !inR && currentRunText) appendRun()
           inT = false
           break
       }

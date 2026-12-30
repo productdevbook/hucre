@@ -104,8 +104,8 @@ export function xmlEscape(text: string, cr: CrSpelling = "ooxml"): string {
         break
       default:
         // Strip/encode XML-1.0-illegal control chars so output is always
-        // well-formed. A literal `_xHHHH_` is escaped by xmlTextElement, the
-        // one caller whose reader decodes it.
+        // well-formed. A literal `_xHHHH_` is escaped by xmlEscapeText, used
+        // where the reader decodes it.
         if (isIllegalXmlChar(code)) {
           replacement = cr === "charRef" ? "" : xEscape(code)
         }
@@ -118,6 +118,14 @@ export function xmlEscape(text: string, cr: CrSpelling = "ooxml"): string {
 
   if (last === 0) return text
   return result + text.slice(last)
+}
+
+/**
+ * Escape OOXML string content, including a literal `_xHHHH_`, without
+ * wrapping it in `<t>`. Comment authors use it in their own element.
+ */
+export function xmlEscapeText(value: string): string {
+  return xmlEscape(escapeOoxmlUnderscore(value))
 }
 
 /** Escape attribute value for safe embedding in XML */
@@ -217,7 +225,7 @@ export function xmlSelfClose(tag: string, attrs?: Record<string, AttrValue>): st
  * the padding. One function, so there is nothing left to forget.
  */
 export function xmlTextElement(value: string): string {
-  const escaped = xmlEscape(escapeOoxmlUnderscore(value))
+  const escaped = xmlEscapeText(value)
   const needsPreserve =
     value.length > 0 &&
     (value[0] === " " ||
