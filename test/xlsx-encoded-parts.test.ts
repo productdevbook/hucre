@@ -1,4 +1,7 @@
 import { expect, it } from "vitest"
+import { validatePackage } from "./_xlsx-package"
+import { openXlsx, saveXlsx } from "../src/xlsx/roundtrip"
+import { writeXlsx } from "../src/xlsx/writer"
 import { createStylesCollector } from "../src/xlsx/styles-writer"
 import {
   createSharedStrings,
@@ -35,4 +38,25 @@ it("encodes shared strings in pieces as the same document", () => {
   const parts = encodeSharedStrings(strings)
   expect(parts.length).toBeGreaterThan(1)
   expect(decode(parts)).toBe(writeSharedStringsXml(strings))
+})
+
+it("saves a preserved drawing into a worksheet encoded in pieces", async () => {
+  const input = await writeXlsx({
+    sheets: [
+      {
+        name: "S",
+        rows: Array.from({ length: 3000 }, (_, i) => [`İ 東京 ${i}`, i]),
+        pageSetup: { orientation: "landscape" },
+        charts: [
+          { type: "column", series: [{ values: "B1:B3" }], anchor: { from: { row: 1, col: 3 } } },
+        ],
+      },
+    ],
+  })
+  const zip = await validatePackage(await saveXlsx(await openXlsx(input)))
+  const xml = new TextDecoder().decode(await zip.extract("xl/worksheets/sheet1.xml"))
+
+  expect(xml.match(/<drawing /g)).toHaveLength(1)
+  expect(xml.indexOf("<drawing ")).toBeGreaterThan(xml.indexOf("<pageSetup "))
+  expect(xml.match(/<row /g)).toHaveLength(3000)
 })
