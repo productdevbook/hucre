@@ -204,7 +204,6 @@ interface Link {
 export interface PivotCacheTarget {
   cacheId: number
   target: string
-  rId?: string
 }
 
 interface WorkbookLinks {
@@ -215,76 +214,63 @@ interface WorkbookLinks {
   timelines: readonly Link[]
 }
 
-function baseRelationships(types: ContentTypesOptions): string[] {
-  const children: string[] = []
-  function add(type: string, path: string) {
-    children.push(relationship(`rId${children.length + 1}`, type, path.slice(3)))
-  }
-  for (let i = 1; i <= types.sheetCount; i++) add(OFFICE_RELS + "/worksheet", part.worksheetPath(i))
-  add(OFFICE_RELS + "/styles", part.STYLES)
-  if (types.hasSharedStrings) add(OFFICE_RELS + "/sharedStrings", part.STRINGS)
-  add(OFFICE_RELS + "/theme", part.THEME)
-  if (types.hasMetadata) add(METADATA_REL_TYPE, METADATA_PART_PATH)
-  if (types.hasMacros)
-    add("http://schemas.microsoft.com/office/2006/relationships/vbaProject", part.MACROS)
-  if (types.hasFeaturePropertyBag) add(FPB_REL_TYPE, FPB_PART_PATH)
-  if (types.hasPersons)
-    add("http://schemas.microsoft.com/office/2017/10/relationships/person", part.PERSONS)
-  return children
-}
-
-function finishRelationships(
-  children: string[],
-  hasCellImages: boolean | undefined,
-  external: readonly Link[],
-  pivots: readonly Link[],
-  slicers: readonly Link[],
-  timelines: readonly Link[],
-): string {
-  function append(type: string, links: readonly Link[]) {
-    for (const link of links) children.push(relationship(link.rId, type, link.target))
-  }
-  append(OFFICE_RELS + "/externalLink", external)
-  if (hasCellImages)
-    children.push(
-      relationship(
-        `rId${children.length + 1}`,
-        "http://www.wps.cn/officeDocument/2017/relationships/cellimage",
-        part.CELL_IMAGES.slice(3),
-      ),
-    )
-  append(OFFICE_RELS + "/pivotCacheDefinition", pivots)
-  append("http://schemas.microsoft.com/office/2007/relationships/slicerCache", slicers)
-  append("http://schemas.microsoft.com/office/2011/relationships/timelineCache", timelines)
-  return relationshipsXml(children)
-}
-
 export function workbookLinks(
   types: ContentTypesOptions,
   caches: PivotCacheTarget[],
+  fresh = false,
 ): WorkbookLinks {
-  const children = baseRelationships(types)
-  // Saved references historically exclude the property bag from their numbering.
-  let next = children.length + 1 - (types.hasFeaturePropertyBag ? 1 : 0)
-  function links(indices: number[] | undefined, path: (n: number) => string) {
-    return (indices ?? []).map((n) => ({ rId: `rId${next++}`, target: path(n).slice(3) }))
+  function targets(indices: number[] | undefined, path: (n: number) => string) {
+    return (indices ?? []).map((n) => ({ target: path(n).slice(3) }))
   }
-  const external = links(types.externalLinkIndices, part.externalPath)
-  if (types.hasCellImages) next++
-  const pivots = caches.map(({ cacheId, target, rId }) => ({
+  return allocateLinks(
+    types,
+    targets(types.externalLinkIndices, part.externalPath),
+    caches,
+    targets(types.slicerCacheIndices, part.slicerCachePath),
+    targets(types.timelineCacheIndices, part.timelineCachePath),
+    fresh,
+  )
+}
+
+function allocateLinks(
+  types: ContentTypesOptions,
+  externalTargets: readonly { target: string }[],
+  caches: readonly PivotCacheTarget[],
+  slicerTargets: readonly { target: string }[],
+  timelineTargets: readonly { target: string }[],
+  fresh = false,
+): WorkbookLinks {
+  const children: string[] = []
+  function add(type: string, target: string, pivot?: number) {
+    const rId = pivot ? `rIdPivot${pivot}` : `rId${children.length + 1}`
+    children.push(relationship(rId, type, target))
+    return { rId, target }
+  }
+  for (let i = 1; i <= types.sheetCount; i++)
+    add(OFFICE_RELS + "/worksheet", part.worksheetPath(i).slice(3))
+  add(OFFICE_RELS + "/styles", part.STYLES.slice(3))
+  if (types.hasSharedStrings) add(OFFICE_RELS + "/sharedStrings", part.STRINGS.slice(3))
+  if (types.hasTheme !== false) add(OFFICE_RELS + "/theme", part.THEME.slice(3))
+  if (types.hasMetadata) add(METADATA_REL_TYPE, METADATA_PART_PATH.slice(3))
+  if (types.hasMacros)
+    add("http://schemas.microsoft.com/office/2006/relationships/vbaProject", part.MACROS.slice(3))
+  if (types.hasFeaturePropertyBag) add(FPB_REL_TYPE, FPB_PART_PATH.slice(3))
+  if (types.hasPersons)
+    add("http://schemas.microsoft.com/office/2017/10/relationships/person", part.PERSONS.slice(3))
+  const external = externalTargets.map(({ target }) => add(OFFICE_RELS + "/externalLink", target))
+  if (types.hasCellImages)
+    add("http://www.wps.cn/officeDocument/2017/relationships/cellimage", part.CELL_IMAGES.slice(3))
+  const pivots = caches.map(({ cacheId, target }, i) => ({
     cacheId,
-    target,
-    rId: rId ?? `rId${next++}`,
+    ...add(OFFICE_RELS + "/pivotCacheDefinition", target, fresh ? i + 1 : undefined),
   }))
-  const slicers = links(types.slicerCacheIndices, part.slicerCachePath)
-  const timelines = links(types.timelineCacheIndices, part.timelineCachePath)
-  return {
-    xml: finishRelationships(children, types.hasCellImages, external, pivots, slicers, timelines),
-    external,
-    pivots,
-    slicers,
-    timelines,
-  }
+  const slicers = slicerTargets.map(({ target }) =>
+    add("http://schemas.microsoft.com/office/2007/relationships/slicerCache", target),
+  )
+  const timelines = timelineTargets.map(({ target }) =>
+    add("http://schemas.microsoft.com/office/2011/relationships/timelineCache", target),
+  )
+  return { xml: relationshipsXml(children), external, pivots, slicers, timelines }
 }
 
 export function writeWorkbookRels(
@@ -300,22 +286,21 @@ export function writeWorkbookRels(
   hasCellImages?: boolean,
   hasMetadata?: boolean,
 ): string {
-  const children = baseRelationships({
-    sheetCount,
-    hasSharedStrings,
-    hasMacros,
-    hasFeaturePropertyBag,
-    hasPersons,
-    hasMetadata,
-  })
-  return finishRelationships(
-    children,
-    hasCellImages,
+  return allocateLinks(
+    {
+      sheetCount,
+      hasSharedStrings,
+      hasMacros,
+      hasFeaturePropertyBag,
+      hasPersons,
+      hasMetadata,
+      hasCellImages,
+    },
     externalLinkRels,
-    pivotCacheRels,
+    pivotCacheRels.map(({ target }, cacheId) => ({ cacheId, target })),
     slicerCacheRels,
     timelineCacheRels,
-  )
+  ).xml
 }
 
 export function writeRootRels(options?: {

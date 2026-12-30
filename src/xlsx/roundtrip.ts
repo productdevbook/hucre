@@ -29,6 +29,7 @@ export interface RoundtripState {
   workbookPr?: WorkbookPreferences
   sheetViews: WeakMap<Sheet, SavedSheetViews>
   originalSheetIndexes: WeakMap<Sheet, number>
+  originalSheetPaths: string[]
   originalActiveSheet: number
   rawEntries: Map<string, Uint8Array>
   modifiedParts: Set<string>
@@ -100,11 +101,21 @@ export async function openXlsx(
 
   const rtWorkbook = { ...workbook, hasMacros } as RoundtripWorkbook
 
+  const targets = parts.sheetRelMap
+  if (parts.nonWorksheetKinds.size) {
+    for (const rel of parts.workbookRels)
+      if (parts.nonWorksheetKinds.has(rel.id))
+        targets.set(rel.id, resolvePath(parts.workbookDir, rel.target))
+  }
+  const indexes = options?.sheets && new Map(parts.sheets.map((info, i) => [info.name, i]))
   const state: RoundtripState = {
     workbookViews: parts.workbookViews.map(viewAttributes),
     workbookPr: parts.workbookPr,
     sheetViews,
-    originalSheetIndexes: new WeakMap(workbook.sheets.map((sheet, i) => [sheet, i])),
+    originalSheetIndexes: new WeakMap(
+      workbook.sheets.map((sheet, i) => [sheet, indexes?.get(sheet.name) ?? i]),
+    ),
+    originalSheetPaths: parts.sheets.map((info) => targets.get(info.rId) ?? ""),
     originalActiveSheet: workbook.activeSheet ?? 0,
     rawEntries,
     modifiedParts: new Set<string>(),
@@ -285,8 +296,8 @@ export async function saveXlsx(
     encryption: saveOptions?.encryption,
   }
   const pkg = preparePackage(options, styles, savedWorkbook(workbook, state))
-  const keep = restoreParts(pkg, sheets, rawEntries)
+  const preserved = restoreParts(pkg, sheets, state)
   prepareSheetParts(pkg)
-  copyPreserved(pkg, rawEntries, keep)
+  copyPreserved(pkg, rawEntries, preserved)
   return writePackage(pkg)
 }

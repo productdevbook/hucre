@@ -82,13 +82,27 @@ OOXML paper size (by name where hucre has one, by code otherwise) plus
 custom `paperWidth` / `paperHeight` for the sizes that have none, page
 order, first page number, draft and black-and-white, comment and error
 printing, copies, DPI and printer defaults; the exception is `r:id`,
-which points at a binary printer-settings part and has no portable
-meaning — headers and footers, sheet views
+which points at a binary printer-settings part that only an edited file
+can retain — headers and footers, sheet views
 and tab colours, hidden and very-hidden sheets, tables, row and column
 definitions (a row or column format included), manual page breaks,
 outline properties, sparklines, text boxes, background images, images,
 document properties, named ranges, the 1904 date system, workbook
 protection, theme colours, Excel 2024 checkboxes, and encryption.
+
+### Editing an XLSX package
+
+`saveXlsx` links custom document properties from the package root. It
+keeps the original XML when the values are unchanged. Editing
+`properties.custom` rebuilds that part from the supported strings,
+numbers, booleans and dates. Clearing it removes the part and its link.
+
+Preserved pivot tables, slicers, timelines, threaded comments, chart
+drawings and printer settings follow the original sheet object through
+insertions and moves. Removing the sheet drops its private parts.
+`cloneSheet` copies model data. It does not take ownership of the original
+package parts. A clone can get its own drawing for charts the writer
+can express.
 
 ### Editing a workbook with multiple windows
 
@@ -405,7 +419,9 @@ A non-worksheet tab now reads as an empty `Sheet` carrying
 `kind: "chartsheet"` (or `"dialogsheet"`). It is kept rather than skipped
 so `sheets: [2]` still selects Excel's third tab — renumbering would be a
 quieter kind of wrong. `kind` is **read-only**: hucre writes worksheets,
-and `toWriteOptions` reports it as a drop.
+and `toWriteOptions` reports it as a drop. When converting a chart sheet
+to a worksheet, `saveXlsx` can attach the original chart drawing to that
+worksheet. The chart sheet itself is not retained.
 
 `streamXlsxRows` on a non-worksheet tab yields nothing rather than
 throwing. A missing worksheet _part_ is still a `ParseError`, because
@@ -566,6 +582,10 @@ can author. So on **a sheet that also has images**, a chart of one of the
 nine unauthorable kinds is dropped; the seven authorable kinds survive
 with their anchors. A chart on a sheet hucre leaves alone is preserved as
 raw bytes regardless of kind, which is the common case. See #465.
+
+`cloneChart` carries the cap and compound style of an axis title border.
+As with other title formatting, omit the override to inherit it or pass
+`null` to clear it.
 
 ### Pivot tables
 

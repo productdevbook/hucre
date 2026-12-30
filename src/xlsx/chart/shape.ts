@@ -341,8 +341,6 @@ export function cloneShape(
   setDefined(out, keys.color, resolveChartColor(source[keys.color], override?.[keys.color]))
   setDefined(out, keys.width, resolveBorderWidthPt(source[keys.width], override?.[keys.width]))
   setDefined(out, keys.dash, resolveBorderDash(source[keys.dash], override?.[keys.dash]))
-  // Axis clone options only carry borders through dash.
-  if (kind === "axisTitle") return
   setDefined(out, keys.cap, resolveLineCap(source[keys.cap], override?.[keys.cap]))
   setDefined(
     out,

@@ -160,9 +160,7 @@ export interface CloneChartSeriesOverride {
   shape3D?: ChartShape3D | null
 }
 
-type AxisFormattingOverrides = FormattingOverrides<
-  Omit<AxisFormatting, "axisTitleBorderCap" | "axisTitleBorderCompound">
->
+type AxisFormattingOverrides = FormattingOverrides<AxisFormatting>
 
 /**
  * Options accepted by {@link cloneChart}.

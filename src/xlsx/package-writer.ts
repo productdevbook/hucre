@@ -32,6 +32,8 @@ export interface SavedWorkbook {
   views: Record<string, string>[]
   properties?: WorkbookPreferences
   hasMacros?: boolean
+  keepCustom?: boolean
+  firstImage?: number
   reconcile: ReconcileCell
   sheetView: (index: number) => Parameters<typeof writeWorksheetXml>[8]
 }
@@ -105,15 +107,15 @@ function addWorkbookParts({
   zip,
 }: XlsxPackage): void {
   const { sheets, properties, dateSystem, activeSheet, workbookProtection, vbaProject } = options
-  const custom = saved ? null : writeCustomProperties(properties)
-  types.hasCustomProps = custom !== null
+  const custom = saved?.keepCustom ? null : writeCustomProperties(properties)
+  types.hasCustomProps = !!saved?.keepCustom || custom !== null
   addXml(zip, "[Content_Types].xml", writeContentTypes(types))
   addXml(zip, "_rels/.rels", writeRootRels(types))
   addXml(zip, part.CORE, writeCoreProperties(properties))
   addXml(zip, part.APP, writeAppProperties(properties))
   if (custom) addXml(zip, part.CUSTOM, custom)
 
-  const links = workbookLinks(types, caches)
+  const links = workbookLinks(types, caches, !saved)
   const names = buildNamedRanges(sheets, options.namedRanges)
   addXml(
     zip,

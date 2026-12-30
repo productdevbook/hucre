@@ -39,6 +39,7 @@ const CT_CHART_COLORS = "application/vnd.ms-office.chartcolorstyle+xml"
 const IMAGE_CONTENT_TYPES: Record<string, string> = {
   png: "image/png",
   jpeg: "image/jpeg",
+  jpg: "image/jpeg",
   gif: "image/gif",
   svg: "image/svg+xml",
   webp: "image/webp",
@@ -53,6 +54,8 @@ export interface ContentTypesOptions {
   commentIndices?: number[]
   tableIndices?: number[]
   threadedCommentSheetIndices?: number[]
+  hasTheme?: boolean
+  printerSettings?: Set<string>
   hasPersons?: boolean
   externalLinkIndices?: number[]
   hasCellImages?: boolean
@@ -107,7 +110,9 @@ export function writeContentTypes(
   override(part.WORKBOOK, opts.hasMacros ? CT_WORKBOOK_MACRO : CT_WORKBOOK)
   for (let i = 1; i <= opts.sheetCount; i++) override(part.worksheetPath(i), CT_WORKSHEET)
   override(part.STYLES, CT_STYLES)
-  override(part.THEME, CT_THEME)
+  if (opts.hasTheme !== false) override(part.THEME, CT_THEME)
+  for (const path of opts.printerSettings ?? [])
+    override(path, "application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings")
   if (opts.hasSharedStrings) override(part.STRINGS, CT_SHARED_STRINGS)
   numbered(opts.drawingIndices, part.drawingPath, CT_DRAWING)
   numbered(opts.chartIndices, part.chartPath, CT_CHART)

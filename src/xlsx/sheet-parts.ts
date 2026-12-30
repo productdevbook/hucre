@@ -16,7 +16,9 @@ export interface SavedSheetLinks {
   slicers: string[]
   timelines: string[]
   pivots: string[]
-  threaded: boolean
+  threaded?: string
+  printer?: string
+  hadDrawing?: boolean
   drawingTarget?: string
 }
 
@@ -38,13 +40,13 @@ export interface SheetParts {
   comments?: CommentsResult
 }
 
-export function prepareSheetParts({ sheets, types, options }: XlsxPackage): void {
+export function prepareSheetParts({ sheets, types, options, saved }: XlsxPackage): void {
   const drawings: number[] = []
   const charts = types.chartIndices ?? []
   const originalCount = charts.length
   let nextChart = (charts.at(-1) ?? 0) + 1
-  let nextImage = 1
-  const extensions = new Set<string>()
+  let nextImage = saved?.firstImage ?? 1
+  const extensions = types.imageExtensions ?? new Set<string>()
   for (const entry of sheets) {
     const { sheet, result, number } = entry
     if (!result.drawingRId && !entry.charts?.length) continue
@@ -115,7 +117,7 @@ function sheetRelationships(entry: SheetParts): string[] {
 }
 
 function restoreSheetLinks(entry: SheetParts, saved: SavedSheetLinks, links: string[]): string {
-  const { result, number, drawing } = entry
+  const { result, drawing } = entry
   let xml = result.xml
   // Worksheet IDs are consecutive, even though picture and table links are emitted out of order.
   function add(type: string, target: string) {
@@ -136,10 +138,11 @@ function restoreSheetLinks(entry: SheetParts, saved: SavedSheetLinks, links: str
     }
   }
   if (saved.threaded)
-    add(
-      "http://schemas.microsoft.com/office/2017/10/relationships/threadedComment",
-      "../" + part.threadedPath(number).slice(3),
-    )
+    add("http://schemas.microsoft.com/office/2017/10/relationships/threadedComment", saved.threaded)
+  if (saved.printer) {
+    const id = add(OFFICE_RELS + "/printerSettings", saved.printer)
+    xml = xml.replace("<pageSetup ", `<pageSetup r:id="${id}" `)
+  }
   for (const target of saved.pivots) add(OFFICE_RELS + "/pivotTable", target)
   return xml
 }

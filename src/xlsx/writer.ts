@@ -51,7 +51,7 @@ function preparePivots({ sheets, options, pivots, caches, types }: XlsxPackage):
       const n = result.pivotTables[i].globalPivotIndex
       indices.push(n)
       pivots.push(writePivotTable(pivot, resolved, n - 1, n))
-      caches.push({ cacheId: n - 1, rId: `rIdPivot${n}`, target: definitionPath(n).slice(3) })
+      caches.push({ cacheId: n - 1, target: definitionPath(n).slice(3) })
     }
   }
   types.pivotTableIndices = indices

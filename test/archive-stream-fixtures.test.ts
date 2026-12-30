@@ -1,3 +1,4 @@
+import { validatePackage } from "./_xlsx-package"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -76,3 +77,36 @@ it.each(fixtures)("preserves values and formulas through a save of %s", async (n
     expect(values(await openXlsx(saved, options))).toEqual(before)
   }
 })
+
+it.each(fixtures.filter((name) => name.endsWith(".xlsx")))(
+  "keeps the package connected through sheet edits in %s",
+  async (name) => {
+    const data = new Uint8Array(readFileSync(join(root, name)))
+    const book = await openXlsx(data, { sparse: name === "excel-sparse.xlsx" })
+    const owner = book.sheets[0]
+    const check = async () => {
+      const zip = await validatePackage(await saveXlsx(book))
+      const n = book.sheets.indexOf(owner) + 1
+      if (name === "excel-chartsheet.xlsx" || name === "excel-pagesetup.xlsx") {
+        const printer = name === "excel-pagesetup.xlsx"
+        const path = printer
+          ? "xl/printerSettings/printerSettings1.bin"
+          : "xl/drawings/drawing1.xml"
+        expect(zip.has(path)).toBe(n !== 0)
+        if (!n) return
+        const decoder = new TextDecoder()
+        const sheet = decoder.decode(await zip.extract(`xl/worksheets/sheet${n}.xml`))
+        const rels = decoder.decode(await zip.extract(`xl/worksheets/_rels/sheet${n}.xml.rels`))
+        expect(rels).toContain(path.slice(3))
+        expect(sheet).toMatch(printer ? /<pageSetup [^>]*r:id=/ : /<drawing r:id=/)
+      }
+    }
+    await check()
+    book.sheets.unshift({ name: "Inserted", rows: [] })
+    await check()
+    book.sheets.reverse()
+    await check()
+    book.sheets.splice(0, book.sheets.length - 1)
+    await check()
+  },
+)

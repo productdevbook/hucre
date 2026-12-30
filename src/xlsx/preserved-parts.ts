@@ -3,17 +3,13 @@ import { parseSax } from "../xml/parser"
 import { cloneChart } from "./chart-clone"
 import { FEATURE_PROPERTY_BAG_PART_PATH } from "./feature-property-bag"
 import { METADATA_PART_PATH } from "./metadata"
-import {
-  dirname,
-  findRIdAttr,
-  parseRelationships,
-  relsPathFor,
-  resolvePath,
-  type Relationship,
-} from "./relationships"
+import { dirname, findRIdAttr, parseRelationships, relsPathFor, resolvePath } from "./relationships"
 import type { XlsxPackage } from "./package-writer"
 import type { ContentTypesOptions } from "./content-types-writer"
-import type { SheetParts, SavedSheetLinks } from "./sheet-parts"
+import { sameValue } from "../_opened-values"
+import { parseCustomProperties } from "./doc-props-reader"
+import type { RoundtripState } from "./roundtrip"
+import type { SheetParts } from "./sheet-parts"
 import * as part from "./package-parts"
 
 type Entries = ReadonlyMap<string, Uint8Array>
@@ -28,17 +24,15 @@ const regenerated = [
   relsPathFor(part.WORKBOOK),
   part.CORE.toLowerCase(),
   part.APP.toLowerCase(),
-  "xl/drawings/drawing",
-  "xl/drawings/_rels/drawing",
   "xl/drawings/vmldrawing",
   "xl/comments",
   "xl/tables/table",
-  "xl/media/image",
 ]
 
-function numberedParts(entries: Entries, types: ContentTypesOptions): void {
+function numberedParts(entries: Entries, types: ContentTypesOptions, drop: Set<string>): void {
   const groups = new Map<string, number[]>()
   for (const path of entries.keys()) {
+    if (drop.has(path)) continue
     const m = /^xl\/([a-z/]+)(\d+)\.xml$/i.exec(path)
     if (!m) continue
     const stem = m[1].toLowerCase()
@@ -60,110 +54,158 @@ function numberedParts(entries: Entries, types: ContentTypesOptions): void {
   types.chartIndices = indices("charts/chart")
   types.chartStyleIndices = indices("charts/style")
   types.chartColorsIndices = indices("charts/colors")
+  types.threadedCommentSheetIndices = indices("threadedComments/threadedComment")
   types.hasPersons = entries.has(part.PERSONS)
   types.hasCellImages = entries.has(part.CELL_IMAGES)
 }
 
-function originalDrawings(
-  entries: Entries,
-  sheets: SheetParts[],
-  types: ContentTypesOptions,
-  keep: Set<string>,
-) {
-  const generated = new Set<number>()
-  let last = 0
-  for (const { number, result } of sheets) {
-    if (result.drawingRId) {
-      generated.add(number)
-      last = number
-    }
-  }
-  const preserved = new Set<number>()
-  for (const [path, data] of entries) {
-    const m = /^xl\/drawings\/drawing(\d+)\.xml$/i.exec(path)
-    if (!m) continue
-    const n = Number(m[1])
-    last = Math.max(last, n)
-    if (!types.chartIndices?.length || generated.has(n) || !hasChartReference(data)) continue
-    preserved.add(n)
-    keep.add(path.toLowerCase())
-    const rels = relsPathFor(part.drawingPath(n))
-    if (entries.has(rels)) keep.add(rels)
-  }
-  types.drawingIndices = [...preserved]
-  return { preserved, last }
+interface Preserved {
+  keep: Set<string>
+  drop: Set<string>
 }
 
-function originalSheetLinks(
-  rels: Relationship[],
-  pivots: Relationship[],
-  threaded: boolean,
-  drawings: Set<number>,
-): SavedSheetLinks {
-  const saved: SavedSheetLinks = { slicers: [], timelines: [], pivots: [], threaded }
-  let foundDrawing = false
-  for (const rel of rels) {
-    if (rel.type.endsWith("/relationships/slicer")) saved.slicers.push(rel.target)
-    if (rel.type.endsWith("/relationships/timeline")) saved.timelines.push(rel.target)
-    if (!foundDrawing && rel.type.endsWith("/relationships/drawing")) {
-      const match = /drawing(\d+)\.xml$/i.exec(rel.target)
-      if (!match) continue
-      foundDrawing = true
-      if (drawings.has(Number(match[1]))) saved.drawingTarget = rel.target
+function includeDependencies(entries: Entries, paths: Set<string>): void {
+  const decoder = new TextDecoder()
+  for (const path of paths) {
+    if (path.endsWith(".rels")) continue
+    const rels = relsPathFor(path)
+    const bytes = entries.get(rels)
+    if (!bytes) continue
+    paths.add(rels)
+    for (const rel of parseRelationships(decoder.decode(bytes))) {
+      if (rel.targetMode !== "External") paths.add(resolvePath(dirname(path), rel.target))
     }
   }
-  for (const rel of pivots) if (rel.type.endsWith("/pivotTable")) saved.pivots.push(rel.target)
-  return saved
 }
 
 function restoreSheetParts(
   { sheets, types }: XlsxPackage,
   source: Sheet[],
-  entries: Entries,
-  keep: Set<string>,
-) {
-  const drawings = originalDrawings(entries, sheets, types, keep)
-  const paths = new Map<string, Uint8Array>()
-  for (const [path, data] of entries) {
-    if (!/^xl\/worksheets\/_rels\/sheet\d+\.xml\.rels$/i.test(path)) continue
-    const key = path.toLowerCase()
-    if (!paths.has(key)) paths.set(key, data)
-  }
-  const decoder = new TextDecoder()
-  const threaded: number[] = []
+  { rawEntries: entries, originalSheetIndexes, originalSheetPaths }: RoundtripState,
+): Preserved {
+  const keep = new Set<string>()
+  const drop = new Set<string>()
+  const owners = new Map<number, SheetParts>()
+  const drawings = new Set<number>()
+  let last = 0
   for (const entry of sheets) {
-    const n = entry.number
-    const path = relsPathFor(part.worksheetPath(n))
-    const bytes = paths.get(path)
-    const rels = bytes ? parseRelationships(decoder.decode(bytes)) : []
-    // Pivot discovery historically requires exact spelling, unlike drawing and slicer discovery.
-    const exact = entries.get(path)
-    let pivots: Relationship[] = []
-    if (exact && exact === bytes) pivots = rels
-    else if (exact) {
-      try {
-        pivots = parseRelationships(decoder.decode(exact))
-      } catch {
-        pivots = []
-      }
-    }
-    const hasThread = entries.has(part.threadedPath(n))
-    if (hasThread) threaded.push(n)
-    entry.saved = originalSheetLinks(rels, pivots, hasThread, drawings.preserved)
-    const charts = source[n - 1].charts
-    if (!charts?.length) continue
-    if (!entry.result.drawingRId && rels.some((r) => r.type.endsWith("/relationships/drawing")))
-      continue
-    entry.charts = toWriteCharts(charts)
-    if (!entry.result.drawingRId && entry.charts.length) entry.drawingNumber = ++drawings.last
+    const index = originalSheetIndexes.get(source[entry.number - 1])
+    if (index !== undefined) owners.set(index, entry)
+    entry.saved = { slicers: [], timelines: [], pivots: [] }
+    if (entry.result.drawingRId) last = entry.number
   }
-  types.threadedCommentSheetIndices = threaded
+  if (entries.has(part.CELL_IMAGES)) keep.add(part.CELL_IMAGES)
+  const decoder = new TextDecoder()
+  for (const [index, path] of originalSheetPaths.entries()) {
+    if (!path) continue
+    const entry = owners.get(index)
+    const links = entry?.saved
+    const bytes = entries.get(relsPathFor(path))
+    if (!bytes) continue
+    const dir = dirname(path)
+    for (const rel of parseRelationships(decoder.decode(bytes))) {
+      if (rel.targetMode === "External") continue
+      const resolved = resolvePath(dir, rel.target)
+      if (!entries.has(resolved)) continue
+      const target = dir === "xl/worksheets" ? rel.target : "/" + resolved
+      const kind = rel.type.slice(rel.type.lastIndexOf("/") + 1)
+      if (kind === "drawing") {
+        const n = Number(/^xl\/drawings\/drawing(\d+)\.xml$/i.exec(resolved)?.[1])
+        if (n) last = Math.max(last, n)
+        if (links) links.hadDrawing = true
+        if (
+          !n ||
+          !links ||
+          entry?.result.drawingRId ||
+          links.drawingTarget ||
+          !hasChartReference(entries.get(resolved)!)
+        ) {
+          drop.add(resolved)
+          continue
+        }
+        drawings.add(n)
+        links.drawingTarget = target
+      } else if (!links) {
+        drop.add(resolved)
+        continue
+      } else if (kind === "slicer") links.slicers.push(target)
+      else if (kind === "timeline") links.timelines.push(target)
+      else if (kind === "pivotTable") links.pivots.push(target)
+      else if (kind === "threadedComment") links.threaded = target
+      else if (kind === "printerSettings") {
+        links.printer = target
+        types.printerSettings ??= new Set()
+        types.printerSettings.add(resolved)
+      } else continue
+      keep.add(resolved)
+    }
+  }
+
+  includeDependencies(entries, keep)
+  includeDependencies(entries, drop)
+
+  // An explicit thread target takes precedence over the sheet-number fallback.
+  for (const [index, original] of originalSheetPaths.entries()) {
+    if (!original) continue
+    drop.add(original)
+    drop.add(relsPathFor(original))
+    const path = part.threadedPath(index + 1)
+    if (!entries.has(path) || keep.has(path) || drop.has(path)) continue
+    const links = owners.get(index)?.saved
+    if (links && !links.threaded) {
+      links.threaded = "../" + path.slice(3)
+      keep.add(path)
+    } else drop.add(path)
+  }
+  for (const entry of sheets) {
+    if (entry.result.drawingRId && drawings.has(entry.number)) entry.drawingNumber = ++last
+    const charts = source[entry.number - 1].charts
+    if (!charts?.length || (!entry.result.drawingRId && entry.saved?.hadDrawing)) continue
+    entry.charts = toWriteCharts(charts)
+    if (!entry.result.drawingRId && entry.charts.length) entry.drawingNumber = ++last
+  }
+  types.drawingIndices = [...drawings]
+  for (const path of keep) drop.delete(path)
+  return { keep, drop }
 }
 
-export function restoreParts(pkg: XlsxPackage, source: Sheet[], entries: Entries): Set<string> {
+function reserveMedia({ sheets, types, saved }: XlsxPackage, keep: Set<string>): void {
+  let firstMedia = Infinity
+  let lastMedia = 0
+  for (const path of keep) {
+    if (!path.includes("media/")) continue
+    types.imageExtensions ??= new Set()
+    types.imageExtensions.add(path.slice(path.lastIndexOf(".") + 1).toLowerCase())
+    const n = Number(/^xl\/media\/image(\d+)\./i.exec(path)?.[1])
+    if (n) {
+      firstMedia = Math.min(firstMedia, n)
+      lastMedia = Math.max(lastMedia, n)
+    }
+  }
+  if (lastMedia && saved) {
+    let count = 0
+    for (const { sheet } of sheets)
+      count += (sheet.images?.length ?? 0) + Number(!!sheet.backgroundImage)
+    if (count >= firstMedia) saved.firstImage = lastMedia + 1
+  }
+}
+
+export function restoreParts(pkg: XlsxPackage, source: Sheet[], state: RoundtripState): Preserved {
   const { types } = pkg
-  numberedParts(entries, types)
-  const caches = collectWorkbookPivotCaches(entries)
+  const entries = state.rawEntries
+  const preserved = restoreSheetParts(pkg, source, state)
+  numberedParts(entries, types, preserved.drop)
+  reserveMedia(pkg, preserved.keep)
+  types.hasTheme = entries.has(part.THEME)
+  const custom = entries.get(part.CUSTOM)
+  if (custom && pkg.saved) {
+    const original = parseCustomProperties(new TextDecoder().decode(custom))
+    const edited = pkg.options.properties?.custom ?? {}
+    pkg.saved.keepCustom =
+      Object.keys(edited).length === Object.keys(original).length &&
+      Object.entries(original).every(([key, value]) => sameValue(value, edited[key]))
+  }
+  const caches = collectWorkbookPivotCaches(entries).filter((c) => !preserved.drop.has(c.path))
   pkg.caches = caches
   types.pivotCacheDefinitionPaths = caches
     .filter((c) => !STANDARD_PIVOT_CACHE_DEFINITION.test(c.path))
@@ -171,69 +213,29 @@ export function restoreParts(pkg: XlsxPackage, source: Sheet[], entries: Entries
   types.pivotCacheRecordPaths = caches
     .flatMap((c) => c.recordsPaths)
     .filter((p) => !STANDARD_PIVOT_CACHE_RECORDS.test(p))
-  const keep = collectCellImageMediaPaths(entries)
-  restoreSheetParts(pkg, source, entries, keep)
-  return keep
+  return preserved
 }
 
 export function copyPreserved(
-  { zip, types, sheets }: XlsxPackage,
+  { zip, saved }: XlsxPackage,
   entries: Entries,
-  keep: Set<string>,
+  { keep, drop }: Preserved,
 ): void {
-  const replaced = new Set<string>()
-  // A cell-image target can also be an exact path owned by the regenerated package.
-  if (keep.size) {
-    replaced.add("[Content_Types].xml")
-    replaced.add("_rels/.rels")
-    replaced.add(part.WORKBOOK)
-    replaced.add(relsPathFor(part.WORKBOOK))
-    replaced.add(part.STYLES)
-    replaced.add(part.CORE)
-    replaced.add(part.APP)
-    if (types.hasSharedStrings) replaced.add(part.STRINGS)
-  }
-  for (const { number, result, comments, drawing } of sheets) {
-    if (keep.size) {
-      replaced.add(part.worksheetPath(number))
-      replaced.add(relsPathFor(part.worksheetPath(number)))
-      if (comments) {
-        replaced.add(part.commentsPath(number))
-        replaced.add(part.vmlPath(number))
-      }
-      for (const table of result.tables) replaced.add(part.tablePath(table.globalTableIndex))
-    }
-    if (!drawing) continue
-    if (keep.size) {
-      replaced.add(drawing.path)
-      replaced.add(relsPathFor(drawing.path))
-      for (const image of drawing.body.images) replaced.add(image.path)
-    }
-    for (const chart of drawing.body.charts) {
-      const path = part.chartPath(chart.globalChartIndex)
-      replaced.add(path)
-      replaced.add(relsPathFor(path))
-    }
-  }
   for (const [path, data] of entries) {
+    if (drop.has(path)) continue
     const lower = path.toLowerCase()
-    if (lower === "xl/calcchain.xml" || replaced.has(path)) continue
-    if (types.hasMetadata && lower === METADATA_PART_PATH) continue
-    if (types.hasFeaturePropertyBag && lower === FEATURE_PROPERTY_BAG_PART_PATH) continue
-    if (!keep.has(lower) && regenerated.some((prefix) => lower.startsWith(prefix))) continue
+    if (
+      lower === "xl/calcchain.xml" ||
+      lower === METADATA_PART_PATH ||
+      lower === FEATURE_PROPERTY_BAG_PART_PATH
+    )
+      continue
+    if (path === part.CUSTOM && !saved?.keepCustom) continue
+    if (regenerated.some((prefix) => lower.startsWith(prefix))) continue
+    if (!keep.has(path) && /^xl\/(?:drawings\/(?:_rels\/)?drawing|media\/image)/.test(lower))
+      continue
     zip.add(path, data, { compress: false })
   }
-}
-
-function collectCellImageMediaPaths(entries: Entries): Set<string> {
-  const paths = new Set<string>()
-  const data = entries.get(relsPathFor(part.CELL_IMAGES))
-  if (data) {
-    const xml = new TextDecoder().decode(data)
-    for (const m of xml.matchAll(/Target\s*=\s*"([^"]+)"/g))
-      paths.add(resolvePath("xl", m[1]).toLowerCase())
-  }
-  return paths
 }
 
 function hasChartReference(data: Uint8Array): boolean {
