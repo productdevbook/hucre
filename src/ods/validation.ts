@@ -339,110 +339,111 @@ export interface TableValidations {
 export function createValidationReader(
   spreadsheet: XmlElement,
   toExcel: (formula: string, shift?: Shift) => string | undefined,
-): (() => TableValidations) | undefined {
-  const declared = new Map<string, XmlElement>()
-  const block = attrChild(spreadsheet, "content-validations")
-  for (const el of block?.children ?? []) {
-    if (typeof el !== "string") declared.set(el.attrs["table:name"]!, el)
+): () => TableValidations {
+  // Read when first asked for: a document may declare them after its tables.
+  let declarations: Map<string, XmlElement> | undefined
+  const declared = () => {
+    if (declarations) return declarations
+    declarations = new Map()
+    for (const el of attrChild(spreadsheet, "content-validations")?.children ?? []) {
+      if (typeof el !== "string") declarations.set(el.attrs["table:name"]!, el)
+    }
+    return declarations
   }
 
-  return declared.size === 0
-    ? undefined
-    : () => {
-        const areas = new Map<string, Area[]>()
-        const open = new Map<string, Area>()
-        let at = 0
-        return {
-          /** One `table:table-row`, with its repeat count. */
-          add(row: XmlElement, repeat: number): void {
-            const r1 = at
-            const r2 = Math.min(at + repeat, MAX_ROW_INDEX + 1) - 1
-            at += repeat
-            if (r2 < r1) return
-            let col = 0
-            let run: { c1: number; c2: number; name: string } | undefined
-            const flush = () => {
-              if (!run) return
-              const key = `${run.c1},${run.c2},${run.name}`
-              let area = open.get(key)
-              if (area?.r2 === r1 - 1) area.r2 = r2
-              else {
-                area = { r1, c1: run.c1, r2, c2: run.c2 }
-                open.set(key, area)
-                if (!areas.has(run.name)) areas.set(run.name, [])
-                areas.get(run.name)!.push(area)
-              }
-              run = undefined
-            }
-            for (const cell of row.children) {
-              if (typeof cell === "string" || !cell.local.endsWith("table-cell")) continue
-              const count = Number(cell.attrs["table:number-columns-repeated"] ?? "1")
-              if (!(count > 0)) continue
-              const end = Math.min(col + Math.ceil(count), MAX_COL_INDEX + 1) - 1
-              const name = cell.attrs["table:content-validation-name"]
-              if (run && run.name !== name) flush()
-              if (name !== undefined && declared.has(name) && end >= col) {
-                if (run) run.c2 = end
-                else run = { c1: col, c2: end, name }
-              }
-              col = end + 1
-            }
-            flush()
-          },
-          finish(): DataValidation[] | undefined {
-            const out: DataValidation[] = []
-            // Declaration order, which is the order they were written in.
-            for (const [name, el] of declared) {
-              const list = areas.get(name)
-              if (!list) continue
-              const condition = el.attrs["table:condition"] ?? ""
-              const base = /\.\$?([A-Z]{1,3})\$?(\d+)$/.exec(
-                el.attrs["table:base-cell-address"] ?? "",
-              )
-              let shift: Shift | undefined
-              if (base) {
-                const col = letterToCol(base[1]!)
-                const row = Number(base[2]) - 1
-                // A formula is written against the first area listed, so the
-                // one the base cell heads goes first.
-                const head = list.findIndex((area) => area.r1 === row && area.c1 === col)
-                if (head > 0) list.unshift(...list.splice(head, 1))
-                const rows = list[0]!.r1 - row
-                const cols = list[0]!.c1 - col
-                if (rows || cols) shift = { rows, cols }
-              }
-              const parsed = unlessUntranslatable(() =>
-                parseCondition(condition, (formula) => toExcel(formula, shift)),
-              )
-              if (!parsed) continue
-              const range = list
-                .map(({ r1, c1, r2, c2 }) => {
-                  const from = `${colToLetter(c1)}${r1 + 1}`
-                  return r1 === r2 && c1 === c2 ? from : `${from}:${colToLetter(c2)}${r2 + 1}`
-                })
-                .join(" ")
-              const dv = { ...parsed, range } as DataValidation
-              if (el.attrs["table:allow-empty-cell"] !== "false") dv.allowBlank = true
-              const help = attrChild(el, "help-message")
-              if (help) {
-                if (help.attrs["table:display"] === "true") dv.showInputMessage = true
-                if (help.attrs["table:title"]) dv.inputTitle = help.attrs["table:title"]
-                const text = messageText(help)
-                if (text) dv.inputMessage = text
-              }
-              const error = attrChild(el, "error-message")
-              if (error) {
-                if (error.attrs["table:display"] === "true") dv.showErrorMessage = true
-                const style = error.attrs["table:message-type"]
-                if (style === "warning" || style === "information") dv.errorStyle = style
-                if (error.attrs["table:title"]) dv.errorTitle = error.attrs["table:title"]
-                const text = messageText(error)
-                if (text) dv.errorMessage = text
-              }
-              out.push(dv)
-            }
-            return out.length ? out : undefined
-          },
+  return () => {
+    const areas = new Map<string, Area[]>()
+    const open = new Map<string, Area>()
+    let at = 0
+    return {
+      /** One `table:table-row`, with its repeat count. */
+      add(row: XmlElement, repeat: number): void {
+        const r1 = at
+        const r2 = Math.min(at + repeat, MAX_ROW_INDEX + 1) - 1
+        at += repeat
+        if (r2 < r1) return
+        let col = 0
+        let run: { c1: number; c2: number; name: string } | undefined
+        const flush = () => {
+          if (!run) return
+          const key = `${run.c1},${run.c2},${run.name}`
+          let area = open.get(key)
+          if (area?.r2 === r1 - 1) area.r2 = r2
+          else {
+            area = { r1, c1: run.c1, r2, c2: run.c2 }
+            open.set(key, area)
+            if (!areas.has(run.name)) areas.set(run.name, [])
+            areas.get(run.name)!.push(area)
+          }
+          run = undefined
         }
-      }
+        for (const cell of row.children) {
+          if (typeof cell === "string" || !cell.local.endsWith("table-cell")) continue
+          const count = Number(cell.attrs["table:number-columns-repeated"] ?? "1")
+          if (!(count > 0)) continue
+          const end = Math.min(col + Math.ceil(count), MAX_COL_INDEX + 1) - 1
+          const name = cell.attrs["table:content-validation-name"]
+          if (run && run.name !== name) flush()
+          if (name !== undefined && end >= col) {
+            if (run) run.c2 = end
+            else run = { c1: col, c2: end, name }
+          }
+          col = end + 1
+        }
+        flush()
+      },
+      finish(): DataValidation[] | undefined {
+        const out: DataValidation[] = []
+        // Declaration order, which is the order they were written in.
+        for (const [name, el] of declared()) {
+          const list = areas.get(name)
+          if (!list) continue
+          const condition = el.attrs["table:condition"] ?? ""
+          const base = /\.\$?([A-Z]{1,3})\$?(\d+)$/.exec(el.attrs["table:base-cell-address"] ?? "")
+          let shift: Shift | undefined
+          if (base) {
+            const col = letterToCol(base[1]!)
+            const row = Number(base[2]) - 1
+            // A formula is written against the first area listed, so the
+            // one the base cell heads goes first.
+            const head = list.findIndex((area) => area.r1 === row && area.c1 === col)
+            if (head > 0) list.unshift(...list.splice(head, 1))
+            const rows = list[0]!.r1 - row
+            const cols = list[0]!.c1 - col
+            if (rows || cols) shift = { rows, cols }
+          }
+          const parsed = unlessUntranslatable(() =>
+            parseCondition(condition, (formula) => toExcel(formula, shift)),
+          )
+          if (!parsed) continue
+          const range = list
+            .map(({ r1, c1, r2, c2 }) => {
+              const from = `${colToLetter(c1)}${r1 + 1}`
+              return r1 === r2 && c1 === c2 ? from : `${from}:${colToLetter(c2)}${r2 + 1}`
+            })
+            .join(" ")
+          const dv = { ...parsed, range } as DataValidation
+          if (el.attrs["table:allow-empty-cell"] !== "false") dv.allowBlank = true
+          const help = attrChild(el, "help-message")
+          if (help) {
+            if (help.attrs["table:display"] === "true") dv.showInputMessage = true
+            if (help.attrs["table:title"]) dv.inputTitle = help.attrs["table:title"]
+            const text = messageText(help)
+            if (text) dv.inputMessage = text
+          }
+          const error = attrChild(el, "error-message")
+          if (error) {
+            if (error.attrs["table:display"] === "true") dv.showErrorMessage = true
+            const style = error.attrs["table:message-type"]
+            if (style === "warning" || style === "information") dv.errorStyle = style
+            if (error.attrs["table:title"]) dv.errorTitle = error.attrs["table:title"]
+            const text = messageText(error)
+            if (text) dv.errorMessage = text
+          }
+          out.push(dv)
+        }
+        return out.length ? out : undefined
+      },
+    }
+  }
 }

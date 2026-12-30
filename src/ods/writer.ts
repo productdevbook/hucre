@@ -320,7 +320,7 @@ export function cellToOds(
 
   const formula = ctx?.cellOverride?.formula
   if (formula) {
-    const translated = excelFormulaToOds(formula)
+    const translated = excelFormulaToOds(formula, collector.definedNames)
     if (translated === undefined) value ??= ctx.cellOverride!.formulaResult ?? null
     else attrs += ` table:formula="${xmlEscapeAttr(translated)}"`
   }
@@ -673,7 +673,11 @@ function tableStyleName(
     : undefined
 }
 
-const conditionOperand = (formula: string) => excelFormulaToOds(formula)?.slice("of:=".length)
+const operandTranslator = (names: ReadonlySet<string>) => (formula: string) =>
+  excelFormulaToOds(formula, names)?.slice("of:=".length)
+
+const definedNames = (options: WriteOptions): ReadonlySet<string> =>
+  new Set(options.namedRanges?.map((named) => named.name.toLowerCase()))
 
 const sheetAddress = (range: string, sheet: string) =>
   excelRangeToOdsAddress(range, rangeLocator(sheet))?.address
@@ -687,7 +691,11 @@ function writeContentXml(
   const { sheets } = options
 
   const styleCollector = createStyleCollector()
-  const validations = createValidationWriter(conditionOperand, odsEscape)
+  styleCollector.definedNames = definedNames(options)
+  const validations = createValidationWriter(
+    operandTranslator(styleCollector.definedNames),
+    odsEscape,
+  )
   const styleNames = new Map<CellStyle, string>()
   const names = groupNamedRanges(options.namedRanges)
   const layouts = new Map<string, string>()
@@ -1123,7 +1131,10 @@ export async function writeOds(options: WriteOptions): Promise<WriteOutput> {
   // META-INF/manifest.xml
   // content.xml — main spreadsheet data
   const pictures = createPictures()
-  const conditional = createConditionalWriter(conditionOperand, sheetAddress)
+  const conditional = createConditionalWriter(
+    operandTranslator(definedNames(options)),
+    sheetAddress,
+  )
   const content = writeContentXml(options, pictures, conditional)
   zip.add("META-INF/manifest.xml", encoder.encode(writeManifestXml(pictures.parts.values())))
   zip.add("content.xml", content)

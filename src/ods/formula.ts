@@ -4,6 +4,7 @@
 
 import { colToLetter, letterToCol } from "../cell-utils"
 import { MAX_COL_INDEX } from "../limits"
+import { quoteSheetName } from "../xlsx/sheet-name"
 
 export const STRING: RegExp = /"(?:[^"]|"")*"/y
 export const ERROR: RegExp = /#(?:NULL!|DIV\/0!|VALUE!|REF!|NAME\?|NUM!|N\/A)/y
@@ -102,12 +103,14 @@ function excelReference(body: string, shift: Shift | undefined): string | undefi
 
   let prefix = ""
   if (sheet !== undefined) {
-    prefix = sheet
+    const excelName = (name: string) => (name.startsWith("'") ? name : quoteSheetName(name))
+    prefix = excelName(sheet)
     if (endSheet !== undefined && unquote(endSheet) !== unquote(sheet)) {
+      const last = excelName(endSheet)
       prefix =
-        sheet.startsWith("'") || endSheet.startsWith("'")
+        prefix.startsWith("'") || last.startsWith("'")
           ? `'${`${unquote(sheet)}:${unquote(endSheet)}`.replaceAll("'", "''")}'`
-          : `${sheet}:${endSheet}`
+          : `${prefix}:${last}`
     }
     prefix += "!"
   } else if (endSheet !== undefined) return undefined

@@ -109,6 +109,9 @@ function anchorPoint(row: number, col: number, x: string | undefined, y: string 
   return point
 }
 
+const inGrid = ({ row, col }: { row: number; col: number }) =>
+  row >= 0 && row <= MAX_ROW_INDEX && col >= 0 && col <= MAX_COL_INDEX
+
 function readFrame(frame: XmlElement, row: number, col: number): Frame | undefined {
   let path: string | undefined
   let type: SheetImage["type"] | undefined
@@ -127,8 +130,8 @@ function readFrame(frame: XmlElement, row: number, col: number): Frame | undefin
   const a = frame.attrs
   const anchor: SheetImage["anchor"] = { from: anchorPoint(row, col, a["svg:x"], a["svg:y"]) }
   const end = a["table:end-cell-address"]
-  if (end) {
-    const to = parseCellRef(splitAddress(end).cells[0]!.replaceAll("$", ""))
+  const to = end ? parseCellRef(splitAddress(end).cells[0]!.replaceAll("$", "")) : undefined
+  if (to && inGrid(to) && to.row >= row && to.col >= col) {
     anchor.to = anchorPoint(to.row, to.col, a["table:end-x"], a["table:end-y"])
   }
   const image: Frame["image"] = { type, anchor }
@@ -147,7 +150,7 @@ export function readFrames(tableRow: XmlElement, row: number, out: Frame[]): voi
   for (const cell of tableRow.children) {
     if (typeof cell === "string") continue
     for (const c of cell.children) {
-      if (typeof c !== "string" && c.local === "frame") {
+      if (typeof c !== "string" && c.local === "frame" && inGrid({ row, col })) {
         const frame = readFrame(c, row, col)
         if (frame) out.push(frame)
       }

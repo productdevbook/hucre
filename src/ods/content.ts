@@ -93,45 +93,56 @@ export function extractTextAndHyperlink(cell: XmlElement, span?: ParsedStyles["s
   return result
 }
 
-function collectText(
-  el: XmlElement,
-  result: CellText,
-  span?: ParsedStyles["span"],
-  font?: Attrs,
-): string {
+// A stack rather than recursion: a file nests spans as deeply as it likes.
+function collectText(paragraph: XmlElement, result: CellText, span?: ParsedStyles["span"]): string {
+  // Almost every paragraph is one string.
+  const [only] = paragraph.children
+  if (paragraph.children.length === 1 && typeof only === "string") {
+    result.segments?.push([only, undefined])
+    return only
+  }
   let text = ""
-  for (const child of el.children) {
-    const before = text.length
-    if (typeof child === "string") {
-      text += child
+  let font: Attrs | undefined
+  let linkStart = -1
+  const push = (piece: string) => {
+    text += piece
+    if (piece) result.segments?.push([piece, font])
+  }
+  interface Frame {
+    children: XmlElement["children"]
+    at: number
+    font: Attrs | undefined
+    link?: Hyperlink
+  }
+  const stack: Frame[] = [{ children: paragraph.children, at: 0, font }]
+  while (stack.length) {
+    const frame = stack[stack.length - 1]!
+    const child = frame.children[frame.at++]
+    font = frame.font
+    if (child === undefined) {
+      if (frame.link) frame.link.display = text.slice(linkStart)
+      stack.pop()
+    } else if (typeof child === "string") {
+      push(child)
+    } else if (child.local === "s") {
+      // Free-form integer from the file — uncapped it reaches a raw
+      // RangeError, or allocates a gigabyte for one cell. See #363.
+      push(" ".repeat(clampRepeat(child.attrs["text:c"])))
+    } else if (child.local === "line-break") {
+      push("\n")
+    } else if (child.local === "tab") {
+      push("\t")
     } else {
-      const local = child.local
-      if (local === "s") {
-        // <text:s/> or <text:s text:c="N"/> — space characters
-        // Free-form integer from the file — uncapped it reaches a raw
-        // RangeError, or allocates a gigabyte for one cell. See #363.
-        const count = clampRepeat(child.attrs["text:c"])
-        text += " ".repeat(count)
-      } else if (local === "line-break") {
-        // <text:line-break/> — newline
-        text += "\n"
-      } else if (local === "tab") {
-        // <text:tab/> — tab character
-        text += "\t"
-      } else {
-        const target = local === "a" && child.attrs["xlink:href"]
-        if (target && !result.hyperlink) {
-          const link = (result.hyperlink = { target, display: "" })
-          link.display = collectText(child, result, span, font)
-          text += link.display
-        } else {
-          const inner = local === "span" ? span?.(font, child.attrs["text:style-name"]) : undefined
-          text += collectText(child, result, span, inner ?? font)
-        }
-        continue
+      const next: Frame = { children: child.children, at: 0, font }
+      const target = child.local === "a" && child.attrs["xlink:href"]
+      if (target && !result.hyperlink) {
+        next.link = result.hyperlink = { target, display: "" }
+        linkStart = text.length
+      } else if (child.local === "span") {
+        next.font = span?.(font, child.attrs["text:style-name"]) ?? font
       }
+      stack.push(next)
     }
-    if (text.length > before) result.segments?.push([text.slice(before), font])
   }
   return text
 }

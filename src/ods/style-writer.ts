@@ -666,6 +666,8 @@ function cellStyleChildren(style: CellStyle): string[] {
 // ── Style Collector ────────────────────────────────────────────────
 
 export interface StyleCollector {
+  /** Lower-cased defined names, which formulas must not read as cells. */
+  definedNames?: ReadonlySet<string>
   /** Map from style key → style name (e.g. "ce1") */
   styleMap: Map<string, string>
   /** Map from style name → XML element string */

@@ -3,6 +3,7 @@
 
 import type { HeaderFooter, PageMargins, PageSetup, PaperSize, Sheet, WriteSheet } from "../_types"
 import { colToLetter } from "../_cell-address"
+import { MAX_COL_INDEX } from "../limits"
 import { xmlElement, xmlSelfClose } from "../xml/writer"
 import type { XmlElement } from "../xml/parser"
 import { addressList, splitAddress } from "./address"
@@ -323,9 +324,9 @@ function headerColumns(table: XmlElement): string | undefined {
     const [el, header] = stack.pop()!
     if (el.local === "table-column") {
       const next = at + clampRepeat(el.attrs["table:number-columns-repeated"])
-      if (header) {
+      if (header && at <= MAX_COL_INDEX) {
         first ??= at
-        last = next - 1
+        last = Math.min(next - 1, MAX_COL_INDEX)
       }
       at = next
     } else if (el === table || /^table-(header-)?column/.test(el.local)) {

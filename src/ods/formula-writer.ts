@@ -76,7 +76,7 @@ function odfSheet(name: string): string {
 
 const column = (ref: string) => letterToCol(ref.replace(/[$\d]/g, "").toUpperCase())
 
-function odfReference(match: RegExpExecArray): string | undefined {
+function odfReference(match: RegExpExecArray, names?: ReadonlySet<string>): string | undefined {
   const [, quotedOrBare, bare, dotted, cell, endSheet, endCell, col, endCol, row, endRow] = match
   const from = cell ?? col ?? row!
   const to = endCell ?? endCol ?? endRow
@@ -86,6 +86,10 @@ function odfReference(match: RegExpExecArray): string | undefined {
     }
   }
   let first = quotedOrBare ?? dotted
+  // `Rate.Q1` may be a sheet and a cell, unless the workbook declares the name.
+  if (dotted !== undefined && names?.has(match[0].toLowerCase())) return undefined
+  // A quoted name with brackets can only be another workbook's.
+  if (first?.includes("[")) return undefined
   let last = bare ?? endSheet
   if (first !== undefined) {
     first = unquote(first)
@@ -102,7 +106,10 @@ function odfReference(match: RegExpExecArray): string | undefined {
 }
 
 /** `SUM(A1,B1)` -> `of:=SUM([.A1];[.B1])`, or undefined when ODF cannot say it. */
-export function excelFormulaToOds(formula: string): string | undefined {
+export function excelFormulaToOds(
+  formula: string,
+  names?: ReadonlySet<string>,
+): string | undefined {
   const scanner = { text: formula, at: 0 }
   // One entry per open parenthesis: a comma means something else in each.
   const calls: boolean[] = []
@@ -126,7 +133,7 @@ export function excelFormulaToOds(formula: string): string | undefined {
     }
     const start = scanner.at
     if ((match = eat(scanner, REFERENCE))) {
-      const reference = odfReference(match)
+      const reference = odfReference(match, names)
       if (reference !== undefined) {
         emit(reference, true, true)
         continue

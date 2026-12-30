@@ -186,18 +186,21 @@ function createContentReader(
   let document: XmlElement | undefined
   let parsed: ParsedStyles | undefined
   let styleDefs = new Map<string, CellStyle>()
-  let validationReader: ReturnType<typeof createValidationReader>
+  let validationReader: ReturnType<typeof createValidationReader> | undefined
   let repeatedRuns = 0
   const rowStyles = new Set<string>()
   const sheetsOf = new Map<XmlElement, SheetRows | null>()
   const tablesOf = createTableList()
   let seen = 0
 
-  // The automatic styles and validations precede the tables, so they are
-  // complete by the first row.
+  let first: XmlElement | undefined
+
+  // The automatic styles precede the tables, so they are complete by the first row.
   function begin(root: XmlElement, spreadsheet: XmlElement | undefined): void {
     if (document) return
     document = root
+    const body = findChild(root, "body")
+    first = body && findChild(body, "spreadsheet")
     parsed = readStyles ? parseCellStyles(root, stylesDoc) : undefined
     if (parsed) styleDefs = parsed.cells
     validationReader =
@@ -253,6 +256,8 @@ function createContentReader(
     header: boolean,
   ): void {
     begin(root, spreadsheet)
+    // Only the first spreadsheet of a document is one.
+    if (spreadsheet !== first) return
     const styleName = tableRow.attrs["table:style-name"]
     if (styleName !== undefined) rowStyles.add(styleName)
     const sheet = sheetOf(spreadsheet, table)
@@ -262,7 +267,10 @@ function createContentReader(
     if (!(rowRepeat > 0)) return
     // Validations cover rows that `maxRows` and trimming drop.
     sheet.validations?.add(tableRow, rowRepeat)
-    if (header) sheet.titles = [sheet.titles?.[0] ?? sheet.seenRows, sheet.seenRows + rowRepeat - 1]
+    if (header && sheet.seenRows <= MAX_ROW_INDEX) {
+      const last = Math.min(sheet.seenRows + rowRepeat - 1, MAX_ROW_INDEX)
+      sheet.titles = [sheet.titles?.[0] ?? sheet.seenRows, last]
+    }
     readFrames(tableRow, sheet.seenRows, sheet.frames)
     sheet.seenRows += rowRepeat
 
