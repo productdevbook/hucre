@@ -18,7 +18,7 @@ import {
   unquote,
 } from "./formula"
 
-const ARRAY = /\{(?:"(?:[^"]|"")*"|[^"{}])*\}/y
+const ARRAY = /\{(?:"[^"]*"|[^"{}])*\}/y
 const SHEET = `(?:${QUOTED}|[\\p{L}\\p{N}_][\\p{L}\\p{N}_.]*)`
 const COL = "\\$?[A-Za-z]{1,3}"
 const ROW = "\\$?\\d+"
@@ -133,7 +133,11 @@ export function excelFormulaToOds(formula: string): string | undefined {
       }
       scanner.at = start
     }
-    if ((match = eat(scanner, STRING) ?? eat(scanner, NUMBER))) {
+    if ((match = eat(scanner, STRING))) {
+      emit(match[0], false, false)
+    } else if ((match = eat(scanner, NUMBER))) {
+      // Numbers run together would have the reference rule rescan the tail at each.
+      if (/^[\p{L}\p{N}_.]/u.test(formula.charAt(scanner.at))) return undefined
       emit(match[0], false, false)
     } else if ((match = eat(scanner, ERROR))) {
       emit(match[0], true, true)

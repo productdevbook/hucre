@@ -492,6 +492,9 @@ function rowAttributes(sheet: WriteSheet, layouts: Map<string, string>) {
 
 // ── Row serialization with merge and cell override support ──────────
 
+const validationAt = (areas: ReturnType<SheetValidations["row"]>, col: number) =>
+  areas.find((area) => area.c1 <= col && col <= area.c2)?.name
+
 function rowToOds(
   row: CellValue[],
   rowIndex: number,
@@ -517,20 +520,19 @@ function rowToOds(
 
     // Check if this cell is covered by a merge
     if (mergeMap.covered.has(key)) {
-      // Count consecutive covered cells
+      const name = validationAt(areas, i)
       let count = 1
-      while (i + count <= lastMeaningful && mergeMap.covered.has(`${rowIndex},${i + count}`)) {
+      while (
+        i + count <= lastMeaningful &&
+        mergeMap.covered.has(`${rowIndex},${i + count}`) &&
+        validationAt(areas, i + count) === name
+      ) {
         count++
       }
-      if (count > 1) {
-        cellElements.push(
-          xmlSelfClose("table:covered-table-cell", {
-            "table:number-columns-repeated": String(count),
-          }),
-        )
-      } else {
-        cellElements.push(xmlSelfClose("table:covered-table-cell"))
-      }
+      const covered: Record<string, string> = {}
+      if (name) covered["table:content-validation-name"] = name
+      if (count > 1) covered["table:number-columns-repeated"] = String(count)
+      cellElements.push(xmlSelfClose("table:covered-table-cell", covered))
       i += count
       continue
     }
@@ -557,7 +559,7 @@ function rowToOds(
       ctx.rowSpan = mergeInfo.rowSpan
     }
 
-    const validation = areas.find((area) => area.c1 <= i && i <= area.c2)?.name
+    const validation = validationAt(areas, i)
 
     // Style from cell override
     const { style, time } = odsCellStyle(cell ?? null, cellOverride?.style)

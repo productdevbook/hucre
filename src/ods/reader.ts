@@ -14,7 +14,7 @@ import type {
   Hyperlink,
   NamedRange,
 } from "../_types"
-import { ParseError, ZipError } from "../errors"
+import { ParseError, XmlError, ZipError } from "../errors"
 import { recordOpenedValues } from "../_opened-values"
 import { cloneCellStyle } from "../_style"
 import { assertNotEncrypted, readInputToUint8Array } from "../_input"
@@ -252,8 +252,8 @@ function parseContentXml(
   const namedRanges: NamedRange[] = []
   readNamedRanges(spreadsheet, namedRanges)
 
-  const validations = createValidationReader(spreadsheet, (formula) =>
-    odsFormulaToExcel(`of:=${formula}`),
+  const validations = createValidationReader(spreadsheet, (formula, shift) =>
+    odsFormulaToExcel(`of:=${formula}`, shift),
   )
   const filter = options?.sheets
   for (const [index, table] of tables.entries()) {
@@ -560,6 +560,15 @@ function parseMetaXml(xml: string): Partial<WorkbookProperties> {
 
 // ── Main Reader ─────────────────────────────────────────────────────
 
+function parseOptionalXml(xml: string): XmlElement | undefined {
+  try {
+    return parseXml(xml)
+  } catch (error) {
+    if (error instanceof XmlError) return undefined
+    throw error
+  }
+}
+
 /**
  * Read an ODS file and return a Workbook.
  * Input can be Uint8Array, ArrayBuffer, or ReadableStream&lt;Uint8Array&gt;.
@@ -617,7 +626,10 @@ export async function readOds(input: ReadInput, options?: ReadOptions): Promise<
   }
   const { sheets, namedRanges } = parseContentXml(doc, layouts, options, stylesDoc)
 
-  if (zip.has("settings.xml")) readPanes(parseXml(await extract("settings.xml")), sheets)
+  if (zip.has("settings.xml")) {
+    const settings = parseOptionalXml(await extract("settings.xml"))
+    if (settings) readPanes(settings, sheets)
+  }
 
   // 4. Parse meta.xml (optional)
   let properties: WorkbookProperties | undefined

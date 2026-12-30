@@ -2,13 +2,17 @@
 // the writing direction shares. `undefined` means Excel cannot say it; the
 // caller keeps the cached value and drops the formula.
 
+import { colToLetter, letterToCol } from "../cell-utils"
+import { MAX_COL_INDEX } from "../limits"
+
 export const STRING: RegExp = /"(?:[^"]|"")*"/y
 export const ERROR: RegExp = /#(?:NULL!|DIV\/0!|VALUE!|REF!|NAME\?|NUM!|N\/A)/y
 export const NUMBER: RegExp = /(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?/y
 export const NAME: RegExp = /[\p{L}_\\][\p{L}\p{N}_.\\?]*/uy
 export const SPACE: RegExp = /\s+/y
 export const OPERATOR: RegExp = /<>|<=|>=|[-+*/^&=<>%:]/y
-const ARRAY = /\{(?:"(?:[^"]|"")*"|[^"{}])*\}/y
+// A doubled quote reads as two adjacent strings here, which keeps this linear.
+const ARRAY = /\{(?:"[^"]*"|[^"{}])*\}/y
 const ELEMENT =
   /\s*("(?:[^"]|"")*"|#(?:NULL!|DIV\/0!|VALUE!|REF!|NAME\?|NUM!|N\/A)|-?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?|TRUE|FALSE)\s*([,;|]|$)/iy
 
@@ -16,7 +20,7 @@ export const QUOTED: string = "'(?:[^']|'')+'"
 export const CELL: string = "\\$?[A-Za-z]{1,3}\\$?\\d+"
 const COL = "\\$?[A-Za-z]{1,3}"
 const ROW = "\\$?\\d+"
-const ODF_REFERENCE = /\[((?:'(?:[^']|'')*'|#REF!|[^\]'#])*)\]/y
+const ODF_REFERENCE = /\[((?:'[^']*'|#REF!|[^\]'#])*)\]/y
 const ODF_PART = `(?:\\$?(${QUOTED}|[^.'\\[\\]#$:]+))?\\.(${CELL}|${COL}|${ROW})`
 const ODF_RANGE = new RegExp(`^${ODF_PART}(?::${ODF_PART})?$`)
 
@@ -63,13 +67,38 @@ export function translateArray(
 export const unquote = (sheet: string): string =>
   sheet.startsWith("'") ? sheet.slice(1, -1).replaceAll("''", "'") : sheet
 
-function excelReference(body: string): string | undefined {
+/** How far the relative references of a formula move. */
+export interface Shift {
+  rows: number
+  cols: number
+}
+
+function move(ref: string, { rows, cols }: Shift): string {
+  const [, col = "", row = ""] = /^(\$?[A-Za-z]+)?(\$?\d+)?$/.exec(ref)!
+  let column = col
+  if (col && !col.startsWith("$")) {
+    const at = letterToCol(col.toUpperCase()) + cols
+    if (at < 0 || at > MAX_COL_INDEX) return "#REF!"
+    column = colToLetter(at)
+  }
+  let line = row
+  if (row && !row.startsWith("$")) {
+    const at = Number(row) + rows
+    if (at < 1) return "#REF!"
+    line = String(at)
+  }
+  return column + line
+}
+
+function excelReference(body: string, shift: Shift | undefined): string | undefined {
   if (body.includes("#REF!")) return "#REF!"
   const match = ODF_RANGE.exec(body)
   if (!match) return undefined
-  const [, sheet, from, endSheet, to] = match
+  const [, sheet, start, endSheet, end] = match
+  const from = shift ? move(start!, shift) : start
+  const to = shift && end !== undefined ? move(end, shift) : end
   const kind = (ref: string) => (/^\$?\d/.test(ref) ? 1 : /\d/.test(ref) ? 2 : 3)
-  if (to === undefined ? kind(from!) !== 2 : kind(from!) !== kind(to)) return undefined
+  if (end === undefined ? kind(start!) !== 2 : kind(start!) !== kind(end)) return undefined
 
   let prefix = ""
   if (sheet !== undefined) {
@@ -87,7 +116,7 @@ function excelReference(body: string): string | undefined {
 }
 
 /** `of:=SUM([.A1];[.B1])` -> `SUM(A1,B1)`, or undefined when Excel cannot say it. */
-export function odsFormulaToExcel(formula: string): string | undefined {
+export function odsFormulaToExcel(formula: string, shift?: Shift): string | undefined {
   // `msoxl:` is Excel's own syntax, kept verbatim by the application that wrote it.
   if (formula.startsWith("msoxl:=")) return formula.slice(7)
   const text = formula.replace(/^(?:of:|oooc:)?=/, "")
@@ -105,13 +134,14 @@ export function odsFormulaToExcel(formula: string): string | undefined {
       continue
     }
     if (next === "!") {
+      if (intersect) return undefined
       scanner.at++
       out = out.trimEnd() + " "
       intersect = true
       continue
     }
     if ((match = eat(scanner, ODF_REFERENCE))) {
-      piece = excelReference(match[1]!)
+      piece = excelReference(match[1]!, shift)
     } else if ((match = eat(scanner, STRING) ?? eat(scanner, ERROR) ?? eat(scanner, NUMBER))) {
       piece = match[0]
     } else if ((match = eat(scanner, NAME))) {

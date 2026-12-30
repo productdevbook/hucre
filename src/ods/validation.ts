@@ -1,10 +1,11 @@
 // Data validation: <table:content-validations> and the cells that name them.
 
 import type { DataValidation, ValidationOperator, ValidationType } from "../_types"
-import { colToLetter, letterToCol, replaceA1Ranges } from "../cell-utils"
+import { colToLetter, letterToCol } from "../cell-utils"
 import { MAX_COL_INDEX, MAX_ROW_INDEX } from "../limits"
 import { xmlElement } from "../xml/writer"
 import type { XmlElement } from "../xml/parser"
+import type { Shift } from "./formula"
 
 /** Translates one formula between the Excel and OpenFormula spellings. */
 type Translate = (formula: string) => string | undefined
@@ -287,26 +288,6 @@ function parseCondition(
   return { type, operator: compare[1], formula1: toExcel(rest.slice(compare[0].length)) }
 }
 
-/** Move the relative references of a formula written against another cell. */
-function translate(formula: string, rows: number, cols: number): string {
-  if (!rows && !cols) return formula
-  return replaceA1Ranges(formula, ({ sheet1, ref1, sheet2, ref2 }) => {
-    const move = (ref: string) =>
-      ref.replace(/^(\$?)([A-Za-z]*)(\$?)(\d*)$/, (_, colAbs, col, rowAbs, row) => {
-        const c = col && !colAbs ? letterToCol(col.toUpperCase()) + cols : undefined
-        const r = row && !rowAbs ? Number(row) + rows : undefined
-        if ((c !== undefined && (c < 0 || c > MAX_COL_INDEX)) || (r !== undefined && r < 1)) {
-          return "#REF!"
-        }
-        const column = c === undefined ? col : colToLetter(c)
-        return `${colAbs}${column}${rowAbs}${r ?? row}`
-      })
-    const first = `${sheet1 === undefined ? "" : `${sheet1}!`}${move(ref1)}`
-    if (!ref2) return first
-    return `${first}:${sheet2 === undefined ? "" : `${sheet2}!`}${move(ref2)}`
-  })
-}
-
 const attrChild = (el: XmlElement, local: string) =>
   el.children.find((c): c is XmlElement => typeof c !== "string" && c.local === local)
 
@@ -338,7 +319,7 @@ export interface TableValidations {
 /** A collector per table, or `undefined` when the document declares no validation. */
 export function createValidationReader(
   spreadsheet: XmlElement,
-  toExcel: Translate,
+  toExcel: (formula: string, shift?: Shift) => string | undefined,
 ): (() => TableValidations) | undefined {
   const declared = new Map<string, XmlElement>()
   const block = attrChild(spreadsheet, "content-validations")
@@ -396,7 +377,24 @@ export function createValidationReader(
               const list = areas.get(name)
               if (!list) continue
               const condition = el.attrs["table:condition"] ?? ""
-              const parsed = unlessUntranslatable(() => parseCondition(condition, toExcel))
+              const base = /\.\$?([A-Z]{1,3})\$?(\d+)$/.exec(
+                el.attrs["table:base-cell-address"] ?? "",
+              )
+              let shift: Shift | undefined
+              if (base) {
+                const col = letterToCol(base[1]!)
+                const row = Number(base[2]) - 1
+                // A formula is written against the first area listed, so the
+                // one the base cell heads goes first.
+                const head = list.findIndex((area) => area.r1 === row && area.c1 === col)
+                if (head > 0) list.unshift(...list.splice(head, 1))
+                const rows = list[0]!.r1 - row
+                const cols = list[0]!.c1 - col
+                if (rows || cols) shift = { rows, cols }
+              }
+              const parsed = unlessUntranslatable(() =>
+                parseCondition(condition, (formula) => toExcel(formula, shift)),
+              )
               if (!parsed) continue
               const range = list
                 .map(({ r1, c1, r2, c2 }) => {
@@ -404,15 +402,6 @@ export function createValidationReader(
                   return r1 === r2 && c1 === c2 ? from : `${from}:${colToLetter(c2)}${r2 + 1}`
                 })
                 .join(" ")
-              const base = /\.\$?([A-Z]{1,3})\$?(\d+)$/.exec(
-                el.attrs["table:base-cell-address"] ?? "",
-              )
-              const rows = base ? list[0]!.r1 + 1 - Number(base[2]) : 0
-              const cols = base ? list[0]!.c1 - letterToCol(base[1]!) : 0
-              for (const key of ["formula1", "formula2"] as const) {
-                const formula = parsed[key]
-                if (formula !== undefined) parsed[key] = translate(formula, rows, cols)
-              }
               const dv = { ...parsed, range } as DataValidation
               if (el.attrs["table:allow-empty-cell"] !== "false") dv.allowBlank = true
               const help = attrChild(el, "help-message")
