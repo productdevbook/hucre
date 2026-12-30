@@ -55,20 +55,20 @@ include the file path and line numbers. All mapped assertions must pass.
 note anchors per package. A VML drawing still falls outside XSD validation.
 Its comment references and grid bounds have separate checks.
 
-## Snapshot at 6e85c9f
+## Snapshot at a3174ce
 
-[CI run 52506374652](https://github.com/productdevbook/hucre/actions/runs/52506374652)
+[CI run 52713134152](https://github.com/productdevbook/hucre/actions/runs/52713134152)
 recorded 61 of 61 selected clauses passing from 60 tests and 73 mappings.
-The [report](https://github.com/productdevbook/hucre/actions/runs/52506374652/artifacts/18139121078)
+The [report](https://github.com/productdevbook/hucre/actions/runs/52713134152/artifacts/18224038652)
 contains 164 valid XLSX parts, one excluded VML drawing and 15 valid ODS
-parts. The [desktop samples](https://github.com/productdevbook/hucre/actions/runs/52506374652/artifacts/18137313436)
+parts. The [desktop samples](https://github.com/productdevbook/hucre/actions/runs/52713134152/artifacts/18225710770)
 still need an Excel run. CI artifacts expire. Use the same workflow to
 regenerate the evidence.
 
 | Schema                 |       Source mentions | No match | In fixtures without a match | Distinct names to investigate |
 | ---------------------- | --------------------: | -------: | --------------------------: | ----------------------------: |
-| SpreadsheetML          | 1,326 / 2,117 (62.6%) |      791 |                          21 |                            15 |
-| ODF spreadsheet subset |     156 / 377 (41.4%) |      221 |                           8 |                             8 |
+| SpreadsheetML          | 1,314 / 2,117 (62.1%) |      803 |                          20 |                            14 |
+| ODF spreadsheet subset |     166 / 377 (44.0%) |      211 |                           8 |                             8 |
 
 ## What a missing name means in practice
 
