@@ -34,6 +34,7 @@ export interface ParsedStyles {
   cellStyleXfs?: CellXf[]
   /** Set by openXlsx to have resolved styles carry {@link KEPT_XF}, one object per format. */
   kept?: KeptXf[]
+  owner?: object
   /**
    * Differential formats from `<dxfs>`, indexed by the `dxfId` that
    * conditional-formatting rules (and table styles) reference. Unlike
@@ -596,6 +597,7 @@ export function resolveStyle(styles: ParsedStyles, styleIndex: number): CellStyl
 
   if (styles.kept && (xf.xfId || xf.pivotButton)) {
     ;(result as Kept<CellStyle>)[KEPT_XF] = styles.kept[styleIndex] ??= {
+      owner: styles.owner!,
       xfId: xf.xfId ?? 0,
       pivotButton: !!xf.pivotButton,
     }

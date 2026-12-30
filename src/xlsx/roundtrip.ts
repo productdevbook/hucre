@@ -234,7 +234,10 @@ export async function saveXlsx(
   const state = roundtripState(workbook)
   const { rawEntries } = state
   const { sheets, properties, namedRanges, dateSystem, activeSheet, workbookProtection } = workbook
-  const styles = createStylesCollector(workbook.defaultFont, openedStyles(rawEntries))
+  const styles = createStylesCollector(
+    workbook.defaultFont,
+    openedStyles(rawEntries, state.sheetViews),
+  )
   const options = {
     sheets: sheets.map(writeSheet),
     properties,

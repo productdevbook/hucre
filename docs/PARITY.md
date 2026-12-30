@@ -170,8 +170,8 @@ Named cell styles, each cell format's link to one and its `pivotButton` flag,
 `<f ca="1">` and measured row heights (`ht` without `customHeight`) are kept
 too, without appearing in the model. The named style and pivot button travel
 with a cell's `style` object and copies of it, so assigning a new object drops
-them, and a style copied into another opened workbook takes the named style at
-the same position there. A measured height is written back as it was, so a row
+them. A style copied into another workbook keeps its formatting and pivot button
+but not the named style link. A measured height is written back as it was, so a row
 whose text you make longer keeps its old height until `height` is set.
 
 With no edit at all, 180 workbooks of the repository fixtures and the Open

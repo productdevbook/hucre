@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import {
+  copySheetToWorkbook,
   insertRows,
   openXlsx,
   readXlsx,
@@ -307,6 +308,21 @@ describe("saving keeps what belongs to a cell format or a row", () => {
     const xf = cellXf(await parts(out), "A1")
     expect(xf).toContain('xfId="1"')
     expect(xf).toContain('applyFont="true"')
+  })
+
+  it("drops the named style link of a cell copied into another workbook", async () => {
+    const source = await openXlsx(await named())
+    const target = await openXlsx(await named())
+    copySheetToWorkbook(source.sheets[0]!, target, "Copy")
+    const out = await saveXlsx(target)
+    await validatePackage(out)
+    const map = await parts(out)
+    const xfOf = (path: string) =>
+      ids(map.get(styles)!, "cellXfs")[Number(/ s="(\d+)"/.exec(map.get(path)!)![1])]!
+    expect(xfOf(sheet)).toContain('xfId="1"')
+    const copied = xfOf("xl/worksheets/sheet2.xml")
+    expect(copied).toContain('xfId="0"')
+    expect(copied).toContain('pivotButton="true"')
   })
 
   it("keeps a formula that always recalculates, also after rows move", async () => {

@@ -7,7 +7,10 @@ import { parseXml, type XmlElement } from "../xml/parser"
 import { allElements, childElements, findChild } from "../xml/tree"
 import * as part from "./package-parts"
 
-export function openedStyles(entries: ReadonlyMap<string, Uint8Array>): StylesCollectorOptions {
+export function openedStyles(
+  entries: ReadonlyMap<string, Uint8Array>,
+  owner: object,
+): StylesCollectorOptions {
   const bytes = entries.get(part.STYLES)
   if (!bytes) return {}
   const decoder = new TextDecoder()
@@ -70,6 +73,7 @@ export function openedStyles(entries: ReadonlyMap<string, Uint8Array>): StylesCo
           .join(""),
       })),
       cellStyles: standalone(cellStyles),
+      owner,
     }
   }
 

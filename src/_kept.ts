@@ -9,6 +9,8 @@ export const CALC_ALWAYS: unique symbol = Symbol("calcAlways")
 export const AUTO_HEIGHT: unique symbol = Symbol("autoHeight")
 
 export interface KeptXf {
+  /** The opened workbook `xfId` indexes; it means nothing in another one. */
+  owner: object
   xfId: number
   pivotButton: boolean
 }

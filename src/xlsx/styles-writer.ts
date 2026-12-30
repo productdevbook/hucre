@@ -279,6 +279,7 @@ export interface NamedStyles {
   xfs: { attrs: Record<string, string>; children: string; style: CellStyle }[]
   /** `<cellStyles>` as XML. */
   cellStyles: string
+  owner: object
 }
 
 export interface StylesCollectorOptions {
@@ -584,7 +585,7 @@ export function createStylesCollector(
       : 0
 
     const kept = (style as Kept<CellStyle>)[KEPT_XF]
-    const xfId = kept && kept.xfId < styleXfs.length ? kept.xfId : 0
+    const xfId = kept && kept.owner === options?.namedStyles?.owner ? kept.xfId : 0
     const pivotButton = kept?.pivotButton
 
     const key = [
