@@ -103,7 +103,7 @@ export function decodeOoxmlEscapes(text: string): string {
 
 // ── Attribute Parsing ─────────────────────────────────────────────
 
-function parseAttrs(raw: string, i: number, len: number): Record<string, string> {
+function parseAttrs(raw: string, i: number, len: number, plain: boolean): Record<string, string> {
   const attrs: Record<string, string> = {}
 
   while (i < len) {
@@ -129,20 +129,15 @@ function parseAttrs(raw: string, i: number, len: number): Record<string, string>
 
     if (i >= len) break
 
-    // Read attribute value
+    // An unquoted value is not valid XML, but is read up to whitespace.
     const quote = raw.charCodeAt(i)
-    if (quote === 34 /* " */ || quote === 39 /* ' */) {
-      i++ // skip opening quote
-      const valStart = i
-      while (i < len && raw.charCodeAt(i) !== quote) i++
-      attrs[name] = decodeEntities(normalizeEol(raw.slice(valStart, i)))
-      i++ // skip closing quote
-    } else {
-      // Unquoted value (technically not valid XML, but handle gracefully)
-      const valStart = i
-      while (i < len && !isWhitespace(raw.charCodeAt(i))) i++
-      attrs[name] = decodeEntities(normalizeEol(raw.slice(valStart, i)))
-    }
+    const quoted = quote === 34 /* " */ || quote === 39 /* ' */
+    if (quoted) i++
+    const valStart = i
+    while (i < len && !(quoted ? raw.charCodeAt(i) === quote : isWhitespace(raw.charCodeAt(i)))) i++
+    const value = raw.slice(valStart, i)
+    attrs[name] = plain ? value : decodeEntities(normalizeEol(value))
+    if (quoted) i++
   }
 
   return attrs
@@ -335,6 +330,8 @@ function processSaxBuffer(
 ): string {
   let i = 0
   const len = buf.length
+  // Most spreadsheet XML has no reference and no CR, so ask once, not per value.
+  const plain = buf.indexOf("&") === -1 && buf.indexOf("\r") === -1
 
   while (i < len) {
     if (buf.charCodeAt(i) === 60 /* < */) {
@@ -427,7 +424,7 @@ function processSaxBuffer(
       let nameEnd = i + 1
       while (nameEnd < end && !isWhitespace(buf.charCodeAt(nameEnd))) nameEnd++
       const tag = buf.slice(i + 1, nameEnd)
-      const attrs = nameEnd < end ? parseAttrs(buf, nameEnd + 1, end) : {}
+      const attrs = nameEnd < end ? parseAttrs(buf, nameEnd + 1, end, plain) : {}
 
       handlers.onOpenTag?.(tag, attrs)
       if (selfClosing) {
@@ -458,8 +455,7 @@ function processSaxBuffer(
 
     const rawText = buf.slice(textStart, i)
     if (rawText) {
-      const decoded = decodeEntities(normalizeEol(rawText))
-      handlers.onText?.(decoded)
+      handlers.onText?.(plain ? rawText : decodeEntities(normalizeEol(rawText)))
     }
   }
 
