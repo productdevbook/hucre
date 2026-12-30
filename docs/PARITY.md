@@ -171,7 +171,8 @@ Named cell styles, each cell format's link to one and its `pivotButton` flag,
 too, without appearing in the model. The named style and pivot button travel
 with a cell's `style` object and copies of it, so assigning a new object drops
 them, and a style copied into another opened workbook takes the named style at
-the same position there.
+the same position there. A measured height is written back as it was, so a row
+whose text you make longer keeps its old height until `height` is set.
 
 With no edit at all, 180 workbooks of the repository fixtures and the Open
 XML SDK test corpus still lose the following; the number is how many of them.
