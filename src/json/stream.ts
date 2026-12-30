@@ -7,7 +7,6 @@ import { flattenValue, reviveDates, type FlattenOptions } from "./flatten"
 import { unflattenRow } from "./unflatten"
 
 const TEXT_ENCODER = new TextEncoder()
-const TEXT_DECODER = new TextDecoder("utf-8")
 
 /**
  * Constructor options for {@link NdjsonStreamWriter}.
@@ -178,6 +177,8 @@ export async function* streamNdjsonRows<
   options?: NdjsonStreamReadOptions,
 ): AsyncGenerator<T, void, undefined> {
   const reader = stream.getReader()
+  // A streaming decoder holds partial characters, so each stream needs its own.
+  const decoder = new TextDecoder()
   let buffer = ""
   let lineNumber = 0
 
@@ -205,7 +206,7 @@ export async function* streamNdjsonRows<
     while (true) {
       const { value, done } = await reader.read()
       if (value) {
-        buffer += TEXT_DECODER.decode(value, { stream: true })
+        buffer += decoder.decode(value, { stream: true })
       }
       let newlineIdx: number
       while ((newlineIdx = buffer.indexOf("\n")) !== -1) {
@@ -219,7 +220,7 @@ export async function* streamNdjsonRows<
       }
       if (done) {
         // Flush trailing partial line (no newline)
-        buffer += TEXT_DECODER.decode()
+        buffer += decoder.decode()
         const trailing = buffer.trim()
         if (trailing !== "") {
           lineNumber++
