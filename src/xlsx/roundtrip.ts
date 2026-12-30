@@ -79,6 +79,7 @@ export interface RoundtripState {
   workbookViews: Record<string, string>[]
   workbookPr?: WorkbookPreferences
   sheetViews: WeakMap<Sheet, SavedSheetViews>
+  originalSheetIndexes: WeakMap<Sheet, number>
   originalActiveSheet: number
   /** Raw ZIP entries from the original file (for preservation) */
   rawEntries: Map<string, Uint8Array>
@@ -246,6 +247,7 @@ export async function openXlsx(
     workbookViews: parts.workbookViews.map(viewAttributes),
     workbookPr: parts.workbookPr,
     sheetViews,
+    originalSheetIndexes: new WeakMap(workbook.sheets.map((sheet, i) => [sheet, i])),
     originalActiveSheet: workbook.activeSheet ?? 0,
     rawEntries,
     modifiedParts: new Set<string>(),
@@ -283,6 +285,24 @@ function builtinNumFmtIdsOf(stylesXml: Uint8Array | undefined): Map<string, numb
     }
   }
   return ids
+}
+
+// Window zero's activeTab comes from the model; the other tab indexes follow their sheets.
+function remapWindowTabs(
+  views: Record<string, string>[],
+  sheets: Sheet[],
+  originalIndexes: WeakMap<Sheet, number>,
+): Record<string, string>[] {
+  const current = new Map(sheets.map((sheet, i) => [originalIndexes.get(sheet), i]))
+  return views.map((view, window) => {
+    const result = { ...view }
+    for (const name of window ? ["firstSheet", "activeTab"] : ["firstSheet"]) {
+      const index = Number(view[name] ?? 0)
+      const next = current.get(index) ?? Math.max(0, Math.min(index, sheets.length - 1))
+      if (view[name] !== undefined || (name === "activeTab" && next)) result[name] = String(next)
+    }
+    return result
+  })
 }
 
 function recordOpened(sheets: Sheet[]): void {
@@ -350,8 +370,14 @@ export async function saveXlsx(
   saveOptions?: { encryption?: { password: string; spinCount?: number } },
 ): Promise<Uint8Array> {
   const { sheets, properties, namedRanges, dateSystem, defaultFont, activeSheet } = workbook
-  const { rawEntries, workbookViews, workbookPr, sheetViews, originalActiveSheet } =
-    roundtripState(workbook)
+  const {
+    rawEntries,
+    workbookViews,
+    workbookPr,
+    sheetViews,
+    originalSheetIndexes,
+    originalActiveSheet,
+  } = roundtripState(workbook)
 
   // Convert Sheet[] to WriteSheet[] for the writer infrastructure
   const writeSheets: WriteSheet[] = sheets.map((sheet) => ({
@@ -1071,7 +1097,10 @@ export async function saveXlsx(
         pivotCacheRefs.length > 0 ? pivotCacheRefs : undefined,
         slicerCacheRels.length > 0 ? slicerCacheRels : undefined,
         timelineCacheRels.length > 0 ? timelineCacheRels : undefined,
-        { views: workbookViews, properties: workbookPr },
+        {
+          views: remapWindowTabs(workbookViews, sheets, originalSheetIndexes),
+          properties: workbookPr,
+        },
       ),
     ),
   )
