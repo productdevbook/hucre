@@ -1,7 +1,7 @@
 // ── Values a cells entry had when a reader returned it ───────────────────
 //
-// With styles read, a styled cell has a `cells` entry carrying a copy of
-// its value, and the writers let `cells` win over `rows`. They need to know
+// A cell with a style, link, comment, formula or runs has a `cells` entry
+// carrying a copy of its value, and the writers let `cells` win over `rows`. They need to know
 // which of the two the caller edited, so `openXlsx`, `readXlsx` and
 // `readOds` record both values per entry here, and `copyRange` and
 // `cloneSheet` carry a record to the copies they make. Keyed by the entry

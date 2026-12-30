@@ -102,7 +102,7 @@ export async function readXlsx(input: ReadInput, options?: ReadOptions): Promise
   }
 
   const workbook = await readWorkbookParts(await openWorkbook(data, options), options)
-  if (options?.readStyles) recordOpenedSheets(workbook.sheets)
+  recordOpenedSheets(workbook.sheets)
   return workbook
 }
 

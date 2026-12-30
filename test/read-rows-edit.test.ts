@@ -89,6 +89,35 @@ describe("toWriteOptions after readXlsx with styles", () => {
     expect((await save(book)).rows[0]).toBe("on the copy")
   })
 
+  it("is the same rule after readXlsx without styles", async () => {
+    const bytes = await writeXlsx({
+      sheets: [
+        {
+          name: "S",
+          rows: [["link", "note", 2, "rich", "plain"]],
+          cells: new Map<string, Partial<Cell>>([
+            ["0,0", { hyperlink: { ...link, display: "link" } }],
+            ["0,1", { comment: { text: "c" } }],
+            ["0,2", { formula: "1+1", formulaResult: 2 }],
+            ["0,3", { richText: [{ text: "rich", font: { bold: true } }] }],
+          ]),
+        },
+      ],
+    })
+    const book = await readXlsx(bytes)
+    const row = book.sheets[0]!.rows[0]!
+    row[0] = "new link"
+    row[1] = "new note"
+    row[2] = 99
+    row[3] = "plain now"
+    const saved = await save(book)
+    expect(saved.rows).toEqual(["new link", "new note", 2, "plain now", "plain"])
+    expect(saved.cells.get("0,0")!.hyperlink!.target).toBe(link.target)
+    expect(saved.cells.get("0,1")!.comment!.text).toBe("c")
+    expect(saved.cells.get("0,2")!.formula).toBe("1+1")
+    expect(saved.cells.get("0,3")?.richText).toBeUndefined()
+  })
+
   it("is the same rule for writeOds", async () => {
     const book = await open()
     book.sheets[0]!.rows[0]![0] = "edited"
