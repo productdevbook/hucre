@@ -576,7 +576,7 @@ const BORDER_LINES: Record<BorderLineStyle, string> = {
   mediumDashDotDot: "1.76pt dash-dot-dot",
 }
 
-function odsColor(color: Color | undefined): string | undefined {
+export function odsColor(color: Color | undefined): string | undefined {
   // OOXML colours may carry an alpha byte, which ODF has no place for.
   return color?.rgb ? `#${color.rgb.slice(-6)}` : undefined
 }

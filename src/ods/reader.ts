@@ -40,6 +40,8 @@ import {
   toRowDefs,
   type RowRun,
 } from "./style-reader"
+import { readPanes } from "./settings"
+import { createValidationReader } from "./validation"
 
 export { parseOdsDateTime }
 
@@ -317,6 +319,9 @@ function parseContentXml(
   const namedRanges: NamedRange[] = []
   readNamedRanges(spreadsheet, namedRanges)
 
+  const validations = createValidationReader(spreadsheet, (formula) =>
+    odsFormulaToExcel(`of:=${formula}`),
+  )
   const filter = options?.sheets
   for (const [index, table] of tables.entries()) {
     const name = table.attrs["table:name"] ?? `Sheet${index + 1}`
@@ -557,7 +562,20 @@ function parseContentXml(
 
     const sheet: Sheet = { name, rows }
 
-    if (layoutOf(layouts, "table", table)?.hidden) sheet.hidden = true
+    if (validations) {
+      // A pass of its own: the row loop stops at `maxRows` and trims padding.
+      const reader = validations()
+      for (const row of tableRows(table)) {
+        const repeat = Math.ceil(Number(row.attrs["table:number-rows-repeated"] ?? "1"))
+        if (repeat > 0) reader.add(row, repeat)
+      }
+      const found = reader.finish()
+      if (found) sheet.dataValidations = found
+    }
+
+    const layout = layoutOf(layouts, "table", table)
+    if (layout?.hidden) sheet.hidden = true
+    if (layout?.tabColor) sheet.view = { tabColor: { ...layout.tabColor } }
     const columns = readColumns(table, layouts, maxWidth, budget)
     if (columns) sheet.columns = columns
     const rowDefs = toRowDefs(rowRuns, rows.length, maxRowsLimit, budget)
@@ -665,6 +683,8 @@ export async function readOds(input: ReadInput, options?: ReadOptions): Promise<
     if (stylesDoc) parseLayoutStyles(stylesDoc, "styles", layouts)
   }
   const { sheets, namedRanges } = parseContentXml(doc, layouts, options, stylesDoc)
+
+  if (zip.has("settings.xml")) readPanes(parseXml(await extract("settings.xml")), sheets)
 
   // 4. Parse meta.xml (optional)
   let properties: WorkbookProperties | undefined

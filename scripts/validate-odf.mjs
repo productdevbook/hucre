@@ -153,6 +153,23 @@ async function documents() {
           rows,
           cells,
           columns: [{ width: 20 }, { width: 10, hidden: true }],
+          freezePane: { rows: 1, columns: 1 },
+          view: { tabColor: { rgb: "FF8800" } },
+          dataValidations: [
+            {
+              type: "list",
+              values: ["a", "b"],
+              range: "D1:D20",
+              showInputMessage: true,
+              inputTitle: "Pick",
+              inputMessage: "one\ntwo",
+              showErrorMessage: true,
+              errorMessage: "no",
+              errorStyle: "warning",
+            },
+            { type: "custom", formula1: "ISNUMBER(E1)", allowBlank: true, range: "E1:E1048576" },
+            { type: "none", range: "XFD1048576" },
+          ],
           rowDefs: new Map([
             [0, { height: 30 }],
             [1, { hidden: true }],
@@ -162,6 +179,8 @@ async function documents() {
         },
         {
           name: "Second Sheet",
+          splitPane: { xSplit: 1500 },
+          dataValidations: [{ type: "whole", operator: "greaterThan", formula1: "1", range: "A1" }],
           hidden: true,
           rows: [
             [17, 7],

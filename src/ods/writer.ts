@@ -29,10 +29,13 @@ import {
   timeKind,
   getOrCreateTextStyleName,
   layoutStyleName,
+  odsColor,
   odsEscape,
   type StyleCollector,
 } from "./style-writer"
 import { lengthFromChars } from "./units"
+import { viewSettings } from "./settings"
+import { createValidationWriter, type SheetValidations } from "./validation"
 
 export { odsEscape }
 
@@ -201,6 +204,8 @@ export interface CellContext {
   cellOverride?: Partial<Cell>
   /** Style name to apply (from style collector) */
   styleName?: string
+  /** Name of the content validation covering the cell */
+  validation?: string
   /** Write a `Date` value as `office:value-type="time"`. */
   time?: boolean
   /** Merge span attributes */
@@ -302,6 +307,9 @@ export function cellToOds(
 
   if (ctx?.styleName) {
     attrs["table:style-name"] = ctx.styleName
+  }
+  if (ctx?.validation) {
+    attrs["table:content-validation-name"] = ctx.validation
   }
   if (ctx?.colSpan && ctx.colSpan > 1) {
     attrs["table:number-columns-spanned"] = String(ctx.colSpan)
@@ -512,6 +520,7 @@ function rowToOds(
   styleCollector: StyleCollector,
   lastExtraCol: number,
   attrs: Record<string, string> | undefined,
+  areas: ReturnType<SheetValidations["row"]> = [],
 ): string {
   const cellElements: string[] = []
 
@@ -520,6 +529,7 @@ function rowToOds(
   let lastMeaningful = row.length - 1
   while (lastMeaningful > lastExtraCol && row[lastMeaningful] == null) lastMeaningful--
   lastMeaningful = Math.max(lastMeaningful, lastExtraCol)
+  for (const area of areas) lastMeaningful = Math.max(lastMeaningful, area.c2)
 
   let i = 0
   while (i <= lastMeaningful) {
@@ -567,6 +577,8 @@ function rowToOds(
       ctx.rowSpan = mergeInfo.rowSpan
     }
 
+    const validation = areas.find((area) => area.c1 <= i && i <= area.c2)?.name
+
     // Style from cell override
     const { style, time } = odsCellStyle(cell ?? null, cellOverride?.style)
     if (time) ctx.time = true
@@ -579,8 +591,14 @@ function rowToOds(
       if (Object.keys(ctx).length === 0 && !ctx.cellOverride && !mergeInfo) {
         // Plain empty cell — count consecutive empties
         let count = 1
+        // A run of blanks ends where the validation over it changes.
+        let end = lastMeaningful
+        for (const { c1, c2 } of areas) {
+          if (c1 > i) end = Math.min(end, c1 - 1)
+          if (c2 >= i) end = Math.min(end, c2)
+        }
         while (
-          i + count <= lastMeaningful &&
+          i + count <= end &&
           (i + count >= row.length || row[i + count] === null || row[i + count] === undefined) &&
           !mergeMap.covered.has(`${rowIndex},${i + count}`) &&
           !mergeMap.starts.has(`${rowIndex},${i + count}`) &&
@@ -588,20 +606,16 @@ function rowToOds(
         ) {
           count++
         }
-        if (count > 1) {
-          cellElements.push(
-            xmlSelfClose("table:table-cell", {
-              "table:number-columns-repeated": String(count),
-            }),
-          )
-        } else {
-          cellElements.push(xmlSelfClose("table:table-cell"))
-        }
+        const blank: Record<string, string> = {}
+        if (validation) blank["table:content-validation-name"] = validation
+        if (count > 1) blank["table:number-columns-repeated"] = String(count)
+        cellElements.push(xmlSelfClose("table:table-cell", blank))
         i += count
         continue
       }
     }
 
+    if (validation) ctx.validation = validation
     cellElements.push(cellToOds(cell, ctx, styleCollector))
     i++
   }
@@ -613,10 +627,23 @@ function rowToOds(
 
 // ── content.xml ─────────────────────────────────────────────────────
 
+/** The table style a sheet needs for being hidden or having a tab colour. */
+function tableStyleName(sheet: WriteSheet, layouts: Map<string, string>): string | undefined {
+  const properties: Record<string, string> = {}
+  if (sheet.hidden || sheet.veryHidden) properties["table:display"] = "false"
+  const color = odsColor(sheet.view?.tabColor)
+  if (color) properties["table:tab-color"] = color
+  return Object.keys(properties).length ? layoutStyleName(layouts, "table", properties) : undefined
+}
+
 function writeContentXml(options: WriteOptions): string {
   const { sheets } = options
 
   const styleCollector = createStyleCollector()
+  const validations = createValidationWriter(
+    (formula) => excelFormulaToOds(formula).slice("of:=".length),
+    odsEscape,
+  )
   const tableElements: string[] = []
   const names = groupNamedRanges(options.namedRanges)
   const layouts = new Map<string, string>()
@@ -670,6 +697,10 @@ function writeContentXml(options: WriteOptions): string {
       }
     }
 
+    const valid = validations.sheet(sheet.name, sheet.dataValidations)
+    rowCount = Math.max(rowCount, valid.rowCount)
+    colCount = Math.max(colCount, valid.colCount)
+
     const columns = columnElements(sheet, colCount, layouts)
     const rowAttrs = rowAttributes(sheet, layouts)
     for (const r of rowAttrs.keys()) rowCount = Math.max(rowCount, r + 1)
@@ -690,10 +721,20 @@ function writeContentXml(options: WriteOptions): string {
         while (
           r + 1 < rowCount &&
           isGap(r + 1) &&
+          !valid.startsAt(r + 1) &&
           rowAttrs.get(r + 1)?.["table:style-name"] === attrs?.["table:style-name"] &&
           rowAttrs.get(r + 1)?.["table:visibility"] === attrs?.["table:visibility"]
         ) {
           r++
+        }
+        const areas = valid.row(first)
+        if (areas.length) {
+          const repeated =
+            r > first ? { ...attrs, "table:number-rows-repeated": String(r - first + 1) } : attrs
+          children.push(
+            rowToOds(emptyRow, first, sheet, mergeMap, styleCollector, -1, repeated, areas),
+          )
+          continue
         }
         if (r > first) {
           children.push(
@@ -708,7 +749,7 @@ function writeContentXml(options: WriteOptions): string {
       }
       const row = rows[r] ?? emptyRow
       const last = lastCols.get(r) ?? -1
-      children.push(rowToOds(row, r, sheet, mergeMap, styleCollector, last, attrs))
+      children.push(rowToOds(row, r, sheet, mergeMap, styleCollector, last, attrs, valid.row(r)))
     }
 
     appendNames(children, names.get(sheet.name))
@@ -722,10 +763,7 @@ function writeContentXml(options: WriteOptions): string {
         "table:table",
         {
           "table:name": sheets[i].name,
-          "table:style-name":
-            sheets[i].hidden || sheets[i].veryHidden
-              ? layoutStyleName(layouts, "table", { "table:display": "false" })
-              : undefined,
+          "table:style-name": tableStyleName(sheets[i], layouts),
         },
         sheetXmlParts[i],
       ),
@@ -734,6 +772,8 @@ function writeContentXml(options: WriteOptions): string {
 
   // Workbook names follow every table in the spreadsheet epilogue.
   appendNames(tableElements, names.get(undefined))
+  // The grammar puts the validations before the first table.
+  if (validations.element()) tableElements.unshift(validations.element())
   const spreadsheetBody = xmlElement("office:spreadsheet", undefined, tableElements)
   const body = xmlElement("office:body", undefined, spreadsheetBody)
 
@@ -853,7 +893,7 @@ export function writeStylesXml(): string {
 
 // ── settings.xml ─────────────────────────────────────────────────────
 
-export function writeSettingsXml(): string {
+export function writeSettingsXml(sheets: WriteSheet[] = []): string {
   const NS_CONFIG = "urn:oasis:names:tc:opendocument:xmlns:config:1.0"
 
   return xmlDocument(
@@ -861,14 +901,14 @@ export function writeSettingsXml(): string {
     {
       "xmlns:office": NS_OFFICE,
       "xmlns:config": NS_CONFIG,
+      // Calc resolves the prefix in `ooo:view-settings` and ignores the set without it.
+      "xmlns:ooo": "http://openoffice.org/2004/office",
       "office:version": "1.3",
     },
-    // No `<office:settings/>`. The element is optional, but the grammar
-    // requires *one or more* `config:config-item-set` inside it, so an
-    // empty one is invalid — and hucre has no view state, cursor
-    // position or window geometry to record. The part itself stays,
-    // because the manifest lists it and a reader may look for it.
-    "",
+    // Never an empty `<office:settings/>`: the grammar requires a
+    // `config:config-item-set` inside one. The part itself stays, because
+    // the manifest lists it and a reader may look for it.
+    viewSettings(sheets),
   )
 }
 
@@ -954,7 +994,7 @@ export async function writeOds(options: WriteOptions): Promise<WriteOutput> {
   zip.add("styles.xml", encoder.encode(writeStylesXml()))
 
   // settings.xml — document settings
-  zip.add("settings.xml", encoder.encode(writeSettingsXml()))
+  zip.add("settings.xml", encoder.encode(writeSettingsXml(options.sheets)))
 
   return zip.build()
 }

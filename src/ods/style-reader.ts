@@ -1,7 +1,7 @@
 // ODF styles: table-cell properties and data styles, plus the column, row
 // and table properties that are layout rather than cell format.
 
-import type { BorderSide, BorderLineStyle, CellStyle, FontStyle, Sheet } from "../_types"
+import type { BorderSide, BorderLineStyle, CellStyle, Color, FontStyle, Sheet } from "../_types"
 import { cloneFont } from "../_style"
 import type { XmlElement } from "../xml/parser"
 import { MAX_COL_INDEX, MAX_REPEAT_COUNT, MAX_ROW_INDEX } from "../limits"
@@ -289,6 +289,7 @@ export interface LayoutStyle {
   height?: number
   /** A table that is not displayed */
   hidden?: boolean
+  tabColor?: Color
 }
 
 export type LayoutFamily = "table-column" | "table-row" | "table"
@@ -318,8 +319,12 @@ function toLayout(family: string, el: XmlElement): LayoutStyle | undefined {
     return { height: pointsFromLength(attrs?.["style:row-height"]) }
   }
   if (family === "table") {
-    const display = findChild(el, "table-properties")?.attrs["table:display"]
-    return { hidden: display === "false" }
+    const attrs = findChild(el, "table-properties")?.attrs
+    const tab = attrs?.["table:tab-color"] ?? attrs?.["tableooo:tab-color"]
+    return {
+      hidden: attrs?.["table:display"] === "false",
+      ...(tab && /^#[0-9a-fA-F]{6}$/.test(tab) && { tabColor: color(tab) }),
+    }
   }
 }
 

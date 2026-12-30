@@ -863,15 +863,25 @@ rich text runs (read only with `readStyles`), multi-section number formats, docu
 widths, row heights, hidden rows, columns and sheets, and these cell style
 facets: font name, size, colour, bold, italic, underline, strikethrough,
 background colour, borders (diagonals included), horizontal and vertical
-alignment, wrap and number format.
+alignment, wrap and number format. Also frozen and split panes, tab colour and
+data validation.
 
 Not carried in **either** direction: row and column formats as such
 (`RowDef.style`, `ColumnDef.style`; the reader applies ODF column and row
 default styles to cells), default row height and column width, outline
 levels, auto width, superscript and subscript, indent, text rotation, shrink
-to fit, reading direction, cell protection, freeze and split panes, sheet
-views and tab colour, data validation, conditional formatting, auto-filter,
-tables, images, page setup and sheet protection.
+to fit, reading direction, cell protection, the other sheet view settings,
+conditional formatting, auto-filter, tables, images, page setup and sheet
+protection. The two streaming writers carry no panes, tab colour or validation.
+
+Panes are Calc's view state in `settings.xml`. A split position is stored in
+whole pixels, so twips come back as a multiple of 15, and a sheet with both a
+freeze and a split keeps the freeze.
+
+A validation is read as the area of the cells that name it, in the order
+declared, with `allowBlank` following ODF's default of true. A condition
+outside the Excel types is dropped. In a validation formula the argument
+separator is translated (`,` to `;`); array constants are left as written.
 
 A `time` cell reads as XLSX holds the same value: the `Date` of that serial in
 the 1900 system (`PT12H` is 1899-12-31T12:00Z, `PT36H` 1900-01-01T12:00Z), in

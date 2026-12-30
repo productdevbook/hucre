@@ -1,0 +1,125 @@
+import { describe, expect, it } from "vitest"
+import { readOds } from "../src/ods/reader"
+import { writeOds } from "../src/ods/writer"
+import { readXlsx } from "../src/xlsx/reader"
+import { writeXlsx } from "../src/xlsx/writer"
+import { toWriteOptions } from "../src/write-model"
+import { ZipReader } from "../src/zip/reader"
+import { ZipWriter } from "../src/zip/writer"
+import type { DataValidation, WriteSheet } from "../src/_types"
+
+const VALIDATIONS: DataValidation[] = [
+  { type: "list", values: ["a", 'say "hi"'], allowBlank: true, range: "A1:A10" },
+  { type: "list", formula1: "$A$1:$A$3", range: "B2" },
+  {
+    type: "whole",
+    operator: "between",
+    formula1: "1",
+    formula2: "10",
+    range: "C1:D2",
+    showInputMessage: true,
+    inputTitle: "Count",
+    inputMessage: "One to ten\n<whole> & only",
+    showErrorMessage: true,
+    errorTitle: "No",
+    errorMessage: "Out of range",
+    errorStyle: "warning",
+  },
+  { type: "decimal", operator: "greaterThanOrEqual", formula1: "1.5", range: "E1" },
+  { type: "date", operator: "lessThan", formula1: "DATE(2030,1,1)", range: "F1:F3 H5" },
+  { type: "textLength", operator: "notBetween", formula1: "2", formula2: "4", range: "G1" },
+  { type: "textLength", operator: "lessThanOrEqual", formula1: "8", range: "G2" },
+  { type: "custom", formula1: 'AND(ISNUMBER(I3),I3<>"a,b;c")', range: "I3:I1048576" },
+  { type: "none", showInputMessage: true, inputMessage: "note", range: "K20:L21" },
+]
+
+const sheets: WriteSheet[] = [
+  { name: "My Sheet", rows: [["a", "b", 3]], dataValidations: VALIDATIONS },
+]
+
+const content = async (bytes: Uint8Array) =>
+  new TextDecoder().decode(await new ZipReader(bytes).extract("content.xml"))
+
+async function fixture(body: string) {
+  const zip = new ZipWriter()
+  const add = (path: string, text: string) => zip.add(path, new TextEncoder().encode(text))
+  add("mimetype", "application/vnd.oasis.opendocument.spreadsheet")
+  add(
+    "content.xml",
+    '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0">' +
+      `<office:body><office:spreadsheet>${body}</office:spreadsheet></office:body></office:document-content>`,
+  )
+  return zip.build()
+}
+
+const declare = (condition: string, base = "S.A1", name = "v") =>
+  `<table:content-validations><table:content-validation table:name="${name}" table:condition="${condition}" table:base-cell-address="${base}"/></table:content-validations>`
+
+describe("ODS data validation", () => {
+  it("round trips every type, with messages, through ODS and XLSX", async () => {
+    const bytes = await writeOds({ sheets })
+    const book = await readOds(bytes)
+    expect(book.sheets[0]!.dataValidations).toEqual(VALIDATIONS)
+    expect(book.sheets[0]!.rows[0]!.slice(0, 3)).toEqual(["a", "b", 3])
+
+    const xlsx = await readXlsx(await writeXlsx(toWriteOptions(book)))
+    expect(xlsx.sheets[0]!.dataValidations!.map((dv) => dv.range)).toEqual(
+      VALIDATIONS.map((dv) => dv.range),
+    )
+  })
+
+  it("writes the OpenFormula conditions and keeps a million rows compressed", async () => {
+    const xml = await content(await writeOds({ sheets }))
+    for (const condition of [
+      'of:cell-content-is-in-list("a";"say ""hi""")',
+      "of:cell-content-is-in-list([.$A$1:.$A$3])",
+      "of:cell-content-is-whole-number() and cell-content-is-between(1,10)",
+      "of:cell-content-is-decimal-number() and cell-content()&gt;=1.5",
+      "of:cell-content-text-length-is-not-between(2,4)",
+      "of:cell-content-text-length()&lt;=8",
+      'of:is-true-formula(AND(ISNUMBER([.I3]);[.I3]&lt;&gt;"a,b;c"))',
+    ]) {
+      expect(xml.replaceAll("&quot;", '"')).toContain(condition)
+    }
+    expect(xml.length).toBeLessThan(10_000)
+  })
+
+  it("rebuilds areas from repeated cells and rows", async () => {
+    const cell = 'table:content-validation-name="v"'
+    const bytes = await fixture(
+      declare("of:cell-content()=1", "S.B1") +
+        `<table:table table:name="S"><table:table-row table:number-rows-repeated="1048576">` +
+        `<table:table-cell/><table:table-cell ${cell} table:number-columns-repeated="3"/></table:table-row></table:table>`,
+    )
+    expect((await readOds(bytes, { maxRows: 1 })).sheets[0]!.dataValidations).toBeUndefined()
+    const whole = await fixture(
+      declare("of:cell-content-is-whole-number() and cell-content()=1", "S.B1") +
+        `<table:table table:name="S"><table:table-row table:number-rows-repeated="1e12">` +
+        `<table:table-cell/><table:table-cell ${cell} table:number-columns-repeated="1e12"/></table:table-row></table:table>`,
+    )
+    expect((await readOds(whole)).sheets[0]!.dataValidations).toEqual([
+      { type: "whole", operator: "equal", formula1: "1", allowBlank: true, range: "B1:XFD1048576" },
+    ])
+  })
+
+  it("moves relative references onto the first cell of the area", async () => {
+    const bytes = await fixture(
+      declare("of:is-true-formula([.A1]&gt;[.$B$1])", "S.A1") +
+        '<table:table table:name="S"><table:table-row/><table:table-row><table:table-cell/>' +
+        '<table:table-cell table:content-validation-name="v"/></table:table-row></table:table>',
+    )
+    expect((await readOds(bytes)).sheets[0]!.dataValidations).toEqual([
+      { type: "custom", formula1: "B2>$B$1", allowBlank: true, range: "B2" },
+    ])
+  })
+
+  it("drops a condition it cannot express", async () => {
+    for (const condition of ["of:something-else()", "of:cell-content-is-date() and nothing"]) {
+      const bytes = await fixture(
+        declare(condition) +
+          '<table:table table:name="S"><table:table-row><table:table-cell table:content-validation-name="v"/></table:table-row></table:table>',
+      )
+      expect((await readOds(bytes)).sheets[0]!.dataValidations).toBeUndefined()
+    }
+  })
+})

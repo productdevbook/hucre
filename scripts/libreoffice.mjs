@@ -319,6 +319,116 @@ async function checkOdsLayoutAndStyles() {
   console.log("  ok   Calc ODS sizes, hidden flags and cell formats, resaved and as XLSX")
 }
 
+function convert(name, bytes, to) {
+  const input = join(work, name)
+  const output = join(work, `as-${to}`)
+  writeFileSync(input, bytes)
+  const result = spawnSync(
+    soffice,
+    [
+      `-env:UserInstallation=${pathToFileURL(join(work, "profile")).href}`,
+      "--headless",
+      "--norestore",
+      "--convert-to",
+      to,
+      "--outdir",
+      output,
+      input,
+    ],
+    { stdio: "inherit" },
+  )
+  if (result.error) throw result.error
+  if (result.status !== 0) throw new Error(`Calc could not convert ${name}`)
+  return readFileSync(join(output, name.replace(/\.[^.]+$/, `.${to}`)))
+}
+
+// Times, rich text, tab colour and data validation, in both directions: what
+// hucre writes as Calc keeps it, and what Calc writes. Panes are view state,
+// which a headless conversion does not carry, so they are not checked here.
+async function checkOdsViewsAndContent() {
+  const validations = [
+    { type: "list", values: ["a", "b"], allowBlank: true, range: "A3:A10" },
+    { type: "list", formula1: "$A$1:$B$1", range: "B3" },
+    {
+      type: "whole",
+      operator: "between",
+      formula1: "1",
+      formula2: "10",
+      range: "C3:D4",
+      showInputMessage: true,
+      inputTitle: "Count",
+      inputMessage: "One to ten",
+      showErrorMessage: true,
+      errorTitle: "No",
+      errorMessage: "Out of range",
+      errorStyle: "warning",
+    },
+    { type: "decimal", operator: "greaterThanOrEqual", formula1: "1.5", range: "E3" },
+    { type: "date", operator: "lessThan", formula1: "47484", range: "F3" },
+    { type: "textLength", operator: "notBetween", formula1: "2", formula2: "4", range: "G3" },
+    { type: "custom", formula1: "AND(ISNUMBER(H3),H3>0)", range: "H3:H1048576" },
+  ]
+  // Excel serials 0.5, 1.5 and -0.25.
+  const times = ["1899-12-31T12:00Z", "1900-01-01T12:00Z", "1899-12-30T18:00Z"].map(
+    (text) => new Date(text),
+  )
+  const formats = ["hh:mm:ss", "[hh]:mm:ss", "[hh]:mm:ss"]
+  const richText = [{ text: "plain " }, { text: "slanted", font: { italic: true } }]
+  const sheets = [
+    {
+      name: "Data",
+      rows: [times],
+      cells: new Map([
+        ...formats.map((numFmt, i) => [`0,${i}`, { style: { numFmt } }]),
+        ["1,0", { richText }],
+      ]),
+      dataValidations: validations,
+      view: { tabColor: { rgb: "FF8800" } },
+    },
+  ]
+
+  const check = (label, book) => {
+    const [data] = book.sheets
+    deepStrictEqual(data.rows[0], times, label)
+    deepStrictEqual(data.rows[1][0], "plain slanted", label)
+    const runs = data.cells.get("1,0").richText
+    deepStrictEqual(
+      runs.map((run) => [run.text, run.font?.italic ?? false]),
+      [
+        ["plain ", false],
+        ["slanted", true],
+      ],
+      label,
+    )
+    deepStrictEqual(data.view?.tabColor, { rgb: "FF8800" }, label)
+    // Calc states the defaults that the model leaves out.
+    const plain = (dv) => ({
+      type: dv.type,
+      operator: dv.operator,
+      formula1: dv.formula1,
+      formula2: dv.formula2,
+      values: dv.values,
+      range: dv.range,
+      inputMessage: dv.inputMessage,
+      errorMessage: dv.errorMessage,
+      errorStyle: dv.errorStyle,
+    })
+    deepStrictEqual(data.dataValidations.map(plain), validations.map(plain), label)
+  }
+
+  const written = await writeOds({ sheets })
+  check("resaved", await readOds(convert("views.ods", written, "ods"), { readStyles: true }))
+  const xlsx = await writeXlsx({ sheets })
+  check("from XLSX", await readOds(convert("views-x.xlsx", xlsx, "ods"), { readStyles: true }))
+
+  const serials = await readXlsx(convert("views-t.ods", written, "xlsx"), {
+    dates: "serial",
+    readStyles: true,
+  })
+  deepStrictEqual(serials.sheets[0].rows[0], [0.5, 1.5, -0.25])
+  console.log("  ok   Calc ODS times, rich text, tab colour and data validation")
+}
+
 try {
   const paths = []
   for (const [name, , write] of cases) {
@@ -380,6 +490,7 @@ try {
   console.log("  ok   Calc ODS dates via readOds and streamOdsRows")
 
   await checkOdsLayoutAndStyles()
+  await checkOdsViewsAndContent()
   await checkOdsFormulaEdit()
   await checkRelativeOdsNames()
 
