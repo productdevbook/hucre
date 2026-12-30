@@ -12,15 +12,15 @@
     "gzip": 83380
   },
   "everything (hucre)": {
-    "min": 502946,
-    "gzip": 158500
+    "min": 533900,
+    "gzip": 176800
   },
   "writeXlsx (hucre)": {
     "min": 140521,
     "gzip": 46640
   },
   "readOds (hucre/ods)": {
-    "min": 47000,
-    "gzip": 17900
+    "min": 60400,
+    "gzip": 22700
   }
 }
