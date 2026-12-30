@@ -364,6 +364,8 @@ export async function readWorkbookParts(
     }
 
     const sheet = await readWorksheet(zip, wsPath, info.name, worksheetCtx)
+    for (const rule of sheet.conditionalRules ?? [])
+      opened?.rules.push([`${rule.priority} ${rule.range}`, JSON.stringify(rule)])
     if (worksheetCtx.views) views?.set(sheet, worksheetCtx.views)
     consumed?.add(wsPath)
     if (info.state === "hidden") sheet.hidden = true

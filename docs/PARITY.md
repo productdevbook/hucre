@@ -153,11 +153,19 @@ What an edited save still loses:
   shapes and untouched charts stay where the file put them.
 - A query table stays linked only while its `Sheet.tables` entry is
   unchanged. Editing the table rewrites it as an ordinary table.
-- `x14:conditionalFormattings` in the worksheet `extLst`.
-- Worksheet elements that are neither modeled nor linked:
-  `protectedRanges`, `scenarios`, `sortState`, `dataConsolidate`,
-  `customSheetViews`, `phoneticPr`, `sheetCalcPr`, `cellWatches`,
-  `ignoredErrors` outside `extLst`, and `smartTags`.
+- The x14 half of a conditional rule once that rule is changed or removed,
+  since it would contradict the rule. x14-only rules are kept.
+- `customSheetViews` and `smartTags`: each is only valid with a
+  workbook-level list (`customWorkbookViews`, `smartTagTypes`) that is not
+  carried.
+- A sheet-level `sortState` that sorts by colour, because differential
+  styles are renumbered. For the same reason `phoneticPr` falls back to font
+  0 and a scenario input loses a custom `numFmtId`.
+
+`protectedRanges`, `scenarios`, `sortState`, `dataConsolidate`,
+`phoneticPr`, `sheetCalcPr`, `cellWatches` and `ignoredErrors` are
+otherwise kept as written; their cell references do not move with rows or
+columns.
 
 ### Editing a workbook with multiple windows
 

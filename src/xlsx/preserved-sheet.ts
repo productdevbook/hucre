@@ -81,11 +81,10 @@ const worksheetOrder = [
   "extLst",
 ]
 
-// Sparklines are modeled; x14 conditional formats pair with rule ids that are not kept.
-const rebuiltExtensions = new Set([
-  "{05C60535-1F16-4FD2-B633-F4F36F0B64E0}",
-  "{78C0D931-6437-407D-A8EE-F0AAD7539E65}",
-])
+// Sparklines are modeled.
+const sparklines = "{05C60535-1F16-4FD2-B633-F4F36F0B64E0}"
+const ruleLink = "{B025F937-C7B1-47D3-B67F-A62EFF666E3E}"
+const x14 = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"
 
 /** The element and everything under it, in document order. */
 function all(root: Node): Node[] {
@@ -398,6 +397,7 @@ export function planSheet(
   entry: SheetParts,
   opened: OpenedSheet,
   path: string,
+  source: Sheet,
 ): void {
   const dir = dirname(path)
   const rels = relationshipsOf(plan.entries, path)
@@ -498,7 +498,7 @@ export function planSheet(
     })
   }
 
-  if (!fragments.length && !queries.length && !legacy) return
+  if (!fragments.length && !queries.length && !legacy && !opened.pairs.length) return
   entry.saved!.splice = (xml, links) => {
     function link(rel: { type: string; targetMode?: string }, target: string): string {
       const type = transitional(rel.type)
@@ -530,8 +530,52 @@ export function planSheet(
       xml,
       inserts,
       fragments.flatMap((f) => f.ignorable),
+      pairRules(source, opened),
     )
   }
+}
+
+/** Unchanged rules are tied to their x14 halves again; the halves of the rest are stale. */
+function pairRules(source: Sheet, opened: OpenedSheet) {
+  const before = grouped(opened.rules)
+  const after = grouped(
+    (source.conditionalRules ?? []).map((r) => [`${r.priority} ${r.range}`, JSON.stringify(r)]),
+  )
+  const linked = new Map<string, string>()
+  const stale = new Set<string>()
+  for (const { key, nth, id } of opened.pairs) {
+    const rule = after.get(key)?.[nth]
+    if (rule !== undefined && rule === before.get(key)?.[nth]) linked.set(`${key} ${nth}`, id)
+    else stale.add(id)
+  }
+  return { linked, stale }
+}
+
+function grouped(rules: [string, string][]): Map<string, string[]> {
+  const groups = new Map<string, string[]>()
+  for (const [key, rule] of rules) {
+    const group = groups.get(key)
+    if (group) group.push(rule)
+    else groups.set(key, [rule])
+  }
+  return groups
+}
+
+function elements(node: Node): Node[] {
+  return node.children.filter((child) => typeof child !== "string")
+}
+
+/** The extension without stale x14 rules, or nothing when that empties its list. */
+function pruned(ext: Node, stale: Set<string>): Node | undefined {
+  const list = elements(ext).find((el) => localName(el) === "conditionalFormattings")
+  if (!list) return ext
+  const formats = elements(list).flatMap((format) => {
+    const children = format.children.filter((c) => typeof c === "string" || !stale.has(c.attrs.id))
+    return children.some((c) => typeof c !== "string" && localName(c) === "cfRule")
+      ? [{ ...format, children }]
+      : []
+  })
+  if (formats.length) return { ...ext, children: [{ ...list, children: formats }] }
 }
 
 /** `xml` is the worksheet from the end of its rows. */
@@ -539,20 +583,35 @@ function splice(
   xml: string,
   inserts: { name: string; node: Node }[],
   ignorable: [string, string][],
+  rules: ReturnType<typeof pairRules>,
 ): { tail: string; declarations: string } {
   const from = xml.startsWith("</sheetData>") ? "</sheetData>".length : 0
   const items: { name: string; node: Node }[] = childElements(
     parseXml("<worksheet>" + xml.slice(from)),
   ).map((node) => ({ name: node.local, node }))
+  const seen = new Map<string, number>()
+  for (const item of items) {
+    if (item.name !== "conditionalFormatting") continue
+    for (const rule of elements(item.node)) {
+      const key = `${rule.attrs.priority} ${item.node.attrs.sqref}`
+      const nth = seen.get(key) ?? 0
+      seen.set(key, nth + 1)
+      const id = rules.linked.get(`${key} ${nth}`)
+      if (id === undefined) continue
+      const value = { tag: "x14:id", attrs: {}, children: [id] }
+      const ext = { tag: "ext", attrs: { uri: ruleLink, "xmlns:x14": x14 }, children: [value] }
+      rule.children.push({ tag: "extLst", attrs: {}, children: [ext] })
+    }
+  }
   for (const insert of inserts) {
     if (insert.name === "extLst") {
       // Prefixes declared on the original list have to stay in scope.
       const declared = Object.entries(insert.node.attrs).filter(([n]) => n.startsWith("xmlns:"))
-      const extensions = insert.node.children.flatMap((ext) =>
-        typeof ext === "string" || rebuiltExtensions.has(ext.attrs.uri?.toUpperCase())
-          ? []
-          : [{ ...ext, attrs: { ...Object.fromEntries(declared), ...ext.attrs } }],
-      )
+      const extensions = elements(insert.node).flatMap((ext) => {
+        const kept = ext.attrs.uri?.toUpperCase() !== sparklines && pruned(ext, rules.stale)
+        if (!kept) return []
+        return [{ ...kept, attrs: { ...Object.fromEntries(declared), ...kept.attrs } }]
+      })
       if (!extensions.length) continue
       let list = items.find((item) => item.name === "extLst")
       if (!list) {

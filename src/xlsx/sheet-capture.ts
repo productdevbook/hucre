@@ -8,6 +8,10 @@ export interface OpenedSheet {
   fragments: { name: string; node: Node; ignorable: [string, string][] }[]
   charts: { chart: Chart; path: string; snapshot: string }[]
   tables: Map<string, string>
+  /** Conditional rules as read, keyed by priority and range. */
+  rules: [string, string][]
+  /** Rules with an x14 half; `nth` tells apart rules that share a key. */
+  pairs: { key: string; nth: number; id: string }[]
   modeledDrawing?: boolean
   worksheet: (handlers: SaxHandlers) => SaxHandlers
 }
@@ -20,7 +24,17 @@ export interface Node {
 
 type Scopes = Record<string, string>[]
 
+// customSheetViews and smartTags need workbook-level lists that are not carried.
 const wanted = new Set([
+  "sheetCalcPr",
+  "protectedRanges",
+  "scenarios",
+  "sortState",
+  "dataConsolidate",
+  "phoneticPr",
+  "conditionalFormatting",
+  "cellWatches",
+  "ignoredErrors",
   "customProperties",
   "legacyDrawing",
   "legacyDrawingHF",
@@ -107,8 +121,39 @@ function carried(node: Node): string | undefined {
   }
 }
 
+function elements(node: Node): Node[] {
+  return node.children.filter((child) => typeof child !== "string")
+}
+
+function x14Id(node: Node): string | undefined {
+  for (const child of elements(node)) {
+    if (localName(child.tag) === "id") return child.children.join("")
+    const found = x14Id(child)
+    if (found) return found
+  }
+}
+
+/** Style indices are renumbered by the rebuild; false when the element cannot survive that. */
+function restyle(name: string, node: Node): boolean {
+  if (name === "sortState") return elements(node).every((c) => c.attrs.dxfId === undefined)
+  if (name === "phoneticPr") node.attrs.fontId = "0"
+  if (name === "scenarios")
+    for (const scenario of elements(node))
+      for (const cell of elements(scenario))
+        if (Number(cell.attrs.numFmtId) >= 164) delete cell.attrs.numFmtId
+  return true
+}
+
 export function openedSheet(): OpenedSheet {
-  const opened: OpenedSheet = { fragments: [], charts: [], tables: new Map(), worksheet }
+  const opened: OpenedSheet = {
+    fragments: [],
+    charts: [],
+    tables: new Map(),
+    rules: [],
+    pairs: [],
+    worksheet,
+  }
+  const seen = new Map<string, number>()
 
   function worksheet(handlers: SaxHandlers): SaxHandlers {
     let depth = 0
@@ -133,11 +178,20 @@ export function openedSheet(): OpenedSheet {
         depth--
         if (open.length) {
           const node = open.pop()!
-          if (!open.length) {
+          if (!open.length && localName(node.tag) === "conditionalFormatting") {
+            for (const rule of elements(node)) {
+              if (localName(rule.tag) !== "cfRule") continue
+              const key = `${rule.attrs.priority} ${node.attrs.sqref}`
+              const nth = seen.get(key) ?? 0
+              seen.set(key, nth + 1)
+              const id = x14Id(rule)
+              if (id) opened.pairs.push({ key, nth, id })
+            }
+          } else if (!open.length) {
             const detached = detach(node, root)
             let name: string | undefined = localName(node.tag)
             if (name === "AlternateContent") name = carried(detached.node)
-            if (name) opened.fragments.push({ name, ...detached })
+            if (name && restyle(name, detached.node)) opened.fragments.push({ name, ...detached })
           }
         }
         handlers.onCloseTag?.(tag)

@@ -114,7 +114,7 @@ function restoreSheetParts(
     const entry = owners.get(index)
     const links = entry?.saved
     const opened = entry && sheetViews.get(source[entry.number - 1])?.opened
-    if (opened) planSheet(plan, entry, opened, path)
+    if (opened) planSheet(plan, entry, opened, path, source[entry.number - 1])
     const bytes = entries.get(relsPathFor(path))
     if (!bytes) continue
     const dir = dirname(path)
