@@ -10,6 +10,22 @@ import type { Attrs, ParsedStyles } from "./style-reader"
 // Calc wraps print headers and outline groups.
 const ROW_CONTAINERS = new Set(["table-header-rows", "table-rows", "table-row-group"])
 
+/** A row group around the current row, linked outwards. */
+export interface RowGroup {
+  parent: RowGroup | undefined
+  depth: number
+  collapsed: boolean
+}
+
+interface Context {
+  header: boolean
+  group: RowGroup | undefined
+  /** The row is in the rows of a sheet, not of a table inside a cell. */
+  sheet: boolean
+  table: XmlElement | undefined
+  spreadsheet: XmlElement | undefined
+}
+
 export type OnRow = (
   row: XmlElement,
   table: XmlElement,
@@ -17,6 +33,7 @@ export type OnRow = (
   document: XmlElement,
   /** The row is one that every printed page repeats. */
   header: boolean,
+  group: RowGroup | undefined,
 ) => void
 
 export interface ContentParser {
@@ -40,25 +57,51 @@ export function createTableList(): (spreadsheet: XmlElement) => XmlElement[] {
 }
 
 export function createContentParser(onRow: OnRow): ContentParser {
+  // One context per parent of rows, so that a row costs the same however
+  // deeply a file nests its groups.
+  const contexts = new WeakMap<XmlElement, Context>()
+  const contextOf = (ancestors: XmlElement[]): Context => {
+    let at = ancestors.length - 1
+    let context = contexts.get(ancestors[at]!)
+    const pending: number[] = []
+    while (!context && ROW_CONTAINERS.has(ancestors[at]!.local)) {
+      pending.push(at)
+      context = contexts.get(ancestors[--at]!)
+    }
+    if (!context) {
+      // A table anywhere else, such as a chart's inside a cell, is not a sheet.
+      const [body, spreadsheet, table] = ancestors.slice(Math.max(0, at - 2), at + 1)
+      const sheet =
+        body?.local === "body" && spreadsheet?.local === "spreadsheet" && table?.local === "table"
+      context = { header: false, group: undefined, sheet, table, spreadsheet }
+      contexts.set(ancestors[at]!, context)
+    }
+    for (let i = pending.length - 1; i >= 0; i--) {
+      const el = ancestors[pending[i]!]!
+      const parent: RowGroup | undefined = context.group
+      context = {
+        ...context,
+        header: context.header || el.local === "table-header-rows",
+        group:
+          el.local === "table-row-group"
+            ? {
+                parent,
+                depth: (parent?.depth ?? 0) + 1,
+                collapsed: el.attrs["table:display"] === "false",
+              }
+            : parent,
+      }
+      contexts.set(el, context)
+    }
+    return context
+  }
+
   const builder = createTreeBuilder((el, ancestors) => {
     if (el.local !== "table-row") return false
-    let at = ancestors.length - 1
-    while (ROW_CONTAINERS.has(ancestors[at]!.local)) at--
-    // A table anywhere else, such as a chart's inside a cell, is not a sheet.
-    const [body, spreadsheet, table] = ancestors.slice(Math.max(0, at - 2), at + 1)
-    if (
-      body?.local !== "body" ||
-      spreadsheet?.local !== "spreadsheet" ||
-      table?.local !== "table"
-    ) {
-      return false
-    }
+    const { sheet, table, spreadsheet, header, group } = contextOf(ancestors)
+    if (!sheet) return false
     // `ancestors` starts at the wrapper root, so the document element is next.
-    let header = false
-    for (let i = at + 1; i < ancestors.length; i++) {
-      header ||= ancestors[i]!.local === "table-header-rows"
-    }
-    onRow(el, table, spreadsheet, ancestors[1]!, header)
+    onRow(el, table!, spreadsheet!, ancestors[1]!, header, group)
     return true
   })
   return { feed: createSaxDecoder(builder.handlers, true), finish: builder.finish }

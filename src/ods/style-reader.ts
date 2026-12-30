@@ -1,10 +1,19 @@
 // ODF styles: table-cell properties and data styles, plus the column, row
 // and table properties that are layout rather than cell format.
 
-import type { BorderSide, BorderLineStyle, CellStyle, Color, FontStyle, Sheet } from "../_types"
+import type {
+  BorderSide,
+  BorderLineStyle,
+  CellStyle,
+  Color,
+  ColumnDef,
+  FontStyle,
+  Sheet,
+} from "../_types"
 import { cloneFont } from "../_style"
 import type { XmlElement } from "../xml/parser"
 import { MAX_COL_INDEX, MAX_REPEAT_COUNT, MAX_ROW_INDEX } from "../limits"
+import { MAX_OUTLINE } from "./outline"
 import { INDENT_POINTS } from "./style-writer"
 import { charsFromLength, pointsFromLength } from "./units"
 
@@ -327,6 +336,8 @@ export interface LayoutStyle {
   width?: number
   /** Row height in points, only when the file fixes it */
   height?: number
+  /** A column or row that starts a printed page */
+  breakBefore?: boolean
   /** A table that is not displayed */
   hidden?: boolean
   tabColor?: Color
@@ -345,18 +356,20 @@ export function layoutOf(
   return layouts.get(`${family}/${el.attrs["table:style-name"]}`)
 }
 
+const breakBefore = (attrs: Attrs | undefined) =>
+  attrs?.["fo:break-before"] === "page" ? { breakBefore: true } : {}
+
 function toLayout(family: string, el: XmlElement): LayoutStyle | undefined {
   if (family === "table-column") {
-    const width = charsFromLength(
-      findChild(el, "table-column-properties")?.attrs["style:column-width"],
-    )
-    return { width }
+    const attrs = findChild(el, "table-column-properties")?.attrs
+    const width = charsFromLength(attrs?.["style:column-width"])
+    return { width, ...breakBefore(attrs) }
   }
   if (family === "table-row") {
     const attrs = findChild(el, "table-row-properties")?.attrs
     // An optimal height follows the content; Calc states one on every row.
-    if (attrs?.["style:use-optimal-row-height"] === "true") return {}
-    return { height: pointsFromLength(attrs?.["style:row-height"]) }
+    if (attrs?.["style:use-optimal-row-height"] === "true") return breakBefore(attrs)
+    return { height: pointsFromLength(attrs?.["style:row-height"]), ...breakBefore(attrs) }
   }
   if (family === "table") {
     const attrs = findChild(el, "table-properties")?.attrs
@@ -389,28 +402,46 @@ export function isHidden(el: XmlElement): boolean {
   return visibility === "collapse" || visibility === "filter"
 }
 
+/** Where `tableColumns` stands among the column groups. */
+export interface ColumnOutline {
+  level: number
+  /** A collapsed group ended since this was last cleared. */
+  closed: boolean
+}
+
 /** Columns in grid order, through the header and outline wrappers. */
-export function* tableColumns(table: XmlElement): Generator<XmlElement> {
-  const stack = [table.children.values()]
+export function* tableColumns(
+  table: XmlElement,
+  outline: ColumnOutline = { level: 0, closed: false },
+): Generator<XmlElement> {
+  const stack = [{ el: table, children: table.children.values() }]
   while (stack.length) {
-    const { value, done } = stack[stack.length - 1]!.next()
-    if (done) stack.pop()
-    else if (typeof value !== "string") {
+    const { el, children } = stack[stack.length - 1]!
+    const { value, done } = children.next()
+    if (done) {
+      stack.pop()
+      if (el.local === "table-column-group") {
+        outline.level--
+        outline.closed ||= el.attrs["table:display"] === "false"
+      }
+    } else if (typeof value !== "string") {
       const tag = value.local
       if (tag === "table-column") yield value
       else if (
         tag === "table-header-columns" ||
         tag === "table-columns" ||
         tag === "table-column-group"
-      )
-        stack.push(value.children.values())
+      ) {
+        if (tag === "table-column-group") outline.level++
+        stack.push({ el: value, children: value.children.values() })
+      }
     }
   }
 }
 
-function* columnRuns(table: XmlElement) {
+function* columnRuns(table: XmlElement, outline?: ColumnOutline) {
   let start = 0
-  for (const column of tableColumns(table)) {
+  for (const column of tableColumns(table, outline)) {
     const repeat = Math.ceil(Number(column.attrs["table:number-columns-repeated"])) || 1
     const end = Math.min(MAX_COL_INDEX + 1, start + Math.max(repeat, 1))
     yield { column, start, end }
@@ -453,22 +484,42 @@ export function readColumns(
   layouts: LayoutStyles,
   dataWidth: number,
   budget: LayoutBudget,
-): Sheet["columns"] {
+): { columns: Sheet["columns"]; colBreaks: number[] } {
   const out: NonNullable<Sheet["columns"]> = []
-  for (const { column, start, end } of columnRuns(table)) {
-    const width = layoutOf(layouts, "table-column", column)?.width
-    const hidden = isHidden(column)
-    if (width === undefined && !hidden) continue
-    const last = !hidden && end >= PADDED_GRID_COLUMNS ? Math.min(end, dataWidth) : end
-    for (let i = start; i < last; i++) {
-      const extra = i + 1 - Math.max(dataWidth, out.length)
-      if (extra > budget.columns) break
-      if (extra > 0) budget.columns -= extra
-      while (out.length < i) out.push({})
-      out[i] = { ...(width !== undefined && { width }), ...(hidden && { hidden }) }
-    }
+  const colBreaks: number[] = []
+  const outline: ColumnOutline = { level: 0, closed: false }
+  const set = (i: number, column: ColumnDef) => {
+    const extra = i + 1 - Math.max(dataWidth, out.length)
+    if (extra > budget.columns) return false
+    if (extra > 0) budget.columns -= extra
+    while (out.length < i) out.push({})
+    out[i] = { ...out[i], ...column }
+    return true
   }
-  return out.length ? out : undefined
+  let end = 0
+  for (const run of columnRuns(table, outline)) {
+    const { column, start } = run
+    end = run.end
+    const layout = layoutOf(layouts, "table-column", column)
+    const width = layout?.width
+    const hidden = isHidden(column)
+    const level = Math.min(outline.level, MAX_OUTLINE)
+    if (layout?.breakBefore && start > 0) colBreaks.push(start - 1)
+    // The summary column follows its group, which is where Excel marks it.
+    const collapsed = outline.closed
+    outline.closed = false
+    if (collapsed) set(start, { collapsed })
+    if (width === undefined && !hidden && !level) continue
+    const last = !hidden && !level && end >= PADDED_GRID_COLUMNS ? Math.min(end, dataWidth) : end
+    const own = {
+      ...(width !== undefined && { width }),
+      ...(hidden && { hidden }),
+      ...(level && { outlineLevel: level }),
+    }
+    for (let i = start; i < last; i++) if (!set(i, own)) break
+  }
+  if (outline.closed && end <= MAX_COL_INDEX) set(end, { collapsed: true })
+  return { columns: out.length ? out : undefined, colBreaks }
 }
 
 export interface RowRun {
@@ -476,6 +527,7 @@ export interface RowRun {
   count: number
   height?: number
   hidden?: boolean
+  level?: number
 }
 
 export function toRowDefs(
@@ -486,13 +538,17 @@ export function toRowDefs(
 ): Sheet["rowDefs"] {
   const out: NonNullable<Sheet["rowDefs"]> = new Map()
   const limit = Math.min(maxRows, MAX_ROW_INDEX + 1)
-  for (const { start, count, height, hidden } of runs) {
+  for (const { start, count, height, hidden, level } of runs) {
     for (let row = start; row < Math.min(start + count, limit); row++) {
       if (row >= rowCount) {
         if (!budget.rows) break
         budget.rows--
       }
-      out.set(row, { ...(height !== undefined && { height }), ...(hidden && { hidden }) })
+      out.set(row, {
+        ...(height !== undefined && { height }),
+        ...(hidden && { hidden }),
+        ...(level && { outlineLevel: level }),
+      })
     }
   }
   return out.size ? out : undefined

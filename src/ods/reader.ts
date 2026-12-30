@@ -25,12 +25,14 @@ import { parseRangeFilter } from "../_cell-ref"
 import { decodeOdsCell, parseOdsDateTime } from "./cell-decoder"
 import {
   createContentParser,
+  type RowGroup,
   createTableList,
   extractTextAndHyperlink,
   type OnRow,
   type Segment,
 } from "./content"
 import { odsFormulaToExcel } from "./formula"
+import { MAX_OUTLINE } from "./outline"
 import { MAX_COL_INDEX, MAX_ROW_INDEX, MAX_TOTAL_CELLS } from "../limits"
 import {
   isHidden,
@@ -141,6 +143,7 @@ interface NamedRowRun {
   count: number
   style: string | undefined
   hidden: boolean
+  level: number
 }
 
 /** What one table has collected from its rows. */
@@ -154,6 +157,9 @@ interface SheetRows {
   /** Rows seen so far, kept or not. */
   seenRows: number
   titles?: [number, number]
+  /** The row groups around the last row, and the rows that close a collapsed one. */
+  group?: RowGroup
+  collapsed: number[]
   frames: Frame[]
   maxWidth: number
   validations?: TableValidations
@@ -236,6 +242,7 @@ function createContentReader(
               rowRuns: [],
               pendingEmptyRows: 0,
               seenRows: 0,
+              collapsed: [],
               frames: [],
               maxWidth: 0,
               validations: validationReader?.(),
@@ -254,6 +261,7 @@ function createContentReader(
     spreadsheet: XmlElement,
     root: XmlElement,
     header: boolean,
+    group?: RowGroup,
   ): void {
     begin(root, spreadsheet)
     // Only the first spreadsheet of a document is one.
@@ -271,6 +279,7 @@ function createContentReader(
       const last = Math.min(sheet.seenRows + rowRepeat - 1, MAX_ROW_INDEX)
       sheet.titles = [sheet.titles?.[0] ?? sheet.seenRows, last]
     }
+    if (group !== sheet.group) enterGroup(sheet, group)
     readFrames(tableRow, sheet.seenRows, sheet.frames)
     sheet.seenRows += rowRepeat
 
@@ -280,17 +289,19 @@ function createContentReader(
 
     const rowStyle = tableRow.attrs["table:default-cell-style-name"]
     const hidden = isHidden(tableRow)
-    if (styleName !== undefined || hidden) {
+    const level = Math.min(group?.depth ?? 0, MAX_OUTLINE)
+    if (styleName !== undefined || hidden || level) {
       const start = rows.length + sheet.pendingEmptyRows
       const last = rowRuns[rowRuns.length - 1]
       if (
         last &&
         last.style === styleName &&
         last.hidden === hidden &&
+        last.level === level &&
         last.start + last.count === start
       ) {
         last.count += rowRepeat
-      } else rowRuns.push({ start, count: rowRepeat, style: styleName, hidden })
+      } else rowRuns.push({ start, count: rowRepeat, style: styleName, hidden, level })
     }
     // Collect cell entries with their repeat counts first,
     // so we can trim trailing nulls before expanding
@@ -511,14 +522,27 @@ function createContentReader(
       const layout = layoutOf(layouts, "table", table)
       if (layout?.hidden) sheet.hidden = true
       if (layout?.tabColor) sheet.view = { tabColor: { ...layout.tabColor } }
-      const columns = readColumns(table, layouts, maxWidth, budget)
+      const { columns, colBreaks } = readColumns(table, layouts, maxWidth, budget)
       if (columns) sheet.columns = columns
+      if (colBreaks.length) sheet.colBreaks = colBreaks
       const rowRuns: RowRun[] = []
-      for (const { start, count, style, hidden } of collected.rowRuns) {
-        const height = layouts.get(`table-row/${style}`)?.height
-        if (height !== undefined || hidden) rowRuns.push({ start, count, height, hidden })
+      const rowBreaks: number[] = []
+      for (const { start, count, style, hidden, level } of collected.rowRuns) {
+        const layout = layouts.get(`table-row/${style}`)
+        const height = layout?.height
+        if (height !== undefined || hidden || level) {
+          rowRuns.push({ start, count, height, hidden, level })
+        }
+        // A break repeated over a run is kept once, where the run starts.
+        if (layout?.breakBefore && start > 0 && start <= MAX_ROW_INDEX) rowBreaks.push(start - 1)
       }
-      const rowDefs = toRowDefs(rowRuns, rows.length, maxRowsLimit, budget)
+      if (rowBreaks.length) sheet.rowBreaks = rowBreaks
+      let rowDefs = toRowDefs(rowRuns, rows.length, maxRowsLimit, budget)
+      enterGroup(collected, undefined)
+      for (const row of collected.collapsed) {
+        rowDefs ??= new Map()
+        rowDefs.set(row, { ...rowDefs.get(row), collapsed: true })
+      }
       if (rowDefs) sheet.rowDefs = rowDefs
 
       if (merges.length > 0) sheet.merges = merges
@@ -575,6 +599,24 @@ function parseMetaXml(xml: string): Partial<WorkbookProperties> {
   }
 
   return props
+}
+
+/** Move to the groups around the next row, noting the collapsed ones left behind. */
+function enterGroup(sheet: SheetRows, next: RowGroup | undefined): void {
+  let left = sheet.group
+  let entered = next
+  while (entered && entered.depth > (left?.depth ?? 0)) entered = entered.parent
+  let collapsed = false
+  while (left !== entered) {
+    if (!left) break
+    collapsed ||= left.collapsed
+    if (entered && entered.depth === left.depth) entered = entered.parent
+    left = left.parent
+  }
+  const row = sheet.seenRows
+  // The summary row follows its group, which is where Excel marks it collapsed.
+  if (collapsed && row <= MAX_ROW_INDEX) sheet.collapsed.push(row)
+  sheet.group = next
 }
 
 /** Give each sheet the pictures whose parts the package holds. */

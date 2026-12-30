@@ -160,10 +160,16 @@ async function documents() {
           name: "Data",
           rows,
           cells,
-          columns: [{ width: 20 }, { width: 10, hidden: true }],
+          columns: [
+            { width: 20 },
+            { width: 10, hidden: true, outlineLevel: 1 },
+            { collapsed: true },
+          ],
           freezePane: { rows: 1, columns: 1 },
           view: { tabColor: { rgb: "FF8800" } },
           protection: { sheet: true, password: "secret", insertRows: true },
+          rowBreaks: [2],
+          colBreaks: [1],
           conditionalRules: [
             {
               type: "cellIs",
@@ -242,7 +248,9 @@ async function documents() {
           ],
           rowDefs: new Map([
             [0, { height: 30 }],
-            [1, { hidden: true }],
+            [1, { hidden: true, outlineLevel: 1 }],
+            [2, { outlineLevel: 2 }],
+            [3, { outlineLevel: 1, collapsed: true }],
             [100, { height: 30, hidden: true }],
           ]),
           merges: ["A1:B1"],

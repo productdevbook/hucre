@@ -5,6 +5,8 @@ import type {
   WriteOptions,
   WriteOutput,
   CellStyle,
+  ColumnDef,
+  ColumnRange,
   CellValue,
   WorkbookProperties,
   WriteSheet,
@@ -48,6 +50,7 @@ import { excelFormulaToOds } from "./formula-writer"
 import { createValidationWriter, type SheetValidations } from "./validation"
 import { colToLetter } from "../_cell-address"
 import { fullRange } from "./address"
+import { flattenSpan, outlineLevel, outlineTags } from "./outline"
 import { databaseRanges } from "./filter"
 import { createConditionalWriter, type ConditionalWriter } from "./conditional"
 import { protectionAttributes, protectionElement } from "./protection"
@@ -439,35 +442,61 @@ function columnElements(
   titles?: [number, number],
 ): string[] {
   const attrs: Array<Record<string, string>> = []
-  const set = (col: number, width: number | undefined, hidden: boolean | undefined) => {
-    if (width === undefined && !hidden) return
+  const levels = new Map<number, number>()
+  const collapsed = new Set<number>()
+  const breaks = breaksBefore(sheet.colBreaks, MAX_COL_INDEX)
+  const style = (col: number, width: number | undefined) => {
     while (attrs.length <= col) attrs.push({})
+    const properties: Record<string, string> = {}
+    if (breaks.has(col)) properties["fo:break-before"] = "page"
     if (width !== undefined && Number.isFinite(width)) {
-      attrs[col]!["table:style-name"] = layoutStyleName(layouts, "table-column", {
-        "style:column-width": lengthFromChars(width),
-      })
+      properties["style:column-width"] = lengthFromChars(width)
     }
+    if (Object.keys(properties).length) {
+      attrs[col]!["table:style-name"] = layoutStyleName(layouts, "table-column", properties)
+    }
+  }
+  const set = (col: number, column: ColumnDef | ColumnRange) => {
+    const { width, hidden } = column
+    const level = outlineLevel(column.outlineLevel)
+    if (column.collapsed) collapsed.add(col)
+    if (width === undefined && !hidden && !level) return
+    style(col, width)
+    if (level) levels.set(col, level)
     if (hidden) attrs[col]!["table:visibility"] = "collapse"
   }
   // As in XLSX: an entry of `columns` claims its column even when it sets
   // nothing, and of two ranges the earlier wins.
   const claimed: boolean[] = []
-  const claim = (col: number, width: number | undefined, hidden: boolean | undefined) => {
+  const claim = (col: number, column: ColumnDef | ColumnRange) => {
     if (claimed[col]) return
     claimed[col] = true
-    set(col, width, hidden)
+    set(col, column)
   }
-  sheet.columns?.forEach((column, c) => claim(c, column.width, column.hidden))
+  sheet.columns?.forEach((column, c) => claim(c, column))
   for (const range of sheet.columnRanges ?? []) {
     for (let c = range.start; c <= Math.min(range.end, MAX_COL_INDEX); c++) {
-      claim(c, range.width, range.hidden)
+      claim(c, range)
     }
+  }
+  for (const col of breaks) {
+    if (!attrs[col]?.["table:style-name"]) style(col, undefined)
   }
   while (attrs.length < Math.max(dataColumns, titles ? titles[1] + 1 : 0)) attrs.push({})
 
+  flattenSpan(levels, titles)
+  const summaryRight = sheet.outlineProperties?.summaryRight ?? true
+  const tags = outlineTags(
+    levels,
+    "table:table-column-group",
+    (col) => collapsed.has(col),
+    summaryRight,
+  )
   const out: string[] = []
   let titleStart = 0
   for (let c = 0; c < attrs.length;) {
+    const groups = tags(c)
+    if (groups) out.push(groups)
     if (c === titles?.[0]) titleStart = out.length
     const run = attrs[c]!
     let end = c + 1
@@ -475,6 +504,7 @@ function columnElements(
       end < attrs.length &&
       end !== titles?.[0] &&
       end - 1 !== titles?.[1] &&
+      levels.get(end) === levels.get(c) &&
       attrs[end]!["table:style-name"] === run["table:style-name"] &&
       attrs[end]!["table:visibility"] === run["table:visibility"]
     ) {
@@ -485,23 +515,48 @@ function columnElements(
     if (end - 1 === titles?.[1]) wrapHeader(out, titleStart, "columns")
     c = end
   }
+  const closing = tags(attrs.length)
+  if (closing) out.push(closing)
   return out
 }
 
-/** The `<table:table-row>` attributes of every row that has a height or is hidden. */
+/** The indices that start a page: the model names the last one of the page before. */
+function breaksBefore(breaks: number[] | undefined, last: number): Set<number> {
+  const out = new Set<number>()
+  for (const index of breaks ?? []) if (index >= 0 && index < last) out.add(index + 1)
+  return out
+}
+
+/** The `<table:table-row>` attributes of the rows that state more than their cells. */
 function rowAttributes(sheet: WriteSheet, layouts: Map<string, string>) {
   const out = new Map<number, Record<string, string>>()
-  for (const [row, { height, hidden }] of sheet.rowDefs ?? []) {
-    if (row < 0 || row > MAX_ROW_INDEX) continue
-    const attrs: Record<string, string> = {}
+  const breaks = breaksBefore(sheet.rowBreaks, MAX_ROW_INDEX)
+  const add = (row: number, height: number | undefined, hidden: boolean | undefined) => {
+    const properties: Record<string, string> = {}
+    if (breaks.has(row)) properties["fo:break-before"] = "page"
     if (height !== undefined && height > 0 && Number.isFinite(height)) {
-      attrs["table:style-name"] = layoutStyleName(layouts, "table-row", {
-        "style:row-height": `${height}pt`,
-        "style:use-optimal-row-height": "false",
-      })
+      properties["style:row-height"] = `${height}pt`
+      properties["style:use-optimal-row-height"] = "false"
+    }
+    const attrs: Record<string, string> = {}
+    if (Object.keys(properties).length) {
+      attrs["table:style-name"] = layoutStyleName(layouts, "table-row", properties)
     }
     if (hidden) attrs["table:visibility"] = "collapse"
     if (attrs["table:style-name"] || hidden) out.set(row, attrs)
+  }
+  for (const row of breaks) add(row, undefined, false)
+  for (const [row, { height, hidden }] of sheet.rowDefs ?? []) {
+    if (row >= 0 && row <= MAX_ROW_INDEX) add(row, height, hidden)
+  }
+  return out
+}
+
+function rowLevels(sheet: WriteSheet): Map<number, number> {
+  const out = new Map<number, number>()
+  for (const [row, def] of sheet.rowDefs ?? []) {
+    const level = outlineLevel(def.outlineLevel)
+    if (level && row >= 0 && row <= MAX_ROW_INDEX) out.set(row, level)
   }
   return out
 }
@@ -778,6 +833,15 @@ function writeContentXml(
     const columns = columnElements(sheet, colCount, layouts, titleColumns)
     const rowAttrs = rowAttributes(sheet, layouts)
     for (const r of rowAttrs.keys()) rowCount = Math.max(rowCount, r + 1)
+    const levels = rowLevels(sheet)
+    for (const r of levels.keys()) rowCount = Math.max(rowCount, r + 1)
+    flattenSpan(levels, titleRows)
+    const groupTags = outlineTags(
+      levels,
+      "table:table-row-group",
+      (row) => sheet.rowDefs?.get(row)?.collapsed === true,
+      sheet.outlineProperties?.summaryBelow ?? true,
+    )
     // ODF requires both a column and a row once a table has either.
     if (rowCount > 0 || columns.length > 0) {
       rowCount = Math.max(rowCount, 1)
@@ -789,8 +853,10 @@ function writeContentXml(
     const isGap = (r: number) => r >= rows.length && !lastCols.has(r)
     const emptyRow: CellValue[] = []
     for (let r = 0; r < rowCount; r++) {
+      if (titleRows && r === titleRows[1] + 1) emit("</table:table-header-rows>")
+      const groups = groupTags(r)
+      if (groups) emit(groups)
       if (r === titleRows?.[0]) emit("<table:table-header-rows>")
-      else if (titleRows && r === titleRows[1] + 1) emit("</table:table-header-rows>")
       const attrs = rowAttrs.get(r)
       // A distant cell can leave a gap of nearly a million rows. Keep
       // their positions without buffering one XML element per empty row.
@@ -802,6 +868,7 @@ function writeContentXml(
           r !== titleRows?.[1] &&
           r + 1 !== titleRows?.[0] &&
           !valid.startsAt(r + 1) &&
+          levels.get(r + 1) === levels.get(first) &&
           rowAttrs.get(r + 1)?.["table:style-name"] === attrs?.["table:style-name"] &&
           rowAttrs.get(r + 1)?.["table:visibility"] === attrs?.["table:visibility"]
         ) {
@@ -857,6 +924,8 @@ function writeContentXml(
     }
 
     if (titleRows?.[1] === rowCount - 1) emit("</table:table-header-rows>")
+    const closing = groupTags(rowCount)
+    if (closing) emit(closing)
 
     const sheetNames: string[] = []
     appendNames(sheetNames, names.get(sheet.name))

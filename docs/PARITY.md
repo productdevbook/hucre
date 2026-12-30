@@ -950,15 +950,26 @@ superscript and subscript, indent, rotation, shrink to fit, reading direction,
 locked and hidden, background colour, borders (diagonals included), horizontal and vertical
 alignment, wrap and number format. Also frozen and split panes, tab colour,
 data validation, auto filter, page setup, headers and footers, pictures,
-conditional formatting and sheet protection.
+conditional formatting, sheet protection, outline groups and page breaks.
 
 Not carried in **either** direction: row and column formats as such
 (`RowDef.style`, `ColumnDef.style`; the reader applies ODF column and row
 default styles to cells), default row height and column width, outline
-levels, auto width, the other sheet view settings,
-tables, background and in-cell pictures and page breaks. The two streaming
-writers carry no panes, tab colour, validation, auto filter, page setup,
-pictures, conditional formatting or protection.
+auto width, the other sheet view settings,
+tables, and background and in-cell pictures. The two streaming writers carry no
+panes, tab colour, validation, auto filter, page setup, pictures, conditional
+formatting, protection, outline groups or page breaks.
+
+### Outline groups and page breaks
+
+Row and column levels up to 7 (deeper groups read as 7), collapsed groups and
+manual page breaks are carried. ODF puts "collapsed" on the group: it reads back
+on the row or column after the group, where Excel marks it with summaries below
+or right. `outlineProperties` is not stored, so a workbook with summaries above
+or left is written correctly but reads back marked after the group. A
+`collapsed` flag beside no group is dropped. Repeated print rows or columns take
+the level of the first of them, as no group can start among them. A break on a
+repeated run of rows is read once.
 
 Panes are Calc's view state in `settings.xml`. A split position is stored in
 whole pixels, so twips come back as a multiple of 15, and a sheet with both a

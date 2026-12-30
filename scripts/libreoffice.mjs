@@ -399,6 +399,35 @@ const FORMULAS = [
   ['ENCODEURL("a b")', "a%20b"],
 ]
 
+async function checkOdsOutlineAndBreaks() {
+  const rowDefs = new Map([
+    [1, { outlineLevel: 1 }],
+    [2, { outlineLevel: 2, hidden: true }],
+    [3, { outlineLevel: 1, collapsed: true }],
+  ])
+  const columns = [{}, { outlineLevel: 1, hidden: true }, { collapsed: true }]
+  const ods = await writeOds({
+    sheets: [
+      {
+        name: "S",
+        rows: [[0], [1], [2], [3], [4]],
+        rowDefs,
+        columns,
+        rowBreaks: [0],
+        colBreaks: [1],
+      },
+    ],
+  })
+  const [sheet] = (await readOds(resaveOds("outline.ods", ods))).sheets
+  deepStrictEqual([...sheet.rowDefs], [...rowDefs])
+  deepStrictEqual(
+    sheet.columns.slice(0, 3).map((c) => [c.outlineLevel, c.collapsed, c.hidden]),
+    columns.map((c) => [c.outlineLevel, c.collapsed, c.hidden]),
+  )
+  deepStrictEqual([sheet.rowBreaks, sheet.colBreaks], [[0], [1]])
+  console.log("  ok   Calc ODS outline groups and page breaks")
+}
+
 async function checkOdsFormulas() {
   const cells = new Map()
   const rows = [
@@ -812,6 +841,7 @@ try {
   await checkOdsFilterAndPrint()
   await checkOdsImages()
   await checkOdsConditionalAndProtection()
+  await checkOdsOutlineAndBreaks()
   await checkOdsFormulas()
   await checkOdsFormulaEdit()
   await checkRelativeOdsNames()
