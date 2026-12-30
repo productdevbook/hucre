@@ -257,95 +257,79 @@ function parseRaw(
   // Tracks whether the FIRST field of each row was (at least partially) quoted.
   // Used so comment filtering only applies to physically-unquoted leading #.
   const firstFieldQuoted: boolean[] = []
-  let currentRow: string[] = []
-  let currentField = ""
-  let inQuoted = false
-  // Whether the field currently being built was opened with a quote char.
-  let fieldWasQuoted = false
-  let rowFirstQuoted = false
-  let i = 0
-  const len = input.length
-
-  const pushRow = () => {
-    rows.push(currentRow)
-    firstFieldQuoted.push(rowFirstQuoted)
+  for (let at = 0; at < input.length;) {
+    const row: string[] = []
+    const end = scanRecord(input, at, delimiter, quote, escape, row)
+    firstFieldQuoted.push(end < 0)
+    at = end < 0 ? ~end : end
+    rows.push(row)
   }
-
-  while (i < len) {
-    const ch = input[i]!
-
-    if (inQuoted) {
-      // Check for escape sequence (doubled quote or escape+quote)
-      if (ch === escape && i + 1 < len && input[i + 1] === quote) {
-        currentField += quote
-        i += 2
-        continue
-      }
-      // End of quoted field
-      if (ch === quote) {
-        inQuoted = false
-        i++
-        continue
-      }
-      // Any other character inside quotes
-      currentField += ch
-      i++
-      continue
-    }
-
-    // Not in quoted field
-
-    // Check for delimiter
-    if (startsWith(input, delimiter, i)) {
-      if (currentRow.length === 0) rowFirstQuoted = fieldWasQuoted
-      currentRow.push(currentField)
-      currentField = ""
-      fieldWasQuoted = false
-      i += delimiter.length
-      continue
-    }
-
-    // Check for line endings
-    if (ch === "\r" || ch === "\n") {
-      if (currentRow.length === 0) rowFirstQuoted = fieldWasQuoted
-      currentRow.push(currentField)
-      currentField = ""
-      fieldWasQuoted = false
-      pushRow()
-      currentRow = []
-      rowFirstQuoted = false
-      // Consume \r\n as single line break
-      if (ch === "\r" && i + 1 < len && input[i + 1] === "\n") {
-        i += 2
-      } else {
-        i++
-      }
-      continue
-    }
-
-    // Start of quoted field (only at the start of a field)
-    if (ch === quote && currentField === "") {
-      inQuoted = true
-      fieldWasQuoted = true
-      i++
-      continue
-    }
-
-    // Regular character
-    currentField += ch
-    i++
-  }
-
-  // Handle last field/row.
-  // Don't add a trailing empty row from a trailing newline, BUT preserve a
-  // final row whose single field was an explicit quoted-empty field ("").
-  if (currentField !== "" || currentRow.length > 0 || fieldWasQuoted) {
-    if (currentRow.length === 0) rowFirstQuoted = fieldWasQuoted
-    currentRow.push(currentField)
-    pushRow()
-  }
-
   return { rows, firstFieldQuoted }
+}
+
+/**
+ * Read the record starting at `start` into `row`, for parseCsv and
+ * streamCsvRows. Returns where the next one starts, as `~end` when the first
+ * field was quoted. An empty `quote` turns quoting off.
+ */
+export function scanRecord(
+  text: string,
+  start: number,
+  delimiter: string,
+  quote: string,
+  escape: string,
+  row: string[],
+): number {
+  const length = text.length
+  const first = delimiter.charCodeAt(0)
+  let field = ""
+  let firstQuoted = false
+  let i = start
+
+  while (i < length) {
+    const code = text.charCodeAt(i)
+    if (text.startsWith(delimiter, i)) {
+      row.push(field)
+      field = ""
+      i += delimiter.length
+    } else if (code === 13 || code === 10) {
+      i += code === 13 && text.charCodeAt(i + 1) === 10 ? 2 : 1
+      break
+    } else if (field === "" && text[i] === quote) {
+      if (row.length === 0) firstQuoted = true
+      i++
+      for (;;) {
+        const end = text.indexOf(quote, i)
+        if (end < 0) {
+          field += text.slice(i)
+          i = length
+          break
+        }
+        if (end > i && text[end - 1] === escape) {
+          field += text.slice(i, end - 1) + quote
+          i = end + 1
+        } else if (escape === quote && text[end + 1] === quote) {
+          field += text.slice(i, end + 1)
+          i = end + 2
+        } else {
+          field += text.slice(i, end)
+          i = end + 1
+          break
+        }
+      }
+    } else {
+      let end = i + 1
+      for (; end < length; end++) {
+        const c = text.charCodeAt(end)
+        if (c === 13 || c === 10 || (c === first && text.startsWith(delimiter, end))) break
+      }
+      field += text.slice(i, end)
+      i = end
+    }
+  }
+
+  row.push(field)
+  return firstQuoted ? ~i : i
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────
@@ -437,23 +421,10 @@ function countUnquoted(line: string, delimiter: string): number {
       inQuoted = true
       continue
     }
-    if (startsWith(line, delimiter, i)) {
+    if (line.startsWith(delimiter, i)) {
       count++
       i += delimiter.length - 1
     }
   }
   return count
-}
-
-/**
- * `str.startsWith(prefix, offset)` without allocating — the parsers call
- * it once per character. Exported for `csv/stream.ts`, which scans the
- * same delimiters and quotes a character at a time.
- */
-export function startsWith(str: string, prefix: string, offset: number): boolean {
-  if (offset + prefix.length > str.length) return false
-  for (let i = 0; i < prefix.length; i++) {
-    if (str[offset + i] !== prefix[i]) return false
-  }
-  return true
 }

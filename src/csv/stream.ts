@@ -12,7 +12,7 @@
 //   so peak memory is independent of the row count.
 
 import type { CellValue, CsvReadOptions, CsvWriteOptions, SpreadsheetStreamWriter } from "../_types"
-import { stripBom, detectDelimiter, startsWith } from "./reader"
+import { stripBom, detectDelimiter, scanRecord } from "./reader"
 import { unescapeFormula } from "./formula"
 import { inferType } from "../_infer"
 import { decodeCsvInput, type CsvInput } from "./encoding"
@@ -69,108 +69,18 @@ export function* streamCsvRows(
   if (text.length === 0) return
 
   const delimiter = options?.delimiter ?? detectDelimiter(text)
-  const len = text.length
+  const opening = fastMode ? "" : quote
 
-  let i = 0
   let isFirstRow = true
   let headerRow: string[] | null = null
   let physicalLine = 0 // counts every parsed physical row (for skipLines)
   let emittedDataRows = 0 // counts rows yielded (for maxRows)
 
-  while (i < len) {
-    // Parse one row
+  for (let at = 0; at < text.length;) {
     const row: string[] = []
-    let currentField = ""
-    let inQuoted = false
-    let rowDone = false
-    // Whether the current field was opened with a quote char.
-    let fieldWasQuoted = false
-    // Whether the FIRST field of this row was quoted.
-    let rowFirstQuoted = false
-
-    while (i < len && !rowDone) {
-      const ch = text[i]!
-
-      if (inQuoted) {
-        // Check for escape sequence
-        if (ch === escape && i + 1 < len && text[i + 1] === quote) {
-          currentField += quote
-          i += 2
-          continue
-        }
-        // End of quoted field
-        if (ch === quote) {
-          inQuoted = false
-          i++
-          continue
-        }
-        // Any other character inside quotes
-        currentField += ch
-        i++
-        continue
-      }
-
-      // Not in quoted field
-      if (startsWith(text, delimiter, i)) {
-        if (row.length === 0) rowFirstQuoted = fieldWasQuoted
-        row.push(currentField)
-        currentField = ""
-        fieldWasQuoted = false
-        i += delimiter.length
-        continue
-      }
-
-      // Check for line endings
-      if (ch === "\r") {
-        if (row.length === 0) rowFirstQuoted = fieldWasQuoted
-        row.push(currentField)
-        currentField = ""
-        fieldWasQuoted = false
-        if (i + 1 < len && text[i + 1] === "\n") {
-          i += 2
-        } else {
-          i++
-        }
-        rowDone = true
-        continue
-      }
-
-      if (ch === "\n") {
-        if (row.length === 0) rowFirstQuoted = fieldWasQuoted
-        row.push(currentField)
-        currentField = ""
-        fieldWasQuoted = false
-        i++
-        rowDone = true
-        continue
-      }
-
-      // Start of quoted field. In fast mode the quote char is just another
-      // character, so `inQuoted` is never entered and the branches above
-      // stay dead — matching parseFast's plain split.
-      if (!fastMode && ch === quote && currentField === "") {
-        inQuoted = true
-        fieldWasQuoted = true
-        i++
-        continue
-      }
-
-      currentField += ch
-      i++
-    }
-
-    // End of text without trailing newline.
-    // Preserve a final row whose single field was an explicit quoted-empty
-    // field ("").
-    if (!rowDone) {
-      if (currentField !== "" || row.length > 0 || fieldWasQuoted) {
-        if (row.length === 0) rowFirstQuoted = fieldWasQuoted
-        row.push(currentField)
-      } else {
-        // Nothing left
-        break
-      }
-    }
+    const end = scanRecord(text, at, delimiter, opening, escape, row)
+    const rowFirstQuoted = end < 0
+    at = rowFirstQuoted ? ~end : end
 
     // Skip leading physical lines if configured
     physicalLine++
