@@ -1,15 +1,4 @@
-// ── Chart Clone ──────────────────────────────────────────────────────
-// Bridges the read-side `Chart` metadata produced by `parseChart` to the
-// write-side `SheetChart` shape consumed by `writeXlsx`.
-//
-// Use case (issue #136): a template workbook stores one of each chart
-// flavor; at export time the caller pulls a chart out, swaps its data
-// ranges and labels, and re-emits it (often several times) into a new
-// workbook. The two type families overlap — `ChartSeriesInfo` already
-// mirrors `ChartSeries` — but the read side has no anchor and supports
-// kinds the write side cannot author yet, so a dedicated converter
-// keeps the type-narrowing explicit.
-
+import type { ChartFormatting, AxisFormatting, FormattingOverrides } from "./chart/types"
 import type {
   Chart,
   ChartAxisCrossBetween,
@@ -22,7 +11,6 @@ import type {
   ChartAxisScale,
   ChartAxisTickLabelPosition,
   ChartAxisTickMark,
-  ChartBorderDash,
   ChartColor,
   ChartDataLabels,
   ChartDataPoint,
@@ -30,11 +18,7 @@ import type {
   ChartDisplayBlanksAs,
   ChartErrorBars,
   ChartKind,
-  ChartLegendEntry,
-  ChartLineCap,
-  ChartLineCompound,
   ChartLineStroke,
-  ChartManualLayout,
   ChartMarker,
   ChartProtection,
   ChartScatterStyle,
@@ -45,57 +29,16 @@ import type {
   SheetChart,
   WriteChartKind,
 } from "../_types"
-import {
-  resolveBorderDash,
-  resolveBorderWidthPt,
-  resolveLineCap,
-  resolveLineCompound,
-} from "./chart/shape"
-import {
-  resolveBackWallThickness,
-  resolveFloorThickness,
-  resolveSideWallThickness,
-  resolveView3D,
-} from "./chart/walls"
-import {
-  resolveCloneTitleBold,
-  resolveCloneTitleBorderColor,
-  resolveCloneTitleBorderWidth,
-  resolveCloneTitleColor,
-  resolveCloneTitleFillColor,
-  resolveCloneTitleFontFamily,
-  resolveCloneTitleFontSize,
-  resolveCloneTitleItalic,
-  resolveCloneTitleLayout,
-  resolveCloneTitleOverlay,
-  resolveCloneTitleRotation,
-  resolveCloneTitleStrike,
-  resolveCloneTitleUnderline,
-} from "./chart/title"
-import {
-  resolveCloneLegendBold,
-  resolveCloneLegendBorderColor,
-  resolveCloneLegendBorderWidth,
-  resolveCloneLegendEntries,
-  resolveCloneLegendFillColor,
-  resolveCloneLegendFontColor,
-  resolveCloneLegendFontFamily,
-  resolveCloneLegendFontSize,
-  resolveCloneLegendItalic,
-  resolveCloneLegendLayout,
-  resolveCloneLegendOverlay,
-  resolveCloneLegendStrikethrough,
-  resolveCloneLegendUnderline,
-} from "./chart/legend"
+import { cloneShape, setDefined } from "./chart/shape"
+import { WALLS, resolveView3D } from "./chart/walls"
+import { cloneRun, cloneLayout, cloneTitleStyle } from "./chart/title"
+import { resolveCloneLegendEntries } from "./chart/legend"
+import { applyOverride } from "./chart/util"
 import { buildSeriesFromSource, resolveShowLineMarkers } from "./chart/series"
 import { resolveAxes, resolveCloneAutoTitleDeleted } from "./chart/axis"
 import {
   resolveCloneDropLines,
   resolveCloneHiLowLines,
-  resolveClonePlotAreaBorderColor,
-  resolveClonePlotAreaBorderWidth,
-  resolveClonePlotAreaFillColor,
-  resolveClonePlotAreaLayout,
   resolveCloneScatterStyle,
   resolveCloneSerLines,
   resolveCloneUpDownBars,
@@ -105,8 +48,6 @@ import {
 import { resolveCloneDataTable } from "./chart/dataTable"
 import { resolveChartDataLabels } from "./chart/dataLabels"
 import {
-  resolveCloneChartSpaceBorderColor,
-  resolveCloneChartSpaceFillColor,
   resolveCloneDate1904,
   resolveCloneDispBlanksAs,
   resolveCloneLang,
@@ -116,8 +57,6 @@ import {
   resolveCloneShowDLblsOverMax,
   resolveCloneStyle,
 } from "./chart/chartSpace"
-
-// ── Public API ───────────────────────────────────────────────────────
 
 /**
  * Per-series override applied on top of the source chart's series.
@@ -221,14 +160,21 @@ export interface CloneChartSeriesOverride {
   shape3D?: ChartShape3D | null
 }
 
+type AxisFormattingOverrides = FormattingOverrides<
+  Omit<AxisFormatting, "axisTitleBorderCap" | "axisTitleBorderCompound">
+>
+
 /**
  * Options accepted by {@link cloneChart}.
  *
  * `anchor` is required because the read-side `Chart` does not capture
  * placement — drawings live in a separate part. Every other field
- * defaults to the source chart.
+ * defaults to the source chart. For formatting, omit a field to inherit it,
+ * pass `null` to remove it or supply a replacement. Layout objects and legend
+ * entry arrays replace the entire inherited value. Hidden legends and absent
+ * titles drop their formatting.
  */
-export interface CloneChartOptions {
+export interface CloneChartOptions extends FormattingOverrides<ChartFormatting> {
   /**
    * Cell anchor for the cloned chart. `to` defaults to a 6×15 area
    * below `from`, mirroring `SheetChart.anchor`.
@@ -253,529 +199,6 @@ export interface CloneChartOptions {
   seriesOverrides?: ReadonlyArray<CloneChartSeriesOverride | undefined>
   /** Override `SheetChart.legend`. */
   legend?: SheetChart["legend"]
-  /**
-   * Override the chart-level legend-overlay flag. `undefined` (or
-   * omitted) inherits the source's parsed value; `null` drops the
-   * inherited value (the writer falls back to the OOXML `false` default
-   * — the legend reserves its own slot, no overlap with the plot area);
-   * a `boolean` replaces it.
-   *
-   * The override is silently dropped from the cloned `SheetChart` when
-   * the resolved legend is `false` (no legend element will be emitted)
-   * — there is no overlay flag to set on a hidden legend, so leaking
-   * the value into the output would carry a toggle Excel never reads.
-   */
-  legendOverlay?: boolean | null
-  /**
-   * Override the chart-level per-series legend-entry overrides.
-   * `undefined` (or omitted) inherits the source's parsed list; `null`
-   * drops every inherited entry (the writer emits no `<c:legendEntry>`
-   * children); a `ChartLegendEntry[]` replaces the inherited list
-   * outright.
-   *
-   * The override is silently dropped from the cloned `SheetChart` when
-   * the resolved legend is `false` (no `<c:legend>` element will be
-   * emitted) — there is no slot to host the entries on a hidden legend,
-   * so leaking the value into the output would carry a list Excel never
-   * reads.
-   *
-   * Replacement semantics matter when the cloned chart's series count
-   * differs from the source's: an entry whose `idx` no longer points
-   * at a real series still emits — Excel renders it harmlessly — but a
-   * caller can pass `null` (or an empty array) to start fresh.
-   */
-  legendEntries?: ChartLegendEntry[] | null
-  /**
-   * Override `SheetChart.legendFontSize`. `undefined` (or omitted)
-   * inherits the source's parsed `legendFontSize`; `null` drops the
-   * inherited size (the writer emits no `<c:txPr>` block on the
-   * legend, falling back to Excel's theme-default 9pt); a number
-   * replaces. Out-of-range / non-numeric / non-finite overrides
-   * collapse to `undefined` (inherit) so a typed escape from an
-   * untyped caller cannot pin a value the writer would silently elide
-   * back to absence. Fractional inputs round to the nearest 0.5pt
-   * (Excel's UI granularity).
-   *
-   * The override is silently dropped from the cloned `SheetChart` when
-   * the resolved legend is `false` (no `<c:legend>` element will be
-   * emitted) — there is no `<c:txPr>` slot to host the size on a
-   * hidden legend, so leaking the value into the output would carry a
-   * pin Excel never reads.
-   *
-   * The grammar mirrors `titleFontSize` / `axes.x.axisTitleFontSize` /
-   * `axes.x.labelFontSize` so the typography knobs compose the same way
-   * at the call site. Bridges another typography-customization gap for
-   * the dashboard composition flow tracked in #136 — a templated
-   * dashboard chart whose user pinned a custom legend size now
-   * round-trips that pin through the parse / clone / write loop.
-   */
-  legendFontSize?: number | null
-  /**
-   * Override `SheetChart.legendBold`. `undefined` (or omitted) inherits
-   * the source's parsed `legendBold`; `null` drops the inherited flag
-   * (the writer emits no `<c:txPr>` block on the legend, falling back
-   * to the OOXML default — no `b` attribute, equivalent to non-bold);
-   * a `boolean` replaces. Non-boolean overrides (typed escapes from an
-   * untyped caller) collapse to `undefined` so a typed escape cannot
-   * pin a value the writer would silently elide.
-   *
-   * The override is silently dropped from the cloned `SheetChart` when
-   * the resolved legend is `false` (no `<c:legend>` element will be
-   * emitted) — there is no `<c:txPr>` slot to host the flag on a
-   * hidden legend, so leaking the value into the output would carry a
-   * pin Excel never reads.
-   *
-   * The grammar mirrors `titleBold` / `axes.x.axisTitleBold` /
-   * `axes.x.labelBold` so the typography knobs compose the same way
-   * at the call site. Bridges another typography-customization gap
-   * for the dashboard composition flow tracked in #136 — a templated
-   * dashboard chart whose user pinned a custom legend bold flag now
-   * round-trips that pin through the parse / clone / write loop.
-   */
-  legendBold?: boolean | null
-  /**
-   * Override `SheetChart.legendItalic`. `undefined` (or omitted)
-   * inherits the source's parsed `legendItalic`; `null` drops the
-   * inherited flag (the writer emits no `<c:txPr>` block on the
-   * legend, falling back to the OOXML default — no `i` attribute,
-   * equivalent to non-italic); a `boolean` replaces. Non-boolean
-   * overrides (typed escapes from an untyped caller) collapse to
-   * `undefined` so a typed escape cannot pin a value the writer
-   * would silently elide.
-   *
-   * The override is silently dropped from the cloned `SheetChart`
-   * when the resolved legend is `false` (no `<c:legend>` element will
-   * be emitted) — there is no `<c:txPr>` slot to host the flag on a
-   * hidden legend, so leaking the value into the output would carry
-   * a pin Excel never reads.
-   *
-   * The grammar mirrors `titleItalic` / `axes.x.axisTitleItalic` /
-   * `axes.x.labelItalic` so the typography knobs compose the same way
-   * at the call site. Bridges another typography-customization gap
-   * for the dashboard composition flow tracked in #136 — a templated
-   * dashboard chart whose user pinned a custom legend italic flag now
-   * round-trips that pin through the parse / clone / write loop.
-   */
-  legendItalic?: boolean | null
-  /**
-   * Override `SheetChart.legendUnderline`. `undefined` (or omitted)
-   * inherits the source's parsed `legendUnderline`; `null` drops the
-   * inherited flag (the writer emits no `u` attribute on the legend's
-   * `<a:defRPr>`, falling back to the OOXML default — non-underlined);
-   * a `boolean` replaces. Non-boolean overrides (typed escapes from an
-   * untyped caller) collapse to `undefined` so a typed escape cannot
-   * pin a value the writer would silently elide.
-   *
-   * The override is silently dropped from the cloned `SheetChart`
-   * when the resolved legend is `false` (no `<c:legend>` element will
-   * be emitted) — there is no `<c:txPr>` slot to host the flag on a
-   * hidden legend, so leaking the value into the output would carry
-   * a pin Excel never reads.
-   *
-   * The grammar mirrors `titleUnderline` /
-   * `axes.x.axisTitleUnderline` / `axes.x.labelUnderline` so the
-   * typography knobs compose the same way at the call site.
-   */
-  legendUnderline?: boolean | null
-  /**
-   * Override `SheetChart.legendStrikethrough`. `undefined` (or omitted)
-   * inherits the source's parsed `legendStrikethrough`; `null` drops
-   * the inherited flag (the writer emits no `strike` attribute on the
-   * legend's `<a:defRPr>`, falling back to the OOXML default — no
-   * strikethrough); a `boolean` replaces. Non-boolean overrides (typed
-   * escapes from an untyped caller) collapse to `undefined` so a typed
-   * escape cannot pin a value the writer would silently elide.
-   *
-   * The override is silently dropped from the cloned `SheetChart`
-   * when the resolved legend is `false` (no `<c:legend>` element will
-   * be emitted) — there is no `<c:txPr>` slot to host the flag on a
-   * hidden legend, so leaking the value into the output would carry
-   * a pin Excel never reads.
-   *
-   * The grammar mirrors `titleStrikethrough` /
-   * `axes.x.axisTitleStrike` / `axes.x.labelStrikethrough` so the
-   * typography knobs compose the same way at the call site.
-   */
-  legendStrikethrough?: boolean | null
-  /**
-   * Override `SheetChart.legendFontColor`. `undefined` (or omitted)
-   * inherits the source's parsed `legendFontColor`; `null` drops the
-   * inherited fill (the writer emits no `<a:solidFill>` block on the
-   * legend's `<a:defRPr>`, falling back to the theme text color); a
-   * hex string replaces. Accepts the color either with or without a
-   * leading `#` and in any case (`"FF0000"`, `"#FF0000"`, `"ff0000"`
-   * all collapse to the OOXML uppercase canonical form `"FF0000"`);
-   * malformed inputs (wrong length, non-hex characters, alpha-channel
-   * forms, non-string escapes from an untyped caller) collapse to
-   * `undefined` so a typed escape cannot pin a value the writer would
-   * silently elide.
-   *
-   * The override is silently dropped from the cloned `SheetChart`
-   * when the resolved legend is `false` (no `<c:legend>` element will
-   * be emitted) — there is no `<c:txPr>` slot to host the fill on a
-   * hidden legend, so leaking the value into the output would carry
-   * a pin Excel never reads.
-   *
-   * The grammar mirrors `titleColor` / `axes.x.axisTitleColor` /
-   * `axes.x.labelColor` so the typography knobs compose the same way
-   * at the call site.
-   */
-  legendFontColor?: ChartColor | null
-  /**
-   * Override `SheetChart.legendFontFamily`. `undefined` (or omitted)
-   * inherits the source's parsed `legendFontFamily`; `null` drops the
-   * inherited typeface (the writer emits no `<a:latin>` element on
-   * the legend's `<a:defRPr>`, falling back to the theme typeface);
-   * a non-empty string replaces it. The override is trimmed; empty /
-   * whitespace-only strings and non-string overrides (typed escapes
-   * from an untyped caller) collapse to `undefined` so the cloned
-   * `SheetChart` always carries a value the writer will accept.
-   *
-   * The override is silently dropped from the cloned `SheetChart`
-   * when the resolved legend is `false` (no `<c:legend>` element will
-   * be emitted) — there is no `<c:txPr>` slot to host the typeface on
-   * a hidden legend, so leaking the value into the output would carry
-   * a pin Excel never reads.
-   *
-   * The grammar mirrors `titleFontFamily` /
-   * `axes.x.axisTitleFontFamily` / `axes.x.labelFontFamily` so the
-   * typography knobs compose the same way at the call site.
-   */
-  legendFontFamily?: string | null
-  /**
-   * Override `SheetChart.legendLayout`. `undefined` (or omitted)
-   * inherits the source's parsed `legendLayout`; `null` drops the
-   * inherited layout (the writer emits no `<c:layout>` block on the
-   * legend, falling back to Excel's auto-layout position); a
-   * {@link ChartManualLayout} replaces it.
-   *
-   * Each of {@link ChartManualLayout.x} / {@link ChartManualLayout.y} /
-   * {@link ChartManualLayout.w} / {@link ChartManualLayout.h} runs
-   * through the writer-side normalizer — coordinates outside the
-   * `0..1` band, `NaN`, `Infinity`, and non-numeric overrides all
-   * collapse to omitting the matching `<c:x>` / `<c:y>` / `<c:w>` /
-   * `<c:h>` slot so the cloned `SheetChart` always carries a value the
-   * writer will accept. An override whose every coordinate dropped on
-   * normalization collapses the entire layout to `undefined` so the
-   * writer skips the `<c:layout>` block entirely.
-   *
-   * The override is silently dropped from the cloned `SheetChart` when
-   * the resolved legend is `false` (no `<c:legend>` element will be
-   * emitted) — there is no slot to host the layout on a hidden legend,
-   * so leaking the value into the output would carry a pin Excel never
-   * reads. The grammar mirrors `legendOverlay` / `legendEntries` /
-   * `legendFontSize` so the legend knobs compose the same way at the
-   * call site.
-   */
-  legendLayout?: ChartManualLayout | null
-  /**
-   * Override `SheetChart.legendFillColor`. `undefined` (or omitted)
-   * inherits the source's parsed `legendFillColor`; `null` drops the
-   * inherited fill (the writer emits no `<c:spPr>` block on
-   * `<c:legend>`, falling back to the theme default — typically a
-   * transparent background); a hex string replaces it. The override
-   * is normalized through the writer-side hex-color path — accepts
-   * `"FFFF00"` / `"#FFFF00"` / `"ffff00"` and collapses malformed
-   * tokens (wrong length, non-hex characters, alpha-channel forms,
-   * empty / whitespace-only strings, non-string escapes from an
-   * untyped caller) to `undefined`. The cloned `SheetChart` always
-   * carries a value the writer will accept; malformed source values
-   * likewise collapse on the resolver path.
-   *
-   * The override is silently dropped from the cloned `SheetChart`
-   * when the resolved legend is `false` (no `<c:legend>` element will
-   * be emitted) — there is no slot to host the fill on a hidden
-   * legend, so leaking the value into the output would carry a pin
-   * Excel never reads.
-   *
-   * The grammar mirrors `plotAreaFillColor` / `titleColor` /
-   * `axes.x.axisTitleColor` / `axes.x.labelColor` /
-   * `legendFontColor` so the fill / color knobs compose the same way
-   * at the call site. The override lands on the legend's `<c:spPr>`
-   * block and composes independently with `legendFontColor` (which
-   * lands on the legend's `<c:txPr>` block) — the two knobs target
-   * different children of `<c:legend>` so a caller can pin both
-   * without conflict.
-   */
-  legendFillColor?: ChartColor | null
-  /**
-   * Override `SheetChart.legendBorderColor`. `undefined` (or omitted)
-   * inherits the source's parsed `legendBorderColor`; `null` drops the
-   * inherited stroke (the writer falls back to the auto-stroke Excel
-   * picks from the chart's theme — no `<a:ln>` block on the legend's
-   * `<c:spPr>`); a 6-digit RGB hex string replaces it.
-   *
-   * The override runs through the same sRGB normalizer as the writer —
-   * the leading `#` and case are accepted, then the value collapses to
-   * the OOXML canonical uppercase form. Malformed tokens (wrong length,
-   * non-hex characters, alpha-channel forms, non-string escapes from
-   * an untyped caller) collapse to `undefined` so the cloned
-   * `SheetChart` drops the field rather than carry a value the writer
-   * would silently elide back to absence.
-   *
-   * The grammar mirrors `legendFillColor` so the legend `<c:spPr>`
-   * knobs compose the same way at the call site. Composes
-   * independently with `legendFillColor` — the two knobs land on the
-   * same `<c:spPr>` block but on different children (`<a:solidFill>`
-   * for fill, `<a:ln>` for stroke), and the writer emits `<c:spPr>`
-   * whenever either knob is set. The override is silently dropped from
-   * the cloned `SheetChart` when the resolved legend is `false` (no
-   * `<c:legend>` element will be emitted) — there is no slot to host
-   * the stroke on a hidden legend.
-   */
-  legendBorderColor?: ChartColor | null
-  /**
-   * Override `SheetChart.legendBorderWidth`. `undefined` (or omitted)
-   * inherits the source's parsed `legendBorderWidth`; `null` drops the
-   * inherited width (the writer emits `<a:ln>` without a `w` attribute,
-   * the line keeps Excel's auto-thickness — typically 0.75 pt); a
-   * finite point value (e.g. `1.5`) replaces it.
-   *
-   * The override runs through the same clamp / snap as the writer —
-   * values are clamped to the `0.25..13.5` pt band Excel's UI exposes
-   * and snapped to the 0.25 pt grid so a parsed-then-written width does
-   * not drift across round-trips. Non-finite / non-numeric tokens
-   * (`NaN`, `Infinity`, strings, `null` from an untyped caller) collapse
-   * to `undefined` so the cloned `SheetChart` drops the field rather
-   * than carry a value the writer would silently elide back to absence.
-   *
-   * Composes independently with `legendBorderColor` — both knobs land
-   * on the same `<a:ln>` element but on a different slot (the color's
-   * `<a:solidFill>` child versus the line's `w` attribute). A caller
-   * can pin a width without a color (the border picks Excel's
-   * auto-color), pin a color without a width (the border picks Excel's
-   * auto-thickness), or pin both. The override is silently dropped from
-   * the cloned `SheetChart` when the resolved legend is `false` (no
-   * `<c:legend>` element will be emitted) — there is no slot to host
-   * the stroke on a hidden legend. Mirrors `plotAreaBorderWidth` —
-   * same accept-finite-number / clamp / snap grammar — but on the
-   * legend's own `<c:spPr>` block.
-   */
-  legendBorderWidth?: number | null
-  /**
-   * Override `SheetChart.legendBorderDash`. `undefined` (or omitted)
-   * inherits the source's parsed dash; `null` drops the inherited
-   * dash (the writer renders solid); a {@link ChartBorderDash} value
-   * replaces it.
-   *
-   * Composes independently with `legendBorderColor` and
-   * `legendBorderWidth`. Silently dropped from the cloned `SheetChart`
-   * when the resolved legend is `false`.
-   */
-  legendBorderDash?: ChartBorderDash | null
-  /**
-   * Override `SheetChart.legendBorderCap`. `undefined` inherits, `null`
-   * drops, a {@link ChartLineCap} value replaces.
-   */
-  legendBorderCap?: ChartLineCap | null
-  /**
-   * Override `SheetChart.legendBorderCompound`. `undefined` inherits,
-   * `null` drops, a {@link ChartLineCompound} value replaces.
-   */
-  legendBorderCompound?: ChartLineCompound | null
-  /**
-   * Override `SheetChart.plotAreaLayout`. `undefined` (or omitted)
-   * inherits the source's parsed `plotAreaLayout`; `null` drops the
-   * inherited layout (the writer emits the bare `<c:layout/>`
-   * placeholder, falling back to Excel's auto-layout position); a
-   * {@link ChartManualLayout} replaces it.
-   *
-   * Each of {@link ChartManualLayout.x} / {@link ChartManualLayout.y} /
-   * {@link ChartManualLayout.w} / {@link ChartManualLayout.h} runs
-   * through the writer-side normalizer — coordinates outside the
-   * `0..1` band, `NaN`, `Infinity`, and non-numeric overrides all
-   * collapse to omitting the matching `<c:x>` / `<c:y>` / `<c:w>` /
-   * `<c:h>` slot so the cloned `SheetChart` always carries a value the
-   * writer will accept. An override whose every coordinate dropped on
-   * normalization collapses the entire layout to `undefined` so the
-   * writer emits the bare `<c:layout/>` placeholder.
-   *
-   * The grammar mirrors `legendLayout` so the manual-layout knobs
-   * compose the same way at the call site. Unlike `legendLayout`, the
-   * plot-area layout is never gated on a visibility flag — every chart
-   * has a `<c:plotArea>` element to host the layout.
-   */
-  plotAreaLayout?: ChartManualLayout | null
-  /**
-   * Override `SheetChart.plotAreaFillColor`. `undefined` (or omitted)
-   * inherits the source's parsed `plotAreaFillColor`; `null` drops the
-   * inherited fill (the writer falls back to the auto-fill Excel picks
-   * from the chart's theme — no `<c:spPr>` block on the plot area); a
-   * 6-digit RGB hex string replaces it.
-   *
-   * The override runs through the same sRGB normalizer as the writer —
-   * the leading `#` and case are accepted, then the value collapses to
-   * the OOXML canonical uppercase form. Malformed tokens (wrong length,
-   * non-hex characters, alpha-channel forms, non-string escapes from
-   * an untyped caller) collapse to `undefined` so the cloned
-   * `SheetChart` drops the field rather than carry a value the writer
-   * would silently elide back to absence.
-   *
-   * The grammar mirrors `titleColor` / `axes.x.axisTitleColor` /
-   * `axes.x.labelColor` so the chart `<a:srgbClr>` knobs compose the
-   * same way at the call site. Unlike the title / axis-title color
-   * knobs, the plot-area fill is never gated on a visibility flag —
-   * every chart has a `<c:plotArea>` element to host the fill.
-   */
-  plotAreaFillColor?: ChartColor | null
-  /**
-   * Override `SheetChart.plotAreaBorderColor`. `undefined` (or omitted)
-   * inherits the source's parsed `plotAreaBorderColor`; `null` drops
-   * the inherited stroke (the writer falls back to the auto-stroke
-   * Excel picks from the chart's theme — no `<a:ln>` block on the plot
-   * area's `<c:spPr>`); a 6-digit RGB hex string replaces it.
-   *
-   * The override runs through the same sRGB normalizer as the writer —
-   * the leading `#` and case are accepted, then the value collapses to
-   * the OOXML canonical uppercase form. Malformed tokens (wrong length,
-   * non-hex characters, alpha-channel forms, non-string escapes from
-   * an untyped caller) collapse to `undefined` so the cloned
-   * `SheetChart` drops the field rather than carry a value the writer
-   * would silently elide back to absence.
-   *
-   * The grammar mirrors `plotAreaFillColor` so the chart `<c:spPr>`
-   * knobs compose the same way at the call site. Composes
-   * independently with `plotAreaFillColor` — the two knobs land on
-   * the same `<c:spPr>` block but on different children
-   * (`<a:solidFill>` for fill, `<a:ln>` for stroke), and the writer
-   * emits `<c:spPr>` whenever either knob is set. Like the fill knob,
-   * the border is never gated on a visibility flag — every chart has
-   * a `<c:plotArea>` element to host the stroke.
-   */
-  plotAreaBorderColor?: ChartColor | null
-  /**
-   * Override `SheetChart.plotAreaBorderWidth`. `undefined` (or omitted)
-   * inherits the source's parsed `plotAreaBorderWidth`; `null` drops
-   * the inherited width (the writer emits `<a:ln>` without a `w`
-   * attribute, the line keeps Excel's auto-thickness — typically
-   * 0.75 pt); a finite point value (e.g. `1.5`) replaces it.
-   *
-   * The override runs through the same clamp / snap as the writer —
-   * values are clamped to the `0.25..13.5` pt band Excel's UI exposes
-   * and snapped to the 0.25 pt grid so a parsed-then-written width does
-   * not drift across round-trips. Non-finite / non-numeric tokens
-   * (`NaN`, `Infinity`, strings, `null` from an untyped caller) collapse
-   * to `undefined` so the cloned `SheetChart` drops the field rather
-   * than carry a value the writer would silently elide back to absence.
-   *
-   * Composes independently with `plotAreaBorderColor` — both knobs land
-   * on the same `<a:ln>` element but on a different slot (the color's
-   * `<a:solidFill>` child versus the line's `w` attribute). A caller
-   * can pin a width without a color (the border picks Excel's
-   * auto-color), pin a color without a width (the border picks Excel's
-   * auto-thickness), or pin both. Like the color knob, the width is
-   * never gated on a visibility flag — every chart has a `<c:plotArea>`
-   * element to host the stroke.
-   */
-  plotAreaBorderWidth?: number | null
-  /**
-   * Override `SheetChart.plotAreaBorderDash`. `undefined` (or omitted)
-   * inherits the source's parsed dash; `null` drops the inherited
-   * dash (the writer renders solid); a {@link ChartBorderDash} value
-   * replaces it. Unrecognized tokens (and the OOXML default `"solid"`)
-   * collapse to `undefined` so the cloned `SheetChart` drops the field.
-   *
-   * Composes independently with `plotAreaBorderColor` and
-   * `plotAreaBorderWidth` — all three knobs share the same `<a:ln>`
-   * element. Like the color / width knobs, the dash is never gated on
-   * a visibility flag — every chart has a `<c:plotArea>` element.
-   */
-  plotAreaBorderDash?: ChartBorderDash | null
-  /**
-   * Override `SheetChart.plotAreaBorderCap`. `undefined` inherits,
-   * `null` drops, a {@link ChartLineCap} value replaces.
-   */
-  plotAreaBorderCap?: ChartLineCap | null
-  /**
-   * Override `SheetChart.plotAreaBorderCompound`. `undefined`
-   * inherits, `null` drops, a {@link ChartLineCompound} value replaces.
-   */
-  plotAreaBorderCompound?: ChartLineCompound | null
-  /**
-   * Override `SheetChart.chartSpaceFillColor`. `undefined` (or omitted)
-   * inherits the source's parsed `chartSpaceFillColor`; `null` drops
-   * the inherited fill (the writer emits no `<c:spPr>` block on
-   * `<c:chartSpace>`, falling back to the auto-fill Excel picks from
-   * the workbook theme — typically opaque white); a 6-digit RGB hex
-   * string replaces it.
-   *
-   * The override runs through the same sRGB normalizer as the writer —
-   * the leading `#` and case are accepted, then the value collapses to
-   * the OOXML canonical uppercase form. Malformed tokens (wrong length,
-   * non-hex characters, alpha-channel forms, non-string escapes from
-   * an untyped caller) collapse to `undefined` so the cloned
-   * `SheetChart` drops the field rather than carry a value the writer
-   * would silently elide back to absence.
-   *
-   * The grammar mirrors `plotAreaFillColor` / `legendFillColor` /
-   * `titleColor` so the chart `<a:srgbClr>` fill / color knobs compose
-   * the same way at the call site. Unlike the title / legend color
-   * knobs, the chart-space fill is never gated on a visibility flag —
-   * every chart has a `<c:chartSpace>` document root to host the fill.
-   * Composes independently with `plotAreaFillColor` — the two knobs
-   * land on different host elements (`<c:chartSpace>` for the entire
-   * frame, `<c:plotArea>` for the inner band that hosts the series),
-   * so a caller can pin both without conflict.
-   */
-  chartSpaceFillColor?: ChartColor | null
-  /**
-   * Override `SheetChart.chartSpaceBorderColor`. `undefined` (or
-   * omitted) inherits the source's parsed `chartSpaceBorderColor`;
-   * `null` drops the inherited stroke (the writer emits no `<a:ln>`
-   * block on `<c:chartSpace>`'s `<c:spPr>`, falling back to the auto-
-   * stroke Excel picks from the workbook theme — typically a
-   * translucent gray border or no border depending on the theme); a
-   * 6-digit RGB hex string replaces it.
-   *
-   * The override runs through the same sRGB normalizer as the writer —
-   * the leading `#` and case are accepted, then the value collapses to
-   * the OOXML canonical uppercase form. Malformed tokens (wrong length,
-   * non-hex characters, alpha-channel forms, non-string escapes from
-   * an untyped caller) collapse to `undefined` so the cloned
-   * `SheetChart` drops the field rather than carry a value the writer
-   * would silently elide back to absence.
-   *
-   * Composes independently with `chartSpaceFillColor` — the two knobs
-   * land on the same `<c:spPr>` block but on different children
-   * (`<a:solidFill>` for fill, `<a:ln>` for stroke), and the writer
-   * emits `<c:spPr>` whenever either knob is set. Like the fill knob,
-   * the border is never gated on a visibility flag — every chart has
-   * a `<c:chartSpace>` document root to host the stroke.
-   */
-  chartSpaceBorderColor?: ChartColor | null
-  /**
-   * Override `SheetChart.chartSpaceBorderWidth`. `undefined` (or
-   * omitted) inherits the source's parsed width; `null` drops the
-   * inherited width (the writer emits `<a:ln>` without a `w` attribute,
-   * the line keeps Excel's auto-thickness — typically 0.75 pt); a
-   * finite point value (e.g. `1.5`) replaces it. Values are clamped
-   * to the `0.25..13.5` pt band Excel's UI exposes and snapped to the
-   * 0.25 pt grid; non-finite / non-numeric overrides collapse to
-   * `undefined`. Composes independently with `chartSpaceBorderColor`
-   * and `chartSpaceBorderDash` — all three knobs share the same
-   * `<a:ln>` element.
-   */
-  chartSpaceBorderWidth?: number | null
-  /**
-   * Override `SheetChart.chartSpaceBorderDash`. `undefined` (or
-   * omitted) inherits the source's parsed dash style; `null` drops
-   * the inherited dash (the writer renders solid); a
-   * {@link ChartBorderDash} value replaces it. Unrecognized tokens
-   * (and the OOXML default `"solid"`) collapse to `undefined`.
-   */
-  chartSpaceBorderDash?: ChartBorderDash | null
-  /**
-   * Override `SheetChart.chartSpaceBorderCap`. `undefined` inherits,
-   * `null` drops, a {@link ChartLineCap} value replaces. The OOXML
-   * default `"flat"` collapses to `undefined`.
-   */
-  chartSpaceBorderCap?: ChartLineCap | null
-  /**
-   * Override `SheetChart.chartSpaceBorderCompound`. `undefined`
-   * inherits, `null` drops, a {@link ChartLineCompound} value replaces.
-   * The OOXML default `"sng"` collapses to `undefined`.
-   */
-  chartSpaceBorderCompound?: ChartLineCompound | null
   /** Override `SheetChart.barGrouping`. */
   barGrouping?: SheetChart["barGrouping"]
   /**
@@ -839,322 +262,6 @@ export interface CloneChartOptions {
   firstSliceAng?: number
   /** Override `SheetChart.showTitle`. */
   showTitle?: boolean
-  /**
-   * Override the chart-level title-overlay flag. `undefined` (or
-   * omitted) inherits the source's parsed value; `null` drops the
-   * inherited value (the writer falls back to the OOXML `false` default
-   * — the title reserves its own slot above the plot area, no overlap);
-   * a `boolean` replaces it.
-   *
-   * The override is silently dropped from the cloned `SheetChart` when
-   * the resolved chart renders no title (`title` resolved to `undefined`
-   * or `showTitle === false`) — there is no `<c:title>` block to host
-   * the overlay flag in either case.
-   */
-  titleOverlay?: boolean | null
-  /**
-   * Override the chart-level title rotation in whole degrees.
-   * `undefined` (or omitted) inherits the source's parsed value;
-   * `null` drops the inherited rotation so the writer falls back to
-   * the OOXML default `0` (horizontal); a `number` replaces it.
-   *
-   * Out-of-range overrides clamp to the `-90..90` band Excel's UI
-   * exposes; non-integer overrides round to the nearest whole degree;
-   * `0`, `NaN`, `Infinity`, and non-numeric overrides collapse to a
-   * drop (the writer's normalization band) so the cloned `SheetChart`
-   * always carries a value the writer will accept.
-   *
-   * The override is silently dropped from the cloned `SheetChart` when
-   * the resolved chart renders no title (`title` resolved to `undefined`
-   * or `showTitle === false`) — there is no `<c:title>` block to host
-   * the rotation in either case.
-   */
-  titleRotation?: number | null
-  /**
-   * Override the chart-level title font size in whole or half points.
-   * `undefined` (or omitted) inherits the source's parsed value;
-   * `null` drops the inherited size so the writer falls back to
-   * Excel's default 14pt; a `number` replaces it.
-   *
-   * Out-of-range overrides (outside the `1..400`pt band the OOXML
-   * `ST_TextFontSize` schema exposes) collapse to a drop (the writer's
-   * normalization band) so the cloned `SheetChart` always carries a
-   * value the writer will accept. Fractional overrides round to the
-   * nearest 0.5pt (Excel's UI granularity); `NaN`, `Infinity`, and
-   * non-numeric overrides also collapse to a drop.
-   *
-   * The override is silently dropped from the cloned `SheetChart` when
-   * the resolved chart renders no title (`title` resolved to `undefined`
-   * or `showTitle === false`) — there is no `<c:title>` block to host
-   * the size in either case. The grammar mirrors `titleRotation` /
-   * `titleOverlay` so the chart-level title knobs compose the same
-   * way at the call site.
-   */
-  titleFontSize?: number | null
-  /**
-   * Override the chart-level title bold flag.
-   * `undefined` (or omitted) inherits the source's parsed value;
-   * `null` drops the inherited flag so the writer falls back to the
-   * OOXML default `b="0"` (non-bold); a `boolean` replaces it.
-   *
-   * Non-boolean overrides (typed escapes from an untyped caller)
-   * collapse to a drop so the cloned `SheetChart` always carries a
-   * value the writer will accept.
-   *
-   * The override is silently dropped from the cloned `SheetChart`
-   * when the resolved chart renders no title (`title` resolved to
-   * `undefined` or `showTitle === false`) — there is no `<c:title>`
-   * block to host the flag in either case. The grammar mirrors
-   * `titleFontSize` / `titleRotation` / `titleOverlay` so the
-   * chart-level title knobs compose the same way at the call site.
-   */
-  titleBold?: boolean | null
-  /**
-   * Override the chart-level title italic flag.
-   * `undefined` (or omitted) inherits the source's parsed value;
-   * `null` drops the inherited flag so the writer falls back to the
-   * OOXML default (no `i` attribute, equivalent to non-italic);
-   * a `boolean` replaces it.
-   *
-   * Non-boolean overrides (typed escapes from an untyped caller)
-   * collapse to a drop so the cloned `SheetChart` always carries a
-   * value the writer will accept.
-   *
-   * The override is silently dropped from the cloned `SheetChart`
-   * when the resolved chart renders no title (`title` resolved to
-   * `undefined` or `showTitle === false`) — there is no `<c:title>`
-   * block to host the flag in either case. The grammar mirrors
-   * `titleBold` / `titleFontSize` / `titleRotation` / `titleOverlay`
-   * so the chart-level title knobs compose the same way at the call
-   * site.
-   */
-  titleItalic?: boolean | null
-  /**
-   * Override the chart-level title font color.
-   * `undefined` (or omitted) inherits the source's parsed value;
-   * `null` drops the inherited fill so the writer falls back to the
-   * theme text color (no `<a:solidFill>` element on the title's
-   * default-paragraph properties);
-   * a 6-character hex string (with or without a leading `#`)
-   * replaces it.
-   *
-   * Malformed overrides (wrong length, non-hex characters,
-   * alpha-channel forms, non-string escapes) collapse to a drop so
-   * the cloned `SheetChart` always carries a value the writer will
-   * accept.
-   *
-   * The override is silently dropped from the cloned `SheetChart`
-   * when the resolved chart renders no title (`title` resolved to
-   * `undefined` or `showTitle === false`) — there is no `<c:title>`
-   * block to host the fill in either case. The grammar mirrors
-   * `titleBold` / `titleItalic` / `titleFontSize` / `titleRotation`
-   * / `titleOverlay` so the chart-level title knobs compose the same
-   * way at the call site.
-   */
-  titleColor?: ChartColor | null
-  /**
-   * Override the chart-level title strikethrough flag.
-   * `undefined` (or omitted) inherits the source's parsed `titleStrike`.
-   * `null` drops the inherited flag (the writer falls back to the
-   * OOXML default — no `strike` attribute, equivalent to no
-   * strikethrough).
-   * A `boolean` replaces it: `true` emits `strike="sngStrike"`
-   * (Excel's UI "Strikethrough" — single line); `false` pins the
-   * non-default omission (functionally identical to dropping).
-   *
-   * Non-boolean overrides (typed escapes from an untyped caller)
-   * collapse to a drop so the cloned `SheetChart` always carries a
-   * value the writer will accept.
-   *
-   * The override is silently dropped from the cloned `SheetChart`
-   * when the resolved chart renders no title (`title` resolved to
-   * `undefined` or `showTitle === false`) — there is no `<c:title>`
-   * block to host the flag in either case. The grammar mirrors
-   * `titleBold` / `titleItalic` / `titleColor` / `titleFontSize` /
-   * `titleRotation` / `titleOverlay` so the chart-level title knobs
-   * compose the same way at the call site.
-   */
-  titleStrike?: boolean | null
-  /**
-   * Override the chart-level title underline flag.
-   * `undefined` (or omitted) inherits the source's parsed `titleUnderline`.
-   * `null` drops the inherited flag (the writer falls back to the
-   * OOXML default — no `u` attribute, equivalent to no underline).
-   * A `boolean` replaces it: `true` emits `u="sng"` (Excel's UI
-   * "Underline" — single line); `false` pins the non-default omission
-   * (functionally identical to dropping).
-   *
-   * Non-boolean overrides (typed escapes from an untyped caller)
-   * collapse to a drop so the cloned `SheetChart` always carries a
-   * value the writer will accept.
-   *
-   * The override is silently dropped from the cloned `SheetChart`
-   * when the resolved chart renders no title (`title` resolved to
-   * `undefined` or `showTitle === false`) — there is no `<c:title>`
-   * block to host the flag in either case. The grammar mirrors
-   * `titleBold` / `titleItalic` / `titleStrike` / `titleColor` /
-   * `titleFontSize` / `titleRotation` / `titleOverlay` so the
-   * chart-level title knobs compose the same way at the call site.
-   */
-  titleUnderline?: boolean | null
-  /**
-   * Override the chart-level title font family / typeface.
-   * `undefined` (or omitted) inherits the source's parsed
-   * `titleFontFamily`; `null` drops the inherited typeface so the
-   * writer falls back to the OOXML default (no `<a:latin>` element,
-   * the title inherits the theme typeface); a non-empty string
-   * replaces it.
-   *
-   * The override is trimmed; empty / whitespace-only strings and
-   * non-string overrides (typed escapes from an untyped caller)
-   * collapse to a drop so the cloned `SheetChart` always carries a
-   * value the writer will accept.
-   *
-   * The override is silently dropped from the cloned `SheetChart`
-   * when the resolved chart renders no title (`title` resolved to
-   * `undefined` or `showTitle === false`) — there is no `<c:title>`
-   * block to host the typeface in either case. The grammar mirrors
-   * `titleColor` (the other string-typed knob) and `titleBold` /
-   * `titleItalic` / `titleStrike` / `titleUnderline` /
-   * `titleFontSize` / `titleRotation` / `titleOverlay` so the
-   * chart-level title knobs compose the same way at the call site.
-   */
-  titleFontFamily?: string | null
-  /**
-   * Override the chart-level title manual layout. `undefined` (or
-   * omitted) inherits the source's parsed `titleLayout`; `null` drops
-   * the inherited layout so the writer falls back to Excel's auto-
-   * layout position (the title renders above the plot area, no
-   * `<c:layout>` block on `<c:title>`); a {@link ChartManualLayout}
-   * replaces it.
-   *
-   * Each of {@link ChartManualLayout.x} / {@link ChartManualLayout.y} /
-   * {@link ChartManualLayout.w} / {@link ChartManualLayout.h} runs
-   * through the writer-side `0..1` band — out-of-range / non-finite /
-   * non-numeric coordinates collapse to `undefined` on the matching
-   * axis so the cloned `SheetChart` always carries a value the writer
-   * will accept; an override whose every axis dropped collapses to
-   * `undefined` so the writer skips the `<c:layout>` block entirely.
-   *
-   * The override is silently dropped from the cloned `SheetChart` when
-   * the resolved chart renders no title (`title` resolved to `undefined`
-   * or `showTitle === false`) — there is no `<c:title>` block to host
-   * the layout in either case. The grammar mirrors `legendLayout` so
-   * the chart-level manual-layout knobs compose the same way at the
-   * call site.
-   */
-  titleLayout?: ChartManualLayout | null
-  /**
-   * Override `SheetChart.titleFillColor`. `undefined` (or omitted)
-   * inherits the source's parsed `titleFillColor`; `null` drops the
-   * inherited fill (the writer emits no `<c:spPr>` block on
-   * `<c:title>`, falling back to the theme default — typically a
-   * transparent title background); a hex string replaces it. The
-   * override is normalized through the writer-side hex-color path —
-   * accepts `"FFFF00"` / `"#FFFF00"` / `"ffff00"` and collapses
-   * malformed tokens (wrong length, non-hex characters, alpha-channel
-   * forms, empty / whitespace-only strings, non-string escapes from
-   * an untyped caller) to `undefined`. The cloned `SheetChart` always
-   * carries a value the writer will accept; malformed source values
-   * likewise collapse on the resolver path.
-   *
-   * The override is silently dropped from the cloned `SheetChart`
-   * when the resolved chart renders no title (`title` resolved to
-   * `undefined` or `showTitle === false`) — there is no `<c:title>`
-   * block to host the fill on a hidden title, so leaking the value
-   * into the output would carry a pin Excel never reads.
-   *
-   * The grammar mirrors `plotAreaFillColor` / `legendFillColor` /
-   * `titleColor` / `axes.x.axisTitleColor` so the fill / color knobs
-   * compose the same way at the call site. The override lands on the
-   * title's `<c:spPr>` block and composes independently with
-   * `titleColor` (which lands on the title's
-   * `<c:tx><c:rich><a:p><a:pPr><a:defRPr><a:solidFill>` slot) — the
-   * two knobs target different children of `<c:title>` so a caller
-   * can pin both without conflict.
-   */
-  titleFillColor?: ChartColor | null
-  /**
-   * Override `SheetChart.titleBorderColor`. `undefined` (or omitted)
-   * inherits the source's parsed `titleBorderColor`; `null` drops the
-   * inherited stroke (the writer emits no `<a:ln>` block on
-   * `<c:title><c:spPr>`, falling back to the theme default — typically
-   * no visible border); a hex string replaces it. The override is
-   * normalized through the writer-side hex-color path — accepts
-   * `"1F77B4"` / `"#1F77B4"` / `"1f77b4"` and collapses malformed
-   * tokens (wrong length, non-hex characters, alpha-channel forms,
-   * empty / whitespace-only strings, non-string escapes from an
-   * untyped caller) to `undefined`. The cloned `SheetChart` always
-   * carries a value the writer will accept; malformed source values
-   * likewise collapse on the resolver path.
-   *
-   * The override is silently dropped from the cloned `SheetChart`
-   * when the resolved chart renders no title (`title` resolved to
-   * `undefined` or `showTitle === false`) — there is no `<c:title>`
-   * block to host the stroke on a hidden title, so leaking the
-   * value into the output would carry a pin Excel never reads.
-   *
-   * The grammar mirrors `plotAreaBorderColor` so the chart `<c:spPr>`
-   * stroke knobs compose the same way at the call site. The override
-   * lands on the title's `<c:spPr><a:ln>` block and composes
-   * independently with `titleFillColor` — the two knobs share the
-   * `<c:spPr>` host but land on different children
-   * (`<a:solidFill>` for fill, `<a:ln>` for stroke), and the writer
-   * authors a `<c:spPr>` whenever either knob resolves to a value.
-   */
-  titleBorderColor?: ChartColor | null
-  /**
-   * Override `SheetChart.titleBorderWidth`. `undefined` (or omitted)
-   * inherits the source's parsed `titleBorderWidth`; `null` drops the
-   * inherited width (the writer emits `<a:ln>` without a `w` attribute,
-   * the line keeps Excel's auto-thickness — typically 0.75 pt); a
-   * finite point value (e.g. `1.5`) replaces it.
-   *
-   * The override runs through the same clamp / snap as the writer —
-   * values are clamped to the `0.25..13.5` pt band Excel's UI exposes
-   * and snapped to the 0.25 pt grid so a parsed-then-written width does
-   * not drift across round-trips. Non-finite / non-numeric tokens
-   * (`NaN`, `Infinity`, strings, `null` from an untyped caller) collapse
-   * to `undefined` so the cloned `SheetChart` drops the field rather
-   * than carry a value the writer would silently elide back to absence.
-   *
-   * Composes independently with `titleBorderColor` — both knobs land
-   * on the same `<a:ln>` element but on a different slot (the color's
-   * `<a:solidFill>` child versus the line's `w` attribute). A caller
-   * can pin a width without a color (the border picks Excel's
-   * auto-color), pin a color without a width (the border picks Excel's
-   * auto-thickness), or pin both. The override is silently dropped
-   * from the cloned `SheetChart` when the resolved chart renders no
-   * title (`title` resolved to `undefined` or `showTitle === false`) —
-   * there is no `<c:title>` block to host the stroke on a hidden
-   * title. Mirrors `plotAreaBorderWidth` and `legendBorderWidth` —
-   * same accept-finite-number / clamp / snap grammar — but on the
-   * title's own `<c:spPr>` block.
-   */
-  titleBorderWidth?: number | null
-  /**
-   * Override `SheetChart.titleBorderDash`. `undefined` (or omitted)
-   * inherits the source's parsed dash; `null` drops the inherited
-   * dash (the writer renders solid); a {@link ChartBorderDash} value
-   * replaces it. Unrecognized tokens (and the OOXML default `"solid"`)
-   * collapse to `undefined`.
-   *
-   * Composes independently with `titleBorderColor` and
-   * `titleBorderWidth` — all three knobs share the same `<a:ln>`
-   * element. Silently dropped from the cloned `SheetChart` when the
-   * resolved chart renders no title.
-   */
-  titleBorderDash?: ChartBorderDash | null
-  /**
-   * Override `SheetChart.titleBorderCap`. `undefined` inherits, `null`
-   * drops, a {@link ChartLineCap} value replaces.
-   */
-  titleBorderCap?: ChartLineCap | null
-  /**
-   * Override `SheetChart.titleBorderCompound`. `undefined` inherits,
-   * `null` drops, a {@link ChartLineCompound} value replaces.
-   */
-  titleBorderCompound?: ChartLineCompound | null
   /**
    * Override `<c:autoTitleDeleted>` (the "user explicitly deleted the
    * auto-generated title" flag).
@@ -1549,300 +656,8 @@ export interface CloneChartOptions {
    * those cases.
    */
   axes?: {
-    x?: {
+    x?: AxisFormattingOverrides & {
       title?: string | null
-      /**
-       * Override `SheetChart.axes.x.axisTitleRotation`. `undefined` (or
-       * omitted) inherits the source axis's parsed value; `null` drops
-       * the inherited rotation (the writer falls back to the OOXML
-       * default `0` — the title renders horizontally); a number in the
-       * `-90..90` band replaces it (out-of-range and non-finite inputs
-       * collapse to `undefined`).
-       *
-       * `<c:title>` lives on every axis flavour per the OOXML schema,
-       * so the override carries through every chart family that has
-       * axes (bar / column / line / area / scatter). Silently dropped
-       * on `pie` / `doughnut` charts (no axes at all) and on any axis
-       * whose `title` is unset (no `<c:title>` block to host the
-       * rotation).
-       */
-      axisTitleRotation?: number | null
-      /**
-       * Override `SheetChart.axes.x.axisTitleFontSize`. `undefined`
-       * (or omitted) inherits the source axis's parsed value; `null`
-       * drops the inherited size (the writer falls back to the
-       * hardcoded `1000` (10pt) default Excel itself emits on a fresh
-       * axis title); a number in the `1..400`pt band replaces it
-       * (out-of-range, non-finite, and non-numeric inputs collapse
-       * to `undefined`, and fractional inputs round to the nearest
-       * 0.5pt).
-       *
-       * `<c:title>` lives on every axis flavour per the OOXML schema,
-       * so the override carries through every chart family that has
-       * axes (bar / column / line / area / scatter). Silently
-       * dropped on `pie` / `doughnut` charts (no axes at all) and on
-       * any axis whose `title` is unset (no `<c:title>` block to
-       * host the size).
-       */
-      axisTitleFontSize?: number | null
-      /**
-       * Override `SheetChart.axes.x.axisTitleBold`. `undefined` (or
-       * omitted) inherits the source axis's parsed flag; `null` drops
-       * the inherited flag (the writer falls back to the OOXML
-       * default `b="0"` — the title renders non-bold); a `boolean`
-       * replaces it.
-       *
-       * Non-boolean overrides (typed escapes from an untyped caller)
-       * collapse to a drop so the cloned `SheetChart` always carries
-       * a value the writer will accept.
-       *
-       * `<c:title>` lives on every axis flavour per the OOXML schema,
-       * so the override carries through every chart family that has
-       * axes (bar / column / line / area / scatter). Silently dropped
-       * on `pie` / `doughnut` charts (no axes at all) and on any axis
-       * whose `title` is unset (no `<c:title>` block to host the
-       * flag).
-       */
-      axisTitleBold?: boolean | null
-      /**
-       * Override `SheetChart.axes.x.axisTitleItalic`. `undefined` (or
-       * omitted) inherits the source axis's parsed value; `null` drops
-       * the inherited flag (the writer falls back to the OOXML default
-       * — no `i` attribute, equivalent to non-italic); a literal
-       * `boolean` replaces it. Non-boolean overrides (typed escape
-       * from an untyped caller) collapse to `undefined`, so the
-       * cloned `SheetChart` always carries a value the writer will
-       * accept.
-       *
-       * `<c:title>` lives on every axis flavour per the OOXML schema,
-       * so the override carries through every chart family that has
-       * axes (bar / column / line / area / scatter). Silently
-       * dropped on `pie` / `doughnut` charts (no axes at all) and on
-       * any axis whose `title` is unset (no `<c:title>` block to
-       * host the flag).
-       */
-      axisTitleItalic?: boolean | null
-      /**
-       * Override `SheetChart.axes.x.axisTitleColor`. `undefined` (or
-       * omitted) inherits the source axis's parsed value; `null` drops
-       * the inherited fill so the writer falls back to the theme text
-       * color (no `<a:solidFill>` element on the axis title's
-       * default-paragraph properties); a 6-character hex string (with
-       * or without a leading `#`, any case) replaces it.
-       *
-       * Malformed overrides (wrong length, non-hex characters,
-       * alpha-channel forms, non-string escapes from an untyped
-       * caller) collapse to a drop so the cloned `SheetChart` always
-       * carries a value the writer will accept.
-       *
-       * `<c:title>` lives on every axis flavour per the OOXML schema,
-       * so the override carries through every chart family that has
-       * axes (bar / column / line / area / scatter). Silently dropped
-       * on `pie` / `doughnut` charts (no axes at all) and on any axis
-       * whose `title` is unset (no `<c:title>` block to host the
-       * fill). The grammar mirrors `axisTitleRotation` /
-       * `axisTitleFontSize` / `axisTitleBold` / `axisTitleItalic` so
-       * the axis-title knobs compose the same way at the call site.
-       */
-      axisTitleColor?: ChartColor | null
-      /**
-       * Override `SheetChart.axes.x.axisTitleStrike`. `undefined` (or
-       * omitted) inherits the source axis's parsed value; `null` drops
-       * the inherited flag so the writer falls back to the OOXML
-       * default — no `strike` attribute, equivalent to no
-       * strikethrough. A `boolean` replaces it: `true` emits
-       * `strike="sngStrike"` (Excel's UI "Strikethrough" — single line);
-       * `false` pins the non-default omission (functionally identical
-       * to dropping).
-       *
-       * Non-boolean overrides (typed escapes from an untyped caller)
-       * collapse to a drop so the cloned `SheetChart` always carries
-       * a value the writer will accept.
-       *
-       * `<c:title>` lives on every axis flavour per the OOXML schema,
-       * so the override carries through every chart family that has
-       * axes (bar / column / line / area / scatter). Silently dropped
-       * on `pie` / `doughnut` charts (no axes at all) and on any axis
-       * whose `title` is unset (no `<c:title>` block to host the
-       * flag). The grammar mirrors `axisTitleRotation` /
-       * `axisTitleFontSize` / `axisTitleBold` / `axisTitleItalic` /
-       * `axisTitleColor` so the axis-title knobs compose the same way
-       * at the call site.
-       */
-      axisTitleStrike?: boolean | null
-      /**
-       * Override `SheetChart.axes.x.axisTitleUnderline`. `undefined`
-       * (or omitted) inherits the source axis's parsed value; `null`
-       * drops the inherited flag so the writer falls back to the
-       * OOXML default — no `u` attribute, equivalent to no underline.
-       * A `boolean` replaces it: `true` emits `u="sng"` (Excel's UI
-       * "Underline" — single line); `false` pins the non-default
-       * omission (functionally identical to dropping).
-       *
-       * Non-boolean overrides (typed escapes from an untyped caller)
-       * collapse to a drop so the cloned `SheetChart` always carries
-       * a value the writer will accept.
-       *
-       * `<c:title>` lives on every axis flavour per the OOXML schema,
-       * so the override carries through every chart family that has
-       * axes (bar / column / line / area / scatter). Silently dropped
-       * on `pie` / `doughnut` charts (no axes at all) and on any axis
-       * whose `title` is unset (no `<c:title>` block to host the
-       * flag). The grammar mirrors `axisTitleRotation` /
-       * `axisTitleFontSize` / `axisTitleBold` / `axisTitleItalic` /
-       * `axisTitleColor` / `axisTitleStrike` so the axis-title knobs
-       * compose the same way at the call site.
-       */
-      axisTitleUnderline?: boolean | null
-      /**
-       * Override `SheetChart.axes.x.axisTitleFontFamily`. `undefined`
-       * (or omitted) inherits the source axis's parsed typeface;
-       * `null` drops the inherited typeface so the writer falls back
-       * to the OOXML default (no `<a:latin>` element, the title
-       * inherits the theme typeface). A non-empty string replaces
-       * it; the override is trimmed.
-       *
-       * Empty / whitespace-only strings and non-string overrides
-       * (typed escapes from an untyped caller) collapse to a drop so
-       * the cloned `SheetChart` always carries a value the writer
-       * will accept.
-       *
-       * `<c:title>` lives on every axis flavour per the OOXML schema,
-       * so the override carries through every chart family that has
-       * axes (bar / column / line / area / scatter). Silently dropped
-       * on `pie` / `doughnut` charts (no axes at all) and on any
-       * axis whose `title` is unset (no `<c:title>` block to host
-       * the typeface). The grammar mirrors `titleFontFamily` (the
-       * chart-level analog) and `axisTitleColor` (the other string-
-       * typed knob) / `axisTitleRotation` / `axisTitleFontSize` /
-       * `axisTitleBold` / `axisTitleItalic` / `axisTitleStrike` /
-       * `axisTitleUnderline` so the axis-title knobs compose the
-       * same way at the call site.
-       */
-      axisTitleFontFamily?: string | null
-      /**
-       * Override `SheetChart.axes.x.axisTitleOverlay`. `undefined`
-       * (or omitted) inherits the source axis's parsed value; `null`
-       * drops the inherited value (the writer falls back to the OOXML
-       * `false` default — the title reserves its own slot adjacent to
-       * the axis, no overlap with the plot area); a `boolean`
-       * replaces it.
-       *
-       * The override is silently dropped from the cloned `SheetChart`
-       * when the axis renders no title (the resolved `title` is
-       * `undefined`) — there is no `<c:title>` block to host the
-       * overlay flag in either case.
-       *
-       * The grammar mirrors `titleOverlay` (the chart-level analog)
-       * and the other axis-title knobs (`axisTitleRotation` /
-       * `axisTitleFontSize` / `axisTitleBold` / `axisTitleItalic` /
-       * `axisTitleColor` / `axisTitleStrike` / `axisTitleUnderline` /
-       * `axisTitleFontFamily`) so the axis-title knobs compose the
-       * same way at the call site.
-       */
-      axisTitleOverlay?: boolean | null
-      /**
-       * Override `SheetChart.axes.x.axisTitleLayout`. `undefined` (or
-       * omitted) inherits the source axis's parsed `axisTitleLayout`;
-       * `null` drops the inherited layout (the writer falls back to
-       * Excel's auto-layout position — no `<c:layout>` block on the
-       * axis title); a {@link ChartManualLayout} replaces it.
-       *
-       * Each of {@link ChartManualLayout.x} / {@link ChartManualLayout.y} /
-       * {@link ChartManualLayout.w} / {@link ChartManualLayout.h} runs
-       * through the same `0..1` filter as the writer-side
-       * normalization: out-of-range / non-finite / non-numeric tokens
-       * collapse on the matching axis. An override whose every
-       * coordinate dropped collapses to `undefined` so the cloned
-       * `SheetChart` skips the entire `<c:layout>` block.
-       *
-       * The override is silently dropped from the cloned `SheetChart`
-       * when the axis renders no title (the resolved `title` is
-       * `undefined`) — there is no `<c:title>` block to host the
-       * layout in either case.
-       *
-       * The grammar mirrors the chart-level `titleLayout` /
-       * `legendLayout` / `plotAreaLayout` so the four manual-layout
-       * knobs compose the same way at the call site.
-       */
-      axisTitleLayout?: ChartManualLayout | null
-      /**
-       * Override `SheetChart.axes.x.axisTitleFillColor`. `undefined`
-       * (or omitted) inherits the source axis's parsed value; `null`
-       * drops the inherited fill so the writer falls back to the
-       * theme default fill (no `<c:spPr>` block on the axis title,
-       * typically a transparent title background); a 6-character hex
-       * string (with or without a leading `#`, any case) replaces it.
-       *
-       * Malformed overrides (wrong length, non-hex characters,
-       * alpha-channel forms, non-string escapes from an untyped
-       * caller) collapse to a drop so the cloned `SheetChart` always
-       * carries a value the writer will accept.
-       *
-       * `<c:title>` lives on every axis flavour per the OOXML schema,
-       * so the override carries through every chart family that has
-       * axes (bar / column / line / area / scatter). Silently dropped
-       * on `pie` / `doughnut` charts (no axes at all) and on any axis
-       * whose `title` is unset (no `<c:title>` block to host the
-       * fill). Composes independently with `axisTitleColor` (the font
-       * color) — the two knobs target different children of
-       * `<c:title>`.
-       *
-       * Mirrors the chart-level `titleFillColor` so a single
-       * configuration call can thread a fill through the chart title
-       * and either axis title without bookkeeping the canonical OOXML
-       * slots.
-       */
-      axisTitleFillColor?: ChartColor | null
-      /**
-       * Override `SheetChart.axes.x.axisTitleBorderColor`. `undefined`
-       * (or omitted) inherits the source axis's parsed value; `null`
-       * drops the inherited stroke so the writer falls back to the
-       * theme-default auto-stroke (no `<a:ln>` block on the axis
-       * title, typically no visible border); a 6-character hex string
-       * (with or without a leading `#`, any case) replaces it.
-       *
-       * Malformed overrides (wrong length, non-hex characters,
-       * alpha-channel forms, non-string escapes from an untyped
-       * caller) collapse to a drop so the cloned `SheetChart` always
-       * carries a value the writer will accept.
-       *
-       * `<c:title>` lives on every axis flavour per the OOXML schema,
-       * so the override carries through every chart family that has
-       * axes (bar / column / line / area / scatter). Silently dropped
-       * on `pie` / `doughnut` charts (no axes at all) and on any
-       * axis whose `title` is unset (no `<c:title>` block to host
-       * the stroke). Composes independently with `axisTitleFillColor`
-       * (the background fill on `<c:spPr><a:solidFill>`) and
-       * `axisTitleColor` (the font color on the inner
-       * `<a:defRPr><a:solidFill>`) — the three knobs target different
-       * children of `<c:title>` so a caller can pin all three without
-       * conflict.
-       *
-       * Mirrors the chart-level `titleBorderColor` so a single
-       * configuration call can thread a border color through the
-       * chart title and either axis title without bookkeeping the
-       * canonical OOXML slots.
-       */
-      axisTitleBorderColor?: ChartColor | null
-      /**
-       * Override `SheetChart.axes.x.axisTitleBorderWidth`. Same
-       * `undefined` / `null` / number grammar as the chart-level
-       * `titleBorderWidth` knob — values are clamped to the
-       * `0.25..13.5` pt band Excel's UI exposes and snapped to the
-       * 0.25 pt grid; non-finite / non-numeric overrides collapse to
-       * `undefined`. Silently dropped on `pie` / `doughnut` charts
-       * (no axes) and on any axis whose `title` is unset.
-       */
-      axisTitleBorderWidth?: number | null
-      /**
-       * Override `SheetChart.axes.x.axisTitleBorderDash`. Same
-       * `undefined` / `null` / value grammar as the chart-level
-       * `titleBorderDash` knob — `"solid"` and unrecognized tokens
-       * collapse to `undefined`. Silently dropped on `pie` /
-       * `doughnut` charts and on any axis whose `title` is unset.
-       */
-      axisTitleBorderDash?: ChartBorderDash | null
       gridlines?: ChartAxisGridlines | null
       scale?: ChartAxisScale | null
       numberFormat?: ChartAxisNumberFormat | null
@@ -1867,161 +682,6 @@ export interface CloneChartOptions {
        * replaces it.
        */
       tickLblPos?: ChartAxisTickLabelPosition | null
-      /**
-       * Override `SheetChart.axes.x.labelRotation`. `undefined` (or
-       * omitted) inherits the source axis's rotation; `null` drops the
-       * inherited value (the writer falls back to the OOXML default `0`
-       * — labels render flat); a number in the `-90..90` band replaces
-       * it (out-of-range and non-finite inputs collapse to `undefined`).
-       *
-       * `<c:txPr>` lives on every axis flavour per the OOXML schema, so
-       * the override carries through every chart family that has axes
-       * (bar / column / line / area / scatter). Silently dropped on
-       * `pie` / `doughnut` charts since neither has axes.
-       */
-      labelRotation?: number | null
-      /**
-       * Override `SheetChart.axes.x.labelFontSize`. `undefined` (or
-       * omitted) inherits the source axis's tick-label font size;
-       * `null` drops the inherited value (the writer falls back to
-       * Excel's reference 10pt); a number in the `1..400`pt band
-       * replaces it (out-of-range, non-finite, and non-numeric inputs
-       * collapse to `undefined`). Fractional inputs round to the
-       * nearest 0.5pt, matching Excel's UI granularity.
-       *
-       * `<c:txPr>` lives on every axis flavour per the OOXML schema,
-       * so the override carries through every chart family that has
-       * axes (bar / column / line / area / scatter). Silently dropped
-       * on `pie` / `doughnut` charts since neither has axes. Composes
-       * independently with {@link labelRotation}: both fields land on
-       * the same `<c:txPr>` body.
-       */
-      labelFontSize?: number | null
-      /**
-       * Override `SheetChart.axes.x.labelBold`. `undefined` (or
-       * omitted) inherits the source axis's tick-label bold flag;
-       * `null` drops the inherited value (the writer falls back to
-       * the OOXML default — the tick labels render at the theme's
-       * default weight); a `boolean` replaces it.
-       *
-       * Non-boolean overrides (typed escapes from an untyped caller)
-       * collapse to a drop so the cloned `SheetChart` always carries
-       * a value the writer will accept.
-       *
-       * `<c:txPr>` lives on every axis flavour per the OOXML schema,
-       * so the override carries through every chart family that has
-       * axes (bar / column / line / area / scatter). Silently dropped
-       * on `pie` / `doughnut` charts since neither has axes. Composes
-       * independently with {@link labelRotation} / {@link labelFontSize}:
-       * all three knobs land on the same `<c:txPr>` body.
-       */
-      labelBold?: boolean | null
-      /**
-       * Override `SheetChart.axes.x.labelItalic`. `undefined` (or
-       * omitted) inherits the source axis's tick-label italic flag;
-       * `null` drops the inherited value (the writer falls back to
-       * the OOXML default — the tick labels render at the theme's
-       * default slant); a `boolean` replaces it.
-       *
-       * Non-boolean overrides (typed escapes from an untyped caller)
-       * collapse to a drop so the cloned `SheetChart` always carries
-       * a value the writer will accept.
-       *
-       * `<c:txPr>` lives on every axis flavour per the OOXML schema,
-       * so the override carries through every chart family that has
-       * axes (bar / column / line / area / scatter). Silently dropped
-       * on `pie` / `doughnut` charts since neither has axes. Composes
-       * independently with {@link labelRotation} / {@link labelFontSize} /
-       * {@link labelBold}: all four knobs land on the same `<c:txPr>` body.
-       */
-      labelItalic?: boolean | null
-      /**
-       * Override `SheetChart.axes.x.labelColor`. `undefined` (or
-       * omitted) inherits the source axis's tick-label color;
-       * `null` drops the inherited fill (the writer falls back to the
-       * theme text color — no `<a:solidFill>` block on the axis tick-
-       * label `<c:txPr>` default-paragraph properties); a 6-character
-       * hex string (with or without a leading `#`, any case) replaces
-       * it.
-       *
-       * Malformed overrides (wrong length, non-hex characters,
-       * alpha-channel forms, non-string escapes from an untyped
-       * caller) collapse to a drop so the cloned `SheetChart` always
-       * carries a value the writer will accept.
-       *
-       * `<c:txPr>` lives on every axis flavour per the OOXML schema,
-       * so the override carries through every chart family that has
-       * axes (bar / column / line / area / scatter). Silently dropped
-       * on `pie` / `doughnut` charts since neither has axes. Composes
-       * independently with {@link labelRotation} / {@link labelFontSize} /
-       * {@link labelBold} / {@link labelItalic}: all five knobs land
-       * on the same `<c:txPr>` body.
-       */
-      labelColor?: ChartColor | null
-      /**
-       * Override `SheetChart.axes.x.labelUnderline`. `undefined` (or
-       * omitted) inherits the source axis's tick-label underline flag;
-       * `null` drops the inherited value (the writer falls back to the
-       * OOXML default — the tick labels render non-underlined); a
-       * `boolean` replaces it.
-       *
-       * Non-boolean overrides (typed escapes from an untyped caller)
-       * collapse to a drop so the cloned `SheetChart` always carries
-       * a value the writer will accept.
-       *
-       * `<c:txPr>` lives on every axis flavour per the OOXML schema,
-       * so the override carries through every chart family that has
-       * axes (bar / column / line / area / scatter). Silently dropped
-       * on `pie` / `doughnut` charts since neither has axes. Composes
-       * independently with {@link labelRotation} / {@link labelFontSize} /
-       * {@link labelBold} / {@link labelItalic} / {@link labelColor}:
-       * all six knobs land on the same `<c:txPr>` body.
-       */
-      labelUnderline?: boolean | null
-      /**
-       * Override `SheetChart.axes.x.labelStrike`. `undefined` (or
-       * omitted) inherits the source axis's tick-label strikethrough
-       * flag; `null` drops the inherited value (the writer falls back
-       * to the OOXML default — the tick labels render non-
-       * strikethrough); a `boolean` replaces it.
-       *
-       * Non-boolean overrides (typed escapes from an untyped caller)
-       * collapse to a drop so the cloned `SheetChart` always carries
-       * a value the writer will accept.
-       *
-       * `<c:txPr>` lives on every axis flavour per the OOXML schema,
-       * so the override carries through every chart family that has
-       * axes (bar / column / line / area / scatter). Silently dropped
-       * on `pie` / `doughnut` charts since neither has axes. Composes
-       * independently with {@link labelRotation} / {@link labelFontSize} /
-       * {@link labelBold} / {@link labelItalic} / {@link labelColor} /
-       * {@link labelUnderline}: all seven knobs land on the same
-       * `<c:txPr>` body.
-       */
-      labelStrike?: boolean | null
-      /**
-       * Override `SheetChart.axes.x.labelFontFamily`. `undefined` (or
-       * omitted) inherits the source axis's tick-label typeface;
-       * `null` drops the inherited typeface (the writer falls back to
-       * the OOXML default — no `<a:latin>` element, the labels
-       * inherit the theme typeface); a non-empty string replaces it;
-       * the override is trimmed.
-       *
-       * Empty / whitespace-only strings and non-string overrides
-       * (typed escapes from an untyped caller) collapse to a drop so
-       * the cloned `SheetChart` always carries a value the writer
-       * will accept.
-       *
-       * `<c:txPr>` lives on every axis flavour per the OOXML schema,
-       * so the override carries through every chart family that has
-       * axes (bar / column / line / area / scatter). Silently dropped
-       * on `pie` / `doughnut` charts since neither has axes. Composes
-       * independently with {@link labelRotation} / {@link labelFontSize} /
-       * {@link labelBold} / {@link labelItalic} / {@link labelColor} /
-       * {@link labelUnderline} / {@link labelStrike}: all eight knobs
-       * land on the same `<c:txPr>` body.
-       */
-      labelFontFamily?: string | null
       /**
        * Override the reverse-axis flag. `undefined` (or omitted)
        * inherits the source axis' parsed value; `null` drops it (the
@@ -2163,36 +823,8 @@ export interface CloneChartOptions {
        */
       crossBetween?: ChartAxisCrossBetween | null
     }
-    y?: {
+    y?: AxisFormattingOverrides & {
       title?: string | null
-      /** See {@link CloneChartOptions.axes.x.axisTitleRotation}. */
-      axisTitleRotation?: number | null
-      /** See {@link CloneChartOptions.axes.x.axisTitleFontSize}. */
-      axisTitleFontSize?: number | null
-      /** See {@link CloneChartOptions.axes.x.axisTitleBold}. */
-      axisTitleBold?: boolean | null
-      /** See {@link CloneChartOptions.axes.x.axisTitleItalic}. */
-      axisTitleItalic?: boolean | null
-      /** See {@link CloneChartOptions.axes.x.axisTitleColor}. */
-      axisTitleColor?: ChartColor | null
-      /** See {@link CloneChartOptions.axes.x.axisTitleStrike}. */
-      axisTitleStrike?: boolean | null
-      /** See {@link CloneChartOptions.axes.x.axisTitleUnderline}. */
-      axisTitleUnderline?: boolean | null
-      /** See {@link CloneChartOptions.axes.x.axisTitleFontFamily}. */
-      axisTitleFontFamily?: string | null
-      /** See {@link CloneChartOptions.axes.x.axisTitleOverlay}. */
-      axisTitleOverlay?: boolean | null
-      /** See {@link CloneChartOptions.axes.x.axisTitleLayout}. */
-      axisTitleLayout?: ChartManualLayout | null
-      /** See {@link CloneChartOptions.axes.x.axisTitleFillColor}. */
-      axisTitleFillColor?: ChartColor | null
-      /** See {@link CloneChartOptions.axes.x.axisTitleBorderColor}. */
-      axisTitleBorderColor?: ChartColor | null
-      /** See {@link CloneChartOptions.axes.x.axisTitleBorderWidth}. */
-      axisTitleBorderWidth?: number | null
-      /** See {@link CloneChartOptions.axes.x.axisTitleBorderDash}. */
-      axisTitleBorderDash?: ChartBorderDash | null
       gridlines?: ChartAxisGridlines | null
       scale?: ChartAxisScale | null
       numberFormat?: ChartAxisNumberFormat | null
@@ -2202,22 +834,6 @@ export interface CloneChartOptions {
       minorTickMark?: ChartAxisTickMark | null
       /** See {@link CloneChartOptions.axes.x.tickLblPos}. */
       tickLblPos?: ChartAxisTickLabelPosition | null
-      /** See {@link CloneChartOptions.axes.x.labelRotation}. */
-      labelRotation?: number | null
-      /** See {@link CloneChartOptions.axes.x.labelFontSize}. */
-      labelFontSize?: number | null
-      /** See {@link CloneChartOptions.axes.x.labelBold}. */
-      labelBold?: boolean | null
-      /** See {@link CloneChartOptions.axes.x.labelItalic}. */
-      labelItalic?: boolean | null
-      /** See {@link CloneChartOptions.axes.x.labelColor}. */
-      labelColor?: ChartColor | null
-      /** See {@link CloneChartOptions.axes.x.labelUnderline}. */
-      labelUnderline?: boolean | null
-      /** See {@link CloneChartOptions.axes.x.labelStrike}. */
-      labelStrike?: boolean | null
-      /** See {@link CloneChartOptions.axes.x.labelFontFamily}. */
-      labelFontFamily?: string | null
       /** See {@link CloneChartOptions.axes.x.hidden}. */
       hidden?: boolean | null
       /** See {@link CloneChartOptions.axes.x.reverse}. */
@@ -2281,14 +897,8 @@ export function cloneChart(source: Chart, options: CloneChartOptions): SheetChar
   if (!options || !options.anchor) {
     throw new Error("cloneChart: options.anchor is required")
   }
-
   const type = options.type ?? pickWritableKind(source)
-
-  // Pick a base title: explicit override (including `null` meaning drop)
-  // wins over the source's title.
-  const title = resolveTitle(source.title, options.title)
-
-  // Build the series array.
+  const title = applyOverride(source.title, options.title)
   let series: ChartSeries[]
   if (options.series) {
     series = options.series.map((s) => ({ ...s }))
@@ -2296,910 +906,147 @@ export function cloneChart(source: Chart, options: CloneChartOptions): SheetChar
     series = buildSeriesFromSource(source, options.seriesOverrides)
   }
 
-  // `<c:smooth>`, `<a:ln>` (stroke), and `<c:marker>` all render
-  // meaningfully only on line / scatter series; drop them from every
-  // other resolved type so a doughnut → column flatten (or any other
-  // coercion) does not leak the fields into a chart kind whose schema
-  // rejects them.
-  if (type !== "line" && type !== "scatter") {
-    for (const s of series) {
+  const line = type === "line" || type === "scatter"
+  const bar = type === "bar" || type === "column"
+  const pie = type === "pie" || type === "doughnut"
+  for (const s of series) {
+    if (!line) {
       if (s.smooth !== undefined) delete s.smooth
       if (s.stroke !== undefined) delete s.stroke
       if (s.marker !== undefined) delete s.marker
     }
-  }
-
-  // `<c:invertIfNegative>` lives exclusively on bar / column series
-  // (CT_BarSer / CT_Bar3DSer); drop the field from every other
-  // resolved type so a column → line flatten (or any other coercion)
-  // does not leak the flag into a chart kind whose schema rejects it.
-  if (type !== "bar" && type !== "column") {
-    for (const s of series) {
+    if (!bar) {
       if (s.invertIfNegative !== undefined) delete s.invertIfNegative
-    }
-  }
-
-  // `<c:explosion>` lives exclusively on pie-family series (CT_PieSer,
-  // shared across `<c:pieChart>` / `<c:doughnutChart>` via EG_PieSer);
-  // drop the field from every other resolved type so a pie → bar
-  // flatten (or any other coercion) does not leak the value into a
-  // chart kind whose schema rejects it.
-  if (type !== "pie" && type !== "doughnut") {
-    for (const s of series) {
-      if (s.explosion !== undefined) delete s.explosion
-    }
-  }
-
-  // `<c:trendline>` and `<c:errBars>` live on bar / column / line /
-  // area / scatter / bubble series — never on pie / doughnut. Drop
-  // the fields when the resolved family is pie / doughnut so a pie →
-  // line clone (or any other coercion) does not leak the inherited
-  // arrays into the cloned chart.
-  if (type === "pie" || type === "doughnut") {
-    for (const s of series) {
-      if (s.trendlines !== undefined) delete s.trendlines
-      if (s.errorBars !== undefined) delete s.errorBars
-    }
-  }
-
-  // `<c:bubbleSize>` and `<c:shape>` are family-scoped: bubbleSize on
-  // bubble series, shape on bar3D series. Hucre's writer authors
-  // neither family today, but the fields live in the cloned `SheetChart`
-  // so a templated chart's metadata round-trips. Drop bubbleSize on
-  // every family except `bubble`-coerced clones (none exist on the
-  // writer); the writer in series.ts ignores both fields when the
-  // chart kind cannot host them.
-  if (type !== "bar" && type !== "column") {
-    for (const s of series) {
       if (s.shape3D !== undefined) delete s.shape3D
     }
+    if (pie) {
+      if (s.trendlines !== undefined) delete s.trendlines
+      if (s.errorBars !== undefined) delete s.errorBars
+    } else if (s.explosion !== undefined) delete s.explosion
   }
-
   if (series.length === 0) {
     throw new Error(
       "cloneChart: produced 0 series; pass `series` or ensure the source has at least one series with a valuesRef",
     )
   }
-
   const out: SheetChart = {
     type,
     series,
     anchor: options.anchor,
   }
   if (title !== undefined) out.title = title
-
-  // Legend / per-family grouping carry over from the source when the
-  // caller does not supply an override. Each grouping only round-trips
-  // for the matching target family — applying a stacked grouping to a
-  // family that does not support it would be silently ignored by the
-  // writer, so we drop the inherited value to keep the model honest.
   const legend = options.legend !== undefined ? options.legend : source.legend
   if (legend !== undefined) out.legend = legend
-
-  // `legendOverlay` only renders inside `<c:legend>`, so a clone whose
-  // resolved legend is `false` (legend hidden) drops the inherited
-  // overlay flag — there is no `<c:overlay>` slot on a hidden legend
-  // for the writer to populate. The override wins over the source's
-  // parsed value; absence inherits, `null` drops, a `boolean` replaces.
   if (legend !== false) {
-    const resolvedLegendOverlay = resolveCloneLegendOverlay(
-      source.legendOverlay,
-      options.legendOverlay,
+    setDefined(out, "legendOverlay", applyOverride(source.legendOverlay, options.legendOverlay))
+    setDefined(
+      out,
+      "legendEntries",
+      resolveCloneLegendEntries(source.legendEntries, options.legendEntries),
     )
-    if (resolvedLegendOverlay !== undefined) out.legendOverlay = resolvedLegendOverlay
-
-    // `<c:legendEntry>` lives inside `<c:legend>`, so the same hidden /
-    // missing-legend scoping that drops `legendOverlay` also drops the
-    // inherited entry list. Mirrors the legendOverlay grammar:
-    // `undefined` inherits the parsed value, `null` drops it (the writer
-    // emits no `<c:legendEntry>` children), a `ChartLegendEntry[]`
-    // replaces it outright.
-    const resolvedLegendEntries = resolveCloneLegendEntries(
-      source.legendEntries,
-      options.legendEntries,
-    )
-    if (resolvedLegendEntries !== undefined) out.legendEntries = resolvedLegendEntries
-
-    // `<c:txPr>` only renders inside `<c:legend>`, so the same hidden /
-    // missing-legend scoping that drops `legendOverlay` /
-    // `legendEntries` also drops the inherited font size — the writer
-    // has no slot to populate when the legend is hidden. Mirrors the
-    // `titleFontSize` / `axisTitleFontSize` grammar: `undefined`
-    // inherits the parsed value (after running it through the
-    // half-step / range normalizer), `null` drops it (the writer
-    // emits no `<c:txPr>` block), a number replaces.
-    const resolvedLegendFontSize = resolveCloneLegendFontSize(
-      source.legendFontSize,
-      options.legendFontSize,
-    )
-    if (resolvedLegendFontSize !== undefined) out.legendFontSize = resolvedLegendFontSize
-
-    // Same hidden-legend scoping for the bold flag: the writer has no
-    // `<c:txPr>` slot to populate when the legend is hidden. Mirrors the
-    // `titleBold` / `axisTitleBold` grammar: `undefined` inherits
-    // (after running through the boolean normalizer), `null` drops it
-    // (the writer emits no `<c:txPr>` block), a `boolean` replaces.
-    const resolvedLegendBold = resolveCloneLegendBold(source.legendBold, options.legendBold)
-    if (resolvedLegendBold !== undefined) out.legendBold = resolvedLegendBold
-
-    // Same hidden-legend scoping for the italic flag: `undefined`
-    // inherits (after the boolean normalizer), `null` drops, a
-    // `boolean` replaces.
-    const resolvedLegendItalic = resolveCloneLegendItalic(source.legendItalic, options.legendItalic)
-    if (resolvedLegendItalic !== undefined) out.legendItalic = resolvedLegendItalic
-
-    // Same hidden-legend scoping for the underline flag.
-    const resolvedLegendUnderline = resolveCloneLegendUnderline(
-      source.legendUnderline,
-      options.legendUnderline,
-    )
-    if (resolvedLegendUnderline !== undefined) out.legendUnderline = resolvedLegendUnderline
-
-    // Same hidden-legend scoping for the strikethrough flag.
-    const resolvedLegendStrikethrough = resolveCloneLegendStrikethrough(
-      source.legendStrikethrough,
-      options.legendStrikethrough,
-    )
-    if (resolvedLegendStrikethrough !== undefined) {
-      out.legendStrikethrough = resolvedLegendStrikethrough
-    }
-
-    // Same hidden-legend scoping for the font color — `<c:txPr>` is
-    // the shared host element. `undefined` inherits, `null` drops, a
-    // hex string replaces.
-    const resolvedLegendFontColor = resolveCloneLegendFontColor(
-      source.legendFontColor,
-      options.legendFontColor,
-    )
-    if (resolvedLegendFontColor !== undefined) out.legendFontColor = resolvedLegendFontColor
-
-    // Same hidden-legend scoping for the font family — `<c:txPr>` is
-    // the shared host element. `undefined` inherits, `null` drops, a
-    // non-empty string replaces. Empty / whitespace-only / non-string
-    // overrides collapse via the normalizer so the cloned
-    // `SheetChart` always carries a value the writer will accept.
-    const resolvedLegendFontFamily = resolveCloneLegendFontFamily(
-      source.legendFontFamily,
-      options.legendFontFamily,
-    )
-    if (resolvedLegendFontFamily !== undefined) out.legendFontFamily = resolvedLegendFontFamily
-
-    // Same hidden-legend scoping for the manual layout — `<c:layout>`
-    // lives inside `<c:legend>` per CT_Legend, so a clone whose legend
-    // is hidden has no slot for the placement. `undefined` inherits the
-    // parsed value (after the writer-side normalizer drops out-of-range
-    // axes), `null` drops it (the writer emits no `<c:layout>` block,
-    // falling back to Excel's auto-layout position), a
-    // `ChartManualLayout` replaces it. An override whose every
-    // coordinate dropped on normalization collapses the entire layout
-    // to `undefined` so the writer skips the `<c:layout>` block.
-    const resolvedLegendLayout = resolveCloneLegendLayout(source.legendLayout, options.legendLayout)
-    if (resolvedLegendLayout !== undefined) out.legendLayout = resolvedLegendLayout
-
-    // Same hidden-legend scoping for the background fill — `<c:spPr>`
-    // is a direct child of `<c:legend>` per CT_Legend, so a clone whose
-    // legend is hidden has no slot for the fill. `undefined` inherits,
-    // `null` drops, a hex string replaces. The override runs through
-    // the same hex normalizer as the writer so the cloned `SheetChart`
-    // always carries a value the writer will accept; malformed source
-    // values likewise collapse on the resolver path. Composes
-    // independently with `legendFontColor` — the two knobs target
-    // different children of `<c:legend>` (`<c:spPr>` for the fill,
-    // `<c:txPr>` for the font color).
-    const resolvedLegendFillColor = resolveCloneLegendFillColor(
-      source.legendFillColor,
-      options.legendFillColor,
-    )
-    if (resolvedLegendFillColor !== undefined) out.legendFillColor = resolvedLegendFillColor
-
-    // Same hidden-legend scoping for the border (line) stroke —
-    // `<a:ln>` lives inside `<c:legend><c:spPr>` per CT_ShapeProperties,
-    // so a clone whose legend is hidden has no slot for the stroke.
-    // `undefined` inherits the source's parsed `legendBorderColor`
-    // (after the writer-side normalizer collapses any malformed token),
-    // `null` drops the inherited stroke (the writer emits no `<a:ln>`
-    // block, the legend inherits the auto-stroke Excel picks from the
-    // chart's theme), a 6-digit hex string replaces it. Composes
-    // independently with `legendFillColor` — the two knobs share the
-    // `<c:spPr>` host but land on different children (`<a:solidFill>`
-    // for fill, `<a:ln>` for stroke).
-    const resolvedLegendBorderColor = resolveCloneLegendBorderColor(
-      source.legendBorderColor,
-      options.legendBorderColor,
-    )
-    if (resolvedLegendBorderColor !== undefined) {
-      out.legendBorderColor = resolvedLegendBorderColor
-    }
-
-    // Same hidden-legend scoping for the border (line) stroke width —
-    // `<a:ln w=..>` lives inside `<c:legend><c:spPr>` per
-    // CT_ShapeProperties, so a clone whose legend is hidden has no slot
-    // for the width. `undefined` inherits the source's parsed
-    // `legendBorderWidth` (after the writer-side clamp collapses any
-    // malformed token), `null` drops the inherited width (the writer
-    // emits `<a:ln>` without the `w` attribute, the line keeps Excel's
-    // auto-thickness), a finite point value replaces it. Malformed
-    // overrides collapse to `undefined` via the normalizer. Composes
-    // independently with `legendBorderColor` — both knobs land on the
-    // same `<a:ln>` element but on a different attribute (color is
-    // `<a:solidFill><a:srgbClr>`, width is the `w` attribute on
-    // `<a:ln>`).
-    const resolvedLegendBorderWidth = resolveCloneLegendBorderWidth(
-      source.legendBorderWidth,
-      options.legendBorderWidth,
-    )
-    if (resolvedLegendBorderWidth !== undefined) {
-      out.legendBorderWidth = resolvedLegendBorderWidth
-    }
-
-    // Legend border preset dash pattern — same hidden-legend scoping
-    // as the color / width knobs above.
-    const resolvedLegendBorderDash = resolveBorderDash(
-      source.legendBorderDash,
-      options.legendBorderDash,
-    )
-    if (resolvedLegendBorderDash !== undefined) {
-      out.legendBorderDash = resolvedLegendBorderDash
-    }
-
-    // Legend border line cap / compound styles — same hidden-legend
-    // scoping as the color / width / dash knobs above.
-    const resolvedLegendBorderCap = resolveLineCap(source.legendBorderCap, options.legendBorderCap)
-    if (resolvedLegendBorderCap !== undefined) {
-      out.legendBorderCap = resolvedLegendBorderCap
-    }
-    const resolvedLegendBorderCompound = resolveLineCompound(
-      source.legendBorderCompound,
-      options.legendBorderCompound,
-    )
-    if (resolvedLegendBorderCompound !== undefined) {
-      out.legendBorderCompound = resolvedLegendBorderCompound
-    }
+    cloneRun(source, options, out, "legend")
+    setDefined(out, "legendLayout", cloneLayout(source.legendLayout, options.legendLayout))
+    cloneShape(source, options, out, "legend")
   }
-
-  // Plot-area manual layout is independent of the legend visibility —
-  // every chart has a `<c:plotArea>` element to host `<c:layout>`. The
-  // resolution mirrors `resolveCloneLegendLayout` exactly: `undefined`
-  // inherits the source's parsed `plotAreaLayout` (after normalization
-  // drops any out-of-range axes), `null` drops the inherited layout
-  // (the writer falls back to the bare `<c:layout/>` placeholder), a
-  // `ChartManualLayout` replaces it. An override whose every coordinate
-  // dropped on normalization collapses the entire layout to `undefined`
-  // so the writer skips the `<c:manualLayout>` body.
-  const resolvedPlotAreaLayout = resolveClonePlotAreaLayout(
-    source.plotAreaLayout,
-    options.plotAreaLayout,
-  )
-  if (resolvedPlotAreaLayout !== undefined) out.plotAreaLayout = resolvedPlotAreaLayout
-
-  // Plot-area solid fill color is independent of the legend / title
-  // visibility — every chart has a `<c:plotArea>` element to host the
-  // `<c:spPr>` slot. `undefined` inherits the source's parsed
-  // `plotAreaFillColor` (after the writer-side normalizer collapses any
-  // malformed token), `null` drops the inherited fill (the writer
-  // emits no `<c:spPr>` block, the plot area inherits the auto-fill
-  // Excel picks from the chart's theme), a 6-digit hex string replaces
-  // it. Malformed overrides collapse to `undefined` via the normalizer
-  // so the cloned `SheetChart` always carries a value the writer will
-  // accept.
-  const resolvedPlotAreaFillColor = resolveClonePlotAreaFillColor(
-    source.plotAreaFillColor,
-    options.plotAreaFillColor,
-  )
-  if (resolvedPlotAreaFillColor !== undefined) out.plotAreaFillColor = resolvedPlotAreaFillColor
-
-  // Plot-area border (stroke) color is independent of the fill — every
-  // chart has a `<c:plotArea>` element to host the `<c:spPr><a:ln>`
-  // slot. `undefined` inherits the source's parsed `plotAreaBorderColor`
-  // (after the writer-side normalizer collapses any malformed token),
-  // `null` drops the inherited stroke (the writer emits no `<a:ln>`
-  // block, the plot area inherits the auto-stroke Excel picks from
-  // the chart's theme), a 6-digit hex string replaces it. Composes
-  // independently with `plotAreaFillColor` — the two knobs share the
-  // `<c:spPr>` host but land on different children (`<a:solidFill>`
-  // for fill, `<a:ln>` for stroke).
-  const resolvedPlotAreaBorderColor = resolveClonePlotAreaBorderColor(
-    source.plotAreaBorderColor,
-    options.plotAreaBorderColor,
-  )
-  if (resolvedPlotAreaBorderColor !== undefined) {
-    out.plotAreaBorderColor = resolvedPlotAreaBorderColor
-  }
-
-  // Plot-area border thickness composes independently with the border
-  // color — both lands on the same `<a:ln>` element but on a different
-  // attribute (color is `<a:solidFill><a:srgbClr>`, width is the `w`
-  // attribute on `<a:ln>`). `undefined` inherits the source's parsed
-  // `plotAreaBorderWidth` (after the writer-side clamp collapses any
-  // malformed token), `null` drops the inherited width (the writer
-  // emits `<a:ln>` without the `w` attribute, the line keeps Excel's
-  // auto-thickness), a finite point value replaces it. Malformed
-  // overrides collapse to `undefined` via the normalizer.
-  const resolvedPlotAreaBorderWidth = resolveClonePlotAreaBorderWidth(
-    source.plotAreaBorderWidth,
-    options.plotAreaBorderWidth,
-  )
-  if (resolvedPlotAreaBorderWidth !== undefined) {
-    out.plotAreaBorderWidth = resolvedPlotAreaBorderWidth
-  }
-
-  // Plot-area border preset dash pattern. Same `<a:ln>` host as the
-  // color and width knobs above, but lands on the `<a:prstDash>` child.
-  // `"solid"` collapses to `undefined` so absence and the OOXML default
-  // round-trip identically.
-  const resolvedPlotAreaBorderDash = resolveBorderDash(
-    source.plotAreaBorderDash,
-    options.plotAreaBorderDash,
-  )
-  if (resolvedPlotAreaBorderDash !== undefined) {
-    out.plotAreaBorderDash = resolvedPlotAreaBorderDash
-  }
-
-  // Plot-area border line cap / compound styles. Same `<a:ln>` host as
-  // the color / width / dash knobs.
-  const resolvedPlotAreaBorderCap = resolveLineCap(
-    source.plotAreaBorderCap,
-    options.plotAreaBorderCap,
-  )
-  if (resolvedPlotAreaBorderCap !== undefined) {
-    out.plotAreaBorderCap = resolvedPlotAreaBorderCap
-  }
-  const resolvedPlotAreaBorderCompound = resolveLineCompound(
-    source.plotAreaBorderCompound,
-    options.plotAreaBorderCompound,
-  )
-  if (resolvedPlotAreaBorderCompound !== undefined) {
-    out.plotAreaBorderCompound = resolvedPlotAreaBorderCompound
-  }
-
-  // Chart-space solid fill color is independent of every visibility
-  // flag — every chart has a `<c:chartSpace>` document root to host the
-  // `<c:spPr>` slot. `undefined` inherits the source's parsed
-  // `chartSpaceFillColor` (after the writer-side normalizer collapses
-  // any malformed token), `null` drops the inherited fill (the writer
-  // emits no `<c:spPr>` block on `<c:chartSpace>`, the chart inherits
-  // the auto-fill Excel picks from the workbook theme — typically
-  // opaque white), a 6-digit hex string replaces it. Malformed
-  // overrides collapse to `undefined` via the normalizer so the cloned
-  // `SheetChart` always carries a value the writer will accept.
-  // Composes independently with `plotAreaFillColor` — the two knobs
-  // land on different host elements (`<c:chartSpace>` for the entire
-  // frame, `<c:plotArea>` for the inner band that hosts the series).
-  const resolvedChartSpaceFillColor = resolveCloneChartSpaceFillColor(
-    source.chartSpaceFillColor,
-    options.chartSpaceFillColor,
-  )
-  if (resolvedChartSpaceFillColor !== undefined) {
-    out.chartSpaceFillColor = resolvedChartSpaceFillColor
-  }
-
-  // Chart-space border (stroke) color is independent of every visibility
-  // flag — every chart has a `<c:chartSpace>` document root to host the
-  // `<c:spPr>` slot. `undefined` inherits the source's parsed
-  // `chartSpaceBorderColor` (after the writer-side normalizer collapses
-  // any malformed token), `null` drops the inherited stroke (the writer
-  // emits no `<a:ln>` block — the chart inherits the auto-stroke Excel
-  // picks from the workbook theme), a 6-digit hex string replaces it.
-  // Malformed overrides collapse to `undefined` via the normalizer so
-  // the cloned `SheetChart` always carries a value the writer will
-  // accept. Composes independently with `chartSpaceFillColor` — the two
-  // knobs land on different children of the same `<c:spPr>` block.
-  const resolvedChartSpaceBorderColor = resolveCloneChartSpaceBorderColor(
-    source.chartSpaceBorderColor,
-    options.chartSpaceBorderColor,
-  )
-  if (resolvedChartSpaceBorderColor !== undefined) {
-    out.chartSpaceBorderColor = resolvedChartSpaceBorderColor
-  }
-
-  // Chart-space border (stroke) thickness shares the same `<a:ln>`
-  // host as the color knob above, but lands on the `w` attribute
-  // rather than the `<a:solidFill>` child. Independent of every
-  // visibility flag — every chart has a `<c:chartSpace>` document root
-  // to host the slot. `undefined` inherits the source's parsed width
-  // (after clamp / snap), `null` drops the inherited width (the writer
-  // omits the `w` attribute, the line keeps Excel's auto-thickness),
-  // a finite number replaces it. Composes independently with
-  // `chartSpaceBorderColor` and `chartSpaceBorderDash`.
-  const resolvedChartSpaceBorderWidth = resolveBorderWidthPt(
-    source.chartSpaceBorderWidth,
-    options.chartSpaceBorderWidth,
-  )
-  if (resolvedChartSpaceBorderWidth !== undefined) {
-    out.chartSpaceBorderWidth = resolvedChartSpaceBorderWidth
-  }
-
-  // Chart-space border preset dash pattern. Same `<a:ln>` host as the
-  // color and width knobs above, but lands on the `<a:prstDash>` child.
-  // `"solid"` collapses to `undefined` so absence and the OOXML default
-  // round-trip identically.
-  const resolvedChartSpaceBorderDash = resolveBorderDash(
-    source.chartSpaceBorderDash,
-    options.chartSpaceBorderDash,
-  )
-  if (resolvedChartSpaceBorderDash !== undefined) {
-    out.chartSpaceBorderDash = resolvedChartSpaceBorderDash
-  }
-
-  // Chart-space border line cap / compound styles. Same `<a:ln>` host
-  // as the color / width / dash knobs, but lands on the `cap` / `cmpd`
-  // attributes. The OOXML defaults (`"flat"` / `"sng"`) collapse to
-  // `undefined` so absence and the defaults round-trip identically.
-  const resolvedChartSpaceBorderCap = resolveLineCap(
-    source.chartSpaceBorderCap,
-    options.chartSpaceBorderCap,
-  )
-  if (resolvedChartSpaceBorderCap !== undefined) {
-    out.chartSpaceBorderCap = resolvedChartSpaceBorderCap
-  }
-  const resolvedChartSpaceBorderCompound = resolveLineCompound(
-    source.chartSpaceBorderCompound,
-    options.chartSpaceBorderCompound,
-  )
-  if (resolvedChartSpaceBorderCompound !== undefined) {
-    out.chartSpaceBorderCompound = resolvedChartSpaceBorderCompound
-  }
-
+  setDefined(out, "plotAreaLayout", cloneLayout(source.plotAreaLayout, options.plotAreaLayout))
+  cloneShape(source, options, out, "plotArea")
+  cloneShape(source, options, out, "chartSpace")
   const barGrouping = options.barGrouping !== undefined ? options.barGrouping : source.barGrouping
   if (barGrouping !== undefined && (type === "bar" || type === "column")) {
     out.barGrouping = barGrouping
   }
-
-  // Bar / column gap width and overlap only make sense on bar-family
-  // targets — flattening a column template into a line clone drops
-  // the inherited values so they do not leak into a chart kind that
-  // has no `<c:barChart>` element to host them. The override wins over
-  // the source's parsed value.
   if (type === "bar" || type === "column") {
     const gapWidth = options.gapWidth !== undefined ? options.gapWidth : source.gapWidth
     if (gapWidth !== undefined) out.gapWidth = gapWidth
     const overlap = options.overlap !== undefined ? options.overlap : source.overlap
     if (overlap !== undefined) out.overlap = overlap
   }
-
   const lineGrouping =
     options.lineGrouping !== undefined ? options.lineGrouping : source.lineGrouping
   if (lineGrouping !== undefined && type === "line") {
     out.lineGrouping = lineGrouping
   }
-
   const areaGrouping =
     options.areaGrouping !== undefined ? options.areaGrouping : source.areaGrouping
   if (areaGrouping !== undefined && type === "area") {
     out.areaGrouping = areaGrouping
   }
-
-  // `<c:dropLines>` lives on `<c:lineChart>` / `<c:line3DChart>` /
-  // `<c:areaChart>` / `<c:area3DChart>` per the OOXML schema. Hucre's
-  // writer authors `<c:lineChart>` and `<c:areaChart>` only, so the
-  // flag carries through line / area resolutions and is dropped on
-  // every other family — coercing a line template into a column clone
-  // therefore never leaks the connector lines into a chart kind whose
-  // schema rejects the element.
   if (type === "line" || type === "area") {
     const dropLines = resolveCloneDropLines(source.dropLines, options.dropLines)
     if (dropLines !== undefined) out.dropLines = dropLines
   }
-
-  // `<c:hiLowLines>` lives on `<c:lineChart>` / `<c:line3DChart>` /
-  // `<c:stockChart>` per the OOXML schema. Hucre's writer authors
-  // `<c:lineChart>` only, so the flag carries through line resolutions
-  // and is dropped on every other family — coercing a line template
-  // into an area clone therefore never leaks the connector lines into
-  // a chart kind whose schema rejects the element.
   if (type === "line") {
     const hiLowLines = resolveCloneHiLowLines(source.hiLowLines, options.hiLowLines)
     if (hiLowLines !== undefined) out.hiLowLines = hiLowLines
   }
-
-  // `<c:serLines>` lives on `<c:barChart>` / `<c:ofPieChart>` per the
-  // OOXML schema. Hucre's writer authors `<c:barChart>` only (`bar` /
-  // `column` from the public `SheetChart.type` enum both resolve to
-  // `<c:barChart>`), so the flag carries through bar / column
-  // resolutions and is dropped on every other family — coercing a
-  // stacked-bar template into a line / pie / area clone therefore
-  // never leaks the connector lines into a chart kind whose schema
-  // rejects the element.
   if (type === "bar" || type === "column") {
     const serLines = resolveCloneSerLines(source.serLines, options.serLines)
     if (serLines !== undefined) out.serLines = serLines
   }
-
-  // Doughnut hole size only makes sense when the resolved type is
-  // doughnut; flattening to pie (or any other kind) drops the hint so
-  // the writer does not silently ignore it. The override wins over the
-  // source's parsed `holeSize`.
   if (type === "doughnut") {
     const holeSize = options.holeSize !== undefined ? options.holeSize : source.holeSize
     if (holeSize !== undefined) out.holeSize = holeSize
   }
-
-  // First slice angle round-trips for both pie and doughnut — the
-  // OOXML schema places the element on `<c:pieChart>` and
-  // `<c:doughnutChart>` alike. A doughnut template flattened to pie
-  // therefore keeps its rotation; coercion into a non-pie family drops
-  // the inherited value so it never leaks into a chart kind that has
-  // no rotation knob.
   if (type === "pie" || type === "doughnut") {
     const firstSliceAng =
       options.firstSliceAng !== undefined ? options.firstSliceAng : source.firstSliceAng
     if (firstSliceAng !== undefined) out.firstSliceAng = firstSliceAng
   }
-
   if (options.showTitle !== undefined) out.showTitle = options.showTitle
-
-  // Accessibility metadata lives on the source's host drawing frame, not
-  // in its chart part; the reader surfaces it on `Chart` so a clone can
-  // carry it forward. Override wins, absence inherits — same rule as the
-  // rest of the clone surface.
   const altText = options.altText !== undefined ? options.altText : source.altText
   if (altText !== undefined) out.altText = altText
   const frameTitle = options.frameTitle !== undefined ? options.frameTitle : source.frameTitle
   if (frameTitle !== undefined) out.frameTitle = frameTitle
-
-  // `titleOverlay` only renders inside `<c:title>`, so a clone that
-  // omits the title (resolved title is undefined or `showTitle === false`)
-  // drops the inherited overlay flag — there is no `<c:overlay>` slot on
-  // a missing title for the writer to populate. The override wins over
-  // the source's parsed value; absence inherits, `null` drops, a `boolean`
-  // replaces. Mirrors the legendOverlay scoping rule.
   const titleRendered = (out.showTitle ?? Boolean(out.title)) && out.title !== undefined
-  if (titleRendered) {
-    const resolvedTitleOverlay = resolveCloneTitleOverlay(source.titleOverlay, options.titleOverlay)
-    if (resolvedTitleOverlay !== undefined) out.titleOverlay = resolvedTitleOverlay
-
-    // `titleRotation` only renders inside `<c:title>` — a clone that
-    // omits the title has no `<a:bodyPr rot="N"/>` slot for the writer
-    // to populate. Same scope rule as `titleOverlay`: the override wins
-    // over the source's parsed value; absence inherits, `null` drops,
-    // a `number` replaces. Out-of-range / non-finite / non-numeric
-    // overrides collapse via the writer's normalizer so the cloned
-    // `SheetChart` always carries a value the writer will accept.
-    const resolvedTitleRotation = resolveCloneTitleRotation(
-      source.titleRotation,
-      options.titleRotation,
-    )
-    if (resolvedTitleRotation !== undefined) out.titleRotation = resolvedTitleRotation
-
-    // `titleFontSize` only renders inside `<c:title>` — a clone that
-    // omits the title has no `<a:defRPr sz="N"/>` slot for the writer
-    // to populate. Same scope rule as `titleOverlay` / `titleRotation`:
-    // the override wins over the source's parsed value; absence
-    // inherits, `null` drops, a `number` replaces. Out-of-range
-    // (outside the `1..400`pt band the OOXML `ST_TextFontSize` schema
-    // exposes) / non-finite / non-numeric overrides collapse via the
-    // normalizer so the cloned `SheetChart` always carries a value the
-    // writer will accept.
-    const resolvedTitleFontSize = resolveCloneTitleFontSize(
-      source.titleFontSize,
-      options.titleFontSize,
-    )
-    if (resolvedTitleFontSize !== undefined) out.titleFontSize = resolvedTitleFontSize
-
-    // `titleBold` only renders inside `<c:title>` — a clone that
-    // omits the title has no `<a:defRPr b=".."/>` slot for the writer
-    // to populate. Same scope rule as `titleOverlay` / `titleRotation`
-    // / `titleFontSize`: the override wins over the source's parsed
-    // value; absence inherits, `null` drops, a `boolean` replaces.
-    // Non-boolean overrides collapse via the normalizer so the cloned
-    // `SheetChart` always carries a value the writer will accept.
-    const resolvedTitleBold = resolveCloneTitleBold(source.titleBold, options.titleBold)
-    if (resolvedTitleBold !== undefined) out.titleBold = resolvedTitleBold
-
-    // `titleItalic` only renders inside `<c:title>` — a clone that
-    // omits the title has no `<a:defRPr i=".."/>` slot for the writer
-    // to populate. Same scope rule as `titleOverlay` / `titleRotation`
-    // / `titleFontSize` / `titleBold`: the override wins over the
-    // source's parsed value; absence inherits, `null` drops, a
-    // `boolean` replaces. Non-boolean overrides collapse via the
-    // normalizer so the cloned `SheetChart` always carries a value
-    // the writer will accept.
-    const resolvedTitleItalic = resolveCloneTitleItalic(source.titleItalic, options.titleItalic)
-    if (resolvedTitleItalic !== undefined) out.titleItalic = resolvedTitleItalic
-
-    // `titleColor` only renders inside `<c:title>` — a clone that
-    // omits the title has no `<a:defRPr><a:solidFill>` slot for the
-    // writer to populate. Same scope rule as `titleOverlay` /
-    // `titleRotation` / `titleFontSize` / `titleBold` / `titleItalic`:
-    // the override wins over the source's parsed value; absence
-    // inherits, `null` drops, a hex string replaces. Malformed
-    // overrides collapse via the normalizer so the cloned
-    // `SheetChart` always carries a value the writer will accept.
-    const resolvedTitleColor = resolveCloneTitleColor(source.titleColor, options.titleColor)
-    if (resolvedTitleColor !== undefined) out.titleColor = resolvedTitleColor
-
-    // `titleStrike` only renders inside `<c:title>` — a clone that
-    // omits the title has no `<a:defRPr strike="..">` slot for the
-    // writer to populate. Same scope rule as `titleOverlay` /
-    // `titleRotation` / `titleFontSize` / `titleBold` / `titleItalic`
-    // / `titleColor`: the override wins over the source's parsed
-    // value; absence inherits, `null` drops, a `boolean` replaces.
-    // Non-boolean overrides collapse via the normalizer so the cloned
-    // `SheetChart` always carries a value the writer will accept.
-    const resolvedTitleStrike = resolveCloneTitleStrike(source.titleStrike, options.titleStrike)
-    if (resolvedTitleStrike !== undefined) out.titleStrike = resolvedTitleStrike
-
-    // `titleUnderline` only renders inside `<c:title>` — a clone that
-    // omits the title has no `<a:defRPr u="..">` slot for the writer
-    // to populate. Same scope rule as `titleStrike` / `titleOverlay`
-    // / `titleRotation` / `titleFontSize` / `titleBold` /
-    // `titleItalic` / `titleColor`: the override wins over the
-    // source's parsed value; absence inherits, `null` drops, a
-    // `boolean` replaces. Non-boolean overrides collapse via the
-    // normalizer so the cloned `SheetChart` always carries a value
-    // the writer will accept.
-    const resolvedTitleUnderline = resolveCloneTitleUnderline(
-      source.titleUnderline,
-      options.titleUnderline,
-    )
-    if (resolvedTitleUnderline !== undefined) out.titleUnderline = resolvedTitleUnderline
-
-    // `titleFontFamily` only renders inside `<c:title>` — a clone that
-    // omits the title has no `<a:defRPr><a:latin>` slot for the writer
-    // to populate. Same scope rule as `titleColor` (the other string-
-    // typed knob) / `titleStrike` / `titleUnderline` / `titleOverlay`
-    // / `titleRotation` / `titleFontSize` / `titleBold` /
-    // `titleItalic`: the override wins over the source's parsed value;
-    // absence inherits, `null` drops, a non-empty string replaces.
-    // Empty / whitespace-only strings and non-string overrides
-    // collapse via the normalizer so the cloned `SheetChart` always
-    // carries a value the writer will accept.
-    const resolvedTitleFontFamily = resolveCloneTitleFontFamily(
-      source.titleFontFamily,
-      options.titleFontFamily,
-    )
-    if (resolvedTitleFontFamily !== undefined) out.titleFontFamily = resolvedTitleFontFamily
-
-    // `titleLayout` only renders inside `<c:title>` — a clone that
-    // omits the title has no `<c:layout>` slot for the writer to
-    // populate. Same scope rule as the other title knobs:
-    // `undefined` inherits the parsed value (after the writer-side
-    // normalizer drops out-of-range axes), `null` drops it (the writer
-    // emits no `<c:layout>` block, falling back to Excel's auto-
-    // layout position above the plot area), a `ChartManualLayout`
-    // replaces it. An override whose every coordinate dropped on
-    // normalization collapses the entire layout to `undefined` so the
-    // writer skips the `<c:layout>` block. Mirrors the legendLayout
-    // grammar — both manual-layout slots use the same
-    // `ChartManualLayout` shape, so a caller can thread a single
-    // layout value through both call sites.
-    const resolvedTitleLayout = resolveCloneTitleLayout(source.titleLayout, options.titleLayout)
-    if (resolvedTitleLayout !== undefined) out.titleLayout = resolvedTitleLayout
-
-    // `titleFillColor` only renders inside `<c:title>` — a clone that
-    // omits the title has no `<c:spPr>` slot for the writer to
-    // populate. Same scope rule as the typography knobs / title
-    // layout: the override wins over the source's parsed value;
-    // absence inherits, `null` drops, a hex string replaces. Malformed
-    // overrides collapse via the normalizer so the cloned `SheetChart`
-    // always carries a value the writer will accept; malformed source
-    // values likewise collapse on the resolver path. Composes
-    // independently with `titleColor` — the two knobs target different
-    // children of `<c:title>` (`<c:spPr>` for the background fill,
-    // `<c:tx><c:rich><a:p><a:pPr><a:defRPr><a:solidFill>` for the
-    // font color).
-    const resolvedTitleFillColor = resolveCloneTitleFillColor(
-      source.titleFillColor,
-      options.titleFillColor,
-    )
-    if (resolvedTitleFillColor !== undefined) out.titleFillColor = resolvedTitleFillColor
-
-    // `titleBorderColor` only renders inside `<c:title>` — a clone
-    // that omits the title has no `<c:spPr><a:ln>` slot for the writer
-    // to populate. Same scope rule as the typography knobs / title
-    // layout / title fill: the override wins over the source's parsed
-    // value; absence inherits, `null` drops, a hex string replaces.
-    // Malformed overrides collapse via the normalizer so the cloned
-    // `SheetChart` always carries a value the writer will accept;
-    // malformed source values likewise collapse on the resolver path.
-    // Composes independently with `titleFillColor` — the two knobs
-    // share the `<c:spPr>` host but land on different children
-    // (`<a:solidFill>` for fill, `<a:ln>` for stroke).
-    const resolvedTitleBorderColor = resolveCloneTitleBorderColor(
-      source.titleBorderColor,
-      options.titleBorderColor,
-    )
-    if (resolvedTitleBorderColor !== undefined) out.titleBorderColor = resolvedTitleBorderColor
-
-    // Same hidden-title scoping for the border (line) stroke width —
-    // `<a:ln w=..>` lives inside `<c:title><c:spPr>` per
-    // CT_ShapeProperties, so a clone whose title is hidden has no slot
-    // for the width. `undefined` inherits the source's parsed
-    // `titleBorderWidth` (after the writer-side clamp collapses any
-    // malformed token), `null` drops the inherited width (the writer
-    // emits `<a:ln>` without the `w` attribute, the line keeps Excel's
-    // auto-thickness), a finite point value replaces it. Malformed
-    // overrides collapse to `undefined` via the normalizer. Composes
-    // independently with `titleBorderColor` — both knobs land on the
-    // same `<a:ln>` element but on a different attribute (color is
-    // `<a:solidFill><a:srgbClr>`, width is the `w` attribute on
-    // `<a:ln>`).
-    const resolvedTitleBorderWidth = resolveCloneTitleBorderWidth(
-      source.titleBorderWidth,
-      options.titleBorderWidth,
-    )
-    if (resolvedTitleBorderWidth !== undefined) out.titleBorderWidth = resolvedTitleBorderWidth
-
-    // Title border preset dash pattern. Same hidden-title scoping as
-    // the border color / width knobs above — the writer drops the
-    // dash when no title is rendered. `undefined` inherits the
-    // source's parsed dash, `null` drops the inherited dash (the
-    // writer renders solid), a {@link ChartBorderDash} value replaces
-    // it. Unrecognized tokens (and the OOXML default `"solid"`)
-    // collapse to `undefined` via the shared normalizer.
-    const resolvedTitleBorderDash = resolveBorderDash(
-      source.titleBorderDash,
-      options.titleBorderDash,
-    )
-    if (resolvedTitleBorderDash !== undefined) out.titleBorderDash = resolvedTitleBorderDash
-
-    // Chart-title border line cap / compound styles — same hidden-title
-    // scoping as the color / width / dash knobs above.
-    const resolvedTitleBorderCap = resolveLineCap(source.titleBorderCap, options.titleBorderCap)
-    if (resolvedTitleBorderCap !== undefined) out.titleBorderCap = resolvedTitleBorderCap
-    const resolvedTitleBorderCompound = resolveLineCompound(
-      source.titleBorderCompound,
-      options.titleBorderCompound,
-    )
-    if (resolvedTitleBorderCompound !== undefined) {
-      out.titleBorderCompound = resolvedTitleBorderCompound
-    }
-  }
-
-  // `<c:autoTitleDeleted>` sits on `<c:chart>` directly, not inside
-  // `<c:title>`, so the override carries through every clone — independent
-  // of whether the resolved chart renders a literal title. Pinning the
-  // flag lets a titleless clone suppress (or keep) Excel's auto-generated
-  // series-name title regardless of what the source declared. The
-  // override wins over the source's parsed value; absence inherits,
-  // `null` drops (writer falls back to its title-presence-derived
-  // default), a `boolean` replaces.
+  if (titleRendered) cloneTitleStyle(source, options, out, "title")
   const resolvedAutoTitleDeleted = resolveCloneAutoTitleDeleted(
     source.autoTitleDeleted,
     options.autoTitleDeleted,
   )
   if (resolvedAutoTitleDeleted !== undefined) out.autoTitleDeleted = resolvedAutoTitleDeleted
-
   const resolvedDataLabels = resolveChartDataLabels(source.dataLabels, options.dataLabels)
   if (resolvedDataLabels !== undefined) out.dataLabels = resolvedDataLabels
-
   const resolvedDispBlanks = resolveCloneDispBlanksAs(source.dispBlanksAs, options.dispBlanksAs)
   if (resolvedDispBlanks !== undefined) out.dispBlanksAs = resolvedDispBlanks
-
   const resolvedVaryColors = resolveCloneVaryColors(source.varyColors, options.varyColors)
   if (resolvedVaryColors !== undefined) out.varyColors = resolvedVaryColors
-
   const resolvedPlotVisOnly = resolveClonePlotVisOnly(source.plotVisOnly, options.plotVisOnly)
   if (resolvedPlotVisOnly !== undefined) out.plotVisOnly = resolvedPlotVisOnly
-
   const resolvedShowDLblsOverMax = resolveCloneShowDLblsOverMax(
     source.showDLblsOverMax,
     options.showDLblsOverMax,
   )
   if (resolvedShowDLblsOverMax !== undefined) out.showDLblsOverMax = resolvedShowDLblsOverMax
-
   const resolvedRoundedCorners = resolveCloneRoundedCorners(
     source.roundedCorners,
     options.roundedCorners,
   )
   if (resolvedRoundedCorners !== undefined) out.roundedCorners = resolvedRoundedCorners
-
   const resolvedStyle = resolveCloneStyle(source.style, options.style)
   if (resolvedStyle !== undefined) out.style = resolvedStyle
-
   const resolvedLang = resolveCloneLang(source.lang, options.lang)
   if (resolvedLang !== undefined) out.lang = resolvedLang
-
   const resolvedDate1904 = resolveCloneDate1904(source.date1904, options.date1904)
   if (resolvedDate1904 !== undefined) out.date1904 = resolvedDate1904
-
-  // `<c:dTable>` only renders inside `<c:plotArea>` alongside the axes
-  // — pie / doughnut have no axes at all, so the OOXML schema places no
-  // slot for the element on those families. Drop the field on those
-  // resolved types so a templated bar / line / scatter chart with a
-  // pinned data table does not leak the element into a doughnut clone
-  // whose schema rejects it. Override wins over the source's parsed
-  // value.
   if (type !== "pie" && type !== "doughnut") {
     const resolvedDataTable = resolveCloneDataTable(source.dataTable, options.dataTable)
     if (resolvedDataTable !== undefined) out.dataTable = resolvedDataTable
   }
-
-  // `<c:protection>` lives on `<c:chartSpace>` (not inside
-  // `<c:plotArea>`), so every chart family — including pie / doughnut
-  // — carries a slot for it. Override wins over the source's parsed
-  // value, and the grammar follows the same `object | boolean | null`
-  // shape as `dataTable` so the chart-level block toggles compose
-  // identically at the call site.
   const resolvedProtection = resolveCloneProtection(source.protection, options.protection)
   if (resolvedProtection !== undefined) out.protection = resolvedProtection
-
-  // `<c:view3D>` lives on `<c:chart>` directly, so the OOXML schema
-  // accepts it on every chart family — both 2D and 3D. The toggle is
-  // only meaningful on 3D families, but the resolver applies to every
-  // type so a 3D template chart round-trips losslessly through a clone
-  // (and a 2D clone of a 3D template that happens to inherit the
-  // value silently keeps the element — Excel ignores it on 2D).
-  // Override wins over the source's parsed value, and the grammar
-  // follows the standard `object | null` shape so the chart-level
-  // block toggles compose the same way at the call site.
   const resolvedView3D = resolveView3D(source.view3D, options.view3D)
   if (resolvedView3D !== undefined) out.view3D = resolvedView3D
-
-  // `<c:floor>` lives on `<c:chart>` directly (between `<c:view3D>`
-  // and `<c:plotArea>` per CT_Chart), so the OOXML schema accepts it
-  // on every chart family — both 2D and 3D. The toggle is only
-  // meaningful on 3D families, but the resolver applies to every type
-  // so a 3D template chart round-trips losslessly through a clone
-  // (and a 2D clone of a 3D template that happens to inherit the
-  // value silently keeps the element — Excel ignores it on 2D).
-  // Override wins over the source's parsed value, and the grammar
-  // follows the standard `number | null` shape so the chart-level
-  // numeric knobs compose the same way at the call site.
-  const resolvedFloorThickness = resolveFloorThickness(
-    source.floorThickness,
-    options.floorThickness,
-  )
-  if (resolvedFloorThickness !== undefined) out.floorThickness = resolvedFloorThickness
-
-  // `<c:sideWall>` lives on `<c:chart>` directly (between `<c:floor>`
-  // and `<c:backWall>` / `<c:plotArea>` per CT_Chart), so the OOXML
-  // schema accepts it on every chart family — both 2D and 3D. The
-  // toggle is only meaningful on 3D families, but the resolver applies
-  // to every type so a 3D template chart round-trips losslessly
-  // through a clone (and a 2D clone of a 3D template that happens to
-  // inherit the value silently keeps the element — Excel ignores it
-  // on 2D). Override wins over the source's parsed value, and the
-  // grammar follows the standard `number | null` shape so the chart-
-  // level numeric knobs compose the same way at the call site.
-  const resolvedSideWallThickness = resolveSideWallThickness(
-    source.sideWallThickness,
-    options.sideWallThickness,
-  )
-  if (resolvedSideWallThickness !== undefined) out.sideWallThickness = resolvedSideWallThickness
-
-  // `<c:backWall>` lives on `<c:chart>` directly (between `<c:sideWall>`
-  // and `<c:plotArea>` per CT_Chart), so the OOXML schema accepts it
-  // on every chart family — both 2D and 3D. The toggle is only
-  // meaningful on 3D families, but the resolver applies to every type
-  // so a 3D template chart round-trips losslessly through a clone
-  // (and a 2D clone of a 3D template that happens to inherit the
-  // value silently keeps the element — Excel ignores it on 2D).
-  // Override wins over the source's parsed value, and the grammar
-  // follows the standard `number | null` shape so the chart-level
-  // numeric knobs compose the same way at the call site.
-  const resolvedBackWallThickness = resolveBackWallThickness(
-    source.backWallThickness,
-    options.backWallThickness,
-  )
-  if (resolvedBackWallThickness !== undefined) out.backWallThickness = resolvedBackWallThickness
-
-  // `<c:scatterStyle>` only renders inside `<c:scatterChart>`. Drop the
-  // field on every other resolved type so a scatter template flattened
-  // to line / column does not leak the preset into a chart kind whose
-  // schema rejects it. Override wins over the source's parsed value.
+  for (const wall of WALLS) {
+    const key = `${wall}Thickness` as const
+    setDefined(out, key, applyOverride(source[key], options[key]))
+  }
   if (type === "scatter") {
     const resolvedScatterStyle = resolveCloneScatterStyle(source.scatterStyle, options.scatterStyle)
     if (resolvedScatterStyle !== undefined) out.scatterStyle = resolvedScatterStyle
   }
-
-  // `<c:upDownBars>` only renders inside `<c:lineChart>` (the writer
-  // never authors `<c:line3DChart>` or `<c:stockChart>`). Drop the
-  // flag on every other resolved type so a line-template up/down-bars
-  // hint never leaks into a column / pie / doughnut / area / scatter
-  // clone — the OOXML schema places the element exclusively on the
-  // line-flavored chart-type elements. Override wins over the source's
-  // parsed value.
   if (type === "line") {
     const resolvedUpDownBars = resolveCloneUpDownBars(source.upDownBars, options.upDownBars)
     if (resolvedUpDownBars !== undefined) out.upDownBars = resolvedUpDownBars
-
-    // `<c:upDownBars><c:gapWidth>` only makes sense when the parent
-    // toggle is on. Drop the gap-width value silently when the resolved
-    // `upDownBars` is `false` / `undefined` — there is no `<c:upDownBars>`
-    // element to host the value in either case, so leaking it through to
-    // the cloned `SheetChart` would surface a setting the writer would
-    // never emit anyway.
     if (resolvedUpDownBars === true) {
       const resolvedUpDownBarsGapWidth = resolveCloneUpDownBarsGapWidth(
         source.upDownBarsGapWidth,
@@ -3210,12 +1057,6 @@ export function cloneChart(source: Chart, options: CloneChartOptions): SheetChar
       }
     }
   }
-
-  // `<c:marker>` (the chart-level CT_Boolean variant) lives exclusively
-  // on `<c:lineChart>` per the OOXML schema. Drop the flag on every
-  // other resolved type so a line-template marker-off hint never leaks
-  // into a column / pie / doughnut / area / scatter clone. Override
-  // wins over the source's parsed value.
   if (type === "line") {
     const resolvedShowLineMarkers = resolveShowLineMarkers(
       source.showLineMarkers,
@@ -3223,38 +1064,17 @@ export function cloneChart(source: Chart, options: CloneChartOptions): SheetChar
     )
     if (resolvedShowLineMarkers !== undefined) out.showLineMarkers = resolvedShowLineMarkers
   }
-
-  // Pie and doughnut have no axes, so silently skip carrying over axis
-  // titles even when the source declared them or the caller passed an
-  // override.
   if (type !== "pie" && type !== "doughnut") {
     const axes = resolveAxes(source.axes, options.axes, type)
     if (axes !== undefined) out.axes = axes
   }
-
   return out
 }
 
-// ── Internals ────────────────────────────────────────────────────────
-
-/**
- * Map a read-side {@link ChartKind} to the writer's
- * {@link WriteChartKind}, or `undefined` when no equivalent exists.
- *
- * 3D variants collapse onto their 2D counterparts; `doughnut` keeps
- * its own write-side kind so a doughnut template round-trips with the
- * hole intact. Kinds with no analog (`bubble`, `radar`, `surface`,
- * `stock`, `ofPie`) return `undefined` and force the caller to pass
- * an explicit `type` override.
- */
 export function chartKindToWriteKind(kind: ChartKind): WriteChartKind | undefined {
   switch (kind) {
     case "bar":
     case "bar3D":
-      // Read-side `bar` covers both `<c:barChart barDir="bar">` and
-      // `<c:barChart barDir="col">`; the parser does not split them.
-      // Default to the more common vertical orientation; callers who
-      // need horizontal pass `type: "bar"` explicitly.
       return "column"
     case "line":
     case "line3D":
@@ -3295,17 +1115,3 @@ function pickWritableKind(source: Chart): WriteChartKind {
       )} cannot be authored on the write side; pass \`options.type\` to coerce a renderable kind`,
   )
 }
-
-function resolveTitle(
-  sourceTitle: string | undefined,
-  override: string | null | undefined,
-): string | undefined {
-  if (override === undefined) return sourceTitle
-  if (override === null) return undefined
-  return override
-}
-
-// `normalizeBorderWidthPt` (aliased to the shared `clampStrokeWidthPt`)
-// and `normalizeBorderDash` now live in `./chart/shape.ts`. Imported at
-// the top of this module so every chart-frame slot the clone surface
-// exposes shares one EMU encoding and one accept-or-drop dash grammar.
