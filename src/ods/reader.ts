@@ -49,7 +49,7 @@ import {
   toRowDefs,
   type RowRun,
 } from "./style-reader"
-import { readPanes } from "./settings"
+import { readViews } from "./settings"
 import { readAutoFilters } from "./filter"
 import { readFrames, type Frame } from "./images"
 import { readConditionalRules } from "./conditional"
@@ -144,6 +144,7 @@ interface NamedRowRun {
   style: string | undefined
   hidden: boolean
   level: number
+  cellStyle: CellStyle | undefined
 }
 
 /** What one table has collected from its rows. */
@@ -290,19 +291,9 @@ function createContentReader(
     const rowStyle = tableRow.attrs["table:default-cell-style-name"]
     const hidden = isHidden(tableRow)
     const level = Math.min(group?.depth ?? 0, MAX_OUTLINE)
-    if (styleName !== undefined || hidden || level) {
-      const start = rows.length + sheet.pendingEmptyRows
-      const last = rowRuns[rowRuns.length - 1]
-      if (
-        last &&
-        last.style === styleName &&
-        last.hidden === hidden &&
-        last.level === level &&
-        last.start + last.count === start
-      ) {
-        last.count += rowRepeat
-      } else rowRuns.push({ start, count: rowRepeat, style: styleName, hidden, level })
-    }
+    // A blank cell that only restates the row's style adds nothing to it.
+    let rowDefault =
+      rowStyle === undefined || rowStyle === "Default" ? undefined : styleDefs.get(rowStyle)
     // Collect cell entries with their repeat counts first,
     // so we can trim trailing nulls before expanding
     const cellEntries: Array<{
@@ -356,6 +347,39 @@ function createContentReader(
       width += repeat
     }
 
+    // How Calc states a row's style: blank cells in it up to the edge of the grid.
+    const edge = cellEntries[cellEntries.length - 1]
+    if (
+      (width === MAX_COL_INDEX + 1 || width === 1024) &&
+      edge!.repeat > 1 &&
+      edge!.value === null &&
+      !edge!.formula &&
+      !edge!.hyperlink &&
+      edge!.style &&
+      edge!.style !== padding
+    ) {
+      rowDefault = edge!.style
+      width -= edge!.repeat
+      cellEntries.pop()
+    }
+    if (styleName !== undefined || hidden || level || rowDefault) {
+      const start = rows.length + sheet.pendingEmptyRows
+      const last = rowRuns[rowRuns.length - 1]
+      if (
+        last &&
+        last.style === styleName &&
+        last.hidden === hidden &&
+        last.level === level &&
+        last.cellStyle === rowDefault &&
+        last.start + last.count === start
+      ) {
+        last.count += rowRepeat
+      } else {
+        const cellStyle = rowDefault
+        rowRuns.push({ start, count: rowRepeat, style: styleName, hidden, level, cellStyle })
+      }
+    }
+
     // A style name carries data only when the caller asked for styles
     // and this reader can resolve it. LibreOffice ends every row with
     // a default-styled cell repeated to column 16,384; keeping that
@@ -366,7 +390,7 @@ function createContentReader(
         last.value !== null ||
         last.colSpan !== 1 ||
         last.rowSpan !== 1 ||
-        (last.style && last.style !== padding) ||
+        (last.style && last.style !== padding && last.style !== rowDefault) ||
         last.formula ||
         last.hyperlink
       )
@@ -447,7 +471,10 @@ function createContentReader(
           rowData[col] = value
 
           // Collect cell metadata (formulas, hyperlinks, styles)
-          const style = entry.style === undefined ? defaults[col] : entry.style
+          let style = entry.style === undefined ? defaults[col] : entry.style
+          // "Default" inside a formatted row or column is a cell that stays plain.
+          if (style === null && entry.value !== null && (rowDefault ?? defaults[col])) style = {}
+          if (entry.value === null && style === rowDefault) style = null
           if (entry.formula || entry.hyperlink || entry.segments || style) {
             const cellData: Cell = {
               value,
@@ -522,16 +549,31 @@ function createContentReader(
       const layout = layoutOf(layouts, "table", table)
       if (layout?.hidden) sheet.hidden = true
       if (layout?.tabColor) sheet.view = { tabColor: { ...layout.tabColor } }
-      const { columns, colBreaks } = readColumns(table, layouts, maxWidth, budget)
+      if (layout?.rightToLeft) sheet.view = { ...sheet.view, rightToLeft: true }
+      const { columns, colBreaks, defaultColWidth } = readColumns(
+        table,
+        layouts,
+        maxWidth,
+        budget,
+        readStyles ? styleDefs : undefined,
+      )
       if (columns) sheet.columns = columns
+      if (defaultColWidth !== undefined) sheet.defaultColWidth = defaultColWidth
       if (colBreaks.length) sheet.colBreaks = colBreaks
       const rowRuns: RowRun[] = []
       const rowBreaks: number[] = []
-      for (const { start, count, style, hidden, level } of collected.rowRuns) {
+      // A run that ends the grid says how high the rest of it is.
+      const tail = collected.rowRuns[collected.rowRuns.length - 1]
+      const defaultRowHeight =
+        tail && !tail.hidden && tail.start + tail.count > MAX_ROW_INDEX
+          ? layouts.get(`table-row/${tail.style}`)?.height
+          : undefined
+      if (defaultRowHeight !== undefined) sheet.defaultRowHeight = defaultRowHeight
+      for (const { start, count, style, hidden, level, cellStyle } of collected.rowRuns) {
         const layout = layouts.get(`table-row/${style}`)
-        const height = layout?.height
-        if (height !== undefined || hidden || level) {
-          rowRuns.push({ start, count, height, hidden, level })
+        const height = layout?.height === defaultRowHeight ? undefined : layout?.height
+        if (height !== undefined || hidden || level || cellStyle) {
+          rowRuns.push({ start, count, height, hidden, level, style: cellStyle })
         }
         // A break repeated over a run is kept once, where the run starts.
         if (layout?.breakBefore && start > 0 && start <= MAX_ROW_INDEX) rowBreaks.push(start - 1)
@@ -724,7 +766,7 @@ export async function readOds(input: ReadInput, options?: ReadOptions): Promise<
 
   if (zip.has("settings.xml")) {
     const settings = parseOptionalXml(await extract("settings.xml"))
-    if (settings) readPanes(settings, sheets)
+    if (settings) readViews(settings, sheets)
   }
 
   // 4. Parse meta.xml (optional)

@@ -166,9 +166,16 @@ async function documents() {
             { collapsed: true },
           ],
           freezePane: { rows: 1, columns: 1 },
-          view: { tabColor: { rgb: "FF8800" } },
+          view: {
+            tabColor: { rgb: "FF8800" },
+            zoomScale: 120,
+            showGridLines: false,
+            rightToLeft: true,
+          },
           protection: { sheet: true, password: "secret", insertRows: true },
           rowBreaks: [2],
+          defaultRowHeight: 18,
+          defaultColWidth: 12,
           colBreaks: [1],
           conditionalRules: [
             {
@@ -249,7 +256,7 @@ async function documents() {
           rowDefs: new Map([
             [0, { height: 30 }],
             [1, { hidden: true, outlineLevel: 1 }],
-            [2, { outlineLevel: 2 }],
+            [2, { outlineLevel: 2, style: STYLE }],
             [3, { outlineLevel: 1, collapsed: true }],
             [100, { height: 30, hidden: true }],
           ]),

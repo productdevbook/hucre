@@ -1,4 +1,5 @@
-// Frozen and split panes, which ODF keeps in settings.xml as Calc's view state.
+// Panes, zoom, gridlines and headings, which ODF keeps in settings.xml as
+// Calc's view state.
 
 import type { Sheet, WriteSheet } from "../_types"
 import { MAX_COL_INDEX, MAX_ROW_INDEX } from "../limits"
@@ -10,8 +11,11 @@ const FROZEN = 2
 /** A twip is 1/20 pt and Calc states split positions in 96 DPI pixels. */
 const TWIPS_PER_PIXEL = 15
 
-const item = (name: string, type: "short" | "int" | "string", value: number | string) =>
-  xmlElement("config:config-item", { "config:name": name, "config:type": type }, String(value))
+const item = (
+  name: string,
+  type: "short" | "int" | "string" | "boolean",
+  value: number | string | boolean,
+) => xmlElement("config:config-item", { "config:name": name, "config:type": type }, String(value))
 
 function paneItems(sheet: WriteSheet): string[] | undefined {
   const { freezePane, splitPane } = sheet
@@ -38,19 +42,33 @@ function paneItems(sheet: WriteSheet): string[] | undefined {
   ]
 }
 
-/** The `office:settings` element, or nothing when no sheet has a pane. */
+function tableItems({ view, ...sheet }: WriteSheet): string[] {
+  const items = paneItems({ view, ...sheet }) ?? []
+  const zoom = view?.zoomScale
+  if (zoom !== undefined && zoom >= 10 && zoom <= 400) {
+    items.push(item("ZoomType", "short", 0), item("ZoomValue", "int", Math.round(zoom)))
+  }
+  if (view?.showGridLines === false) items.push(item("ShowGrid", "boolean", false))
+  return items
+}
+
+/** The `office:settings` element, or nothing when every view is the default one. */
 export function viewSettings(sheets: WriteSheet[]): string {
   const tables: string[] = []
   for (const sheet of sheets) {
-    const items = paneItems(sheet)
-    if (items) {
+    const items = tableItems(sheet)
+    if (items.length) {
       tables.push(xmlElement("config:config-item-map-entry", { "config:name": sheet.name }, items))
     }
   }
-  if (!tables.length) return ""
+  // Calc shows or hides headings for the whole document.
+  const headless =
+    sheets.length > 0 && sheets.every((sheet) => sheet.view?.showRowColHeaders === false)
+  if (!tables.length && !headless) return ""
   const view = xmlElement("config:config-item-map-entry", undefined, [
     item("ViewId", "string", "view1"),
     xmlElement("config:config-item-map-named", { "config:name": "Tables" }, tables),
+    ...(headless ? [item("HasColumnRowHeaders", "boolean", false)] : []),
   ])
   return xmlElement(
     "office:settings",
@@ -70,13 +88,29 @@ function named(el: XmlElement | undefined, name?: string): XmlElement | undefine
   )
 }
 
-/** Set `freezePane` or `splitPane` from the first view of a parsed settings.xml. */
-export function readPanes(doc: XmlElement, sheets: Sheet[]): void {
+const itemsOf = (el: XmlElement) => {
+  const values = new Map<string, string>()
+  for (const child of el.children) {
+    if (typeof child !== "string" && child.local === "config-item") {
+      values.set(child.attrs["config:name"]!, child.children.join(""))
+    }
+  }
+  return values
+}
+
+/** Set the panes and view settings of the sheets from the first view of settings.xml. */
+export function readViews(doc: XmlElement, sheets: Sheet[]): void {
   const settings = doc.children.find(
     (child): child is XmlElement => typeof child !== "string" && child.local === "settings",
   )
   const views = named(named(settings, "ooo:view-settings"), "Views")
-  const tables = named(named(views), "Tables")
+  const first = named(views)
+  if (!first) return
+  const general = itemsOf(first)
+  if (general.get("HasColumnRowHeaders") === "false") {
+    for (const sheet of sheets) sheet.view = { ...sheet.view, showRowColHeaders: false }
+  }
+  const tables = named(first, "Tables")
   if (!tables) return
   const byName = new Map(sheets.map((sheet) => [sheet.name, sheet]))
 
@@ -84,15 +118,16 @@ export function readPanes(doc: XmlElement, sheets: Sheet[]): void {
     if (typeof table === "string") continue
     const sheet = byName.get(table.attrs["config:name"]!)
     if (!sheet) continue
-    const values = new Map<string, number>()
-    for (const child of table.children) {
-      if (typeof child !== "string") {
-        values.set(child.attrs["config:name"]!, Number(child.children.join("")))
-      }
+    const items = itemsOf(table)
+    const values = { get: (name: string) => Number(items.get(name) ?? Number.NaN) }
+    const zoom = values.get("ZoomValue")
+    if (zoom >= 10 && zoom <= 400 && zoom !== 100) sheet.view = { ...sheet.view, zoomScale: zoom }
+    if ((items.get("ShowGrid") ?? general.get("ShowGrid")) === "false") {
+      sheet.view = { ...sheet.view, showGridLines: false }
     }
     const axis = (prefix: "Horizontal" | "Vertical", max: number) => {
       const mode = values.get(`${prefix}SplitMode`)
-      const position = Math.trunc(values.get(`${prefix}SplitPosition`) ?? 0)
+      const position = Math.trunc(values.get(`${prefix}SplitPosition`))
       const valid = (mode === SPLIT || mode === FROZEN) && position > 0 && position <= max
       return { mode, position: valid ? position : 0 }
     }

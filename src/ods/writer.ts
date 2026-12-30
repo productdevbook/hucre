@@ -7,6 +7,7 @@ import type {
   CellStyle,
   ColumnDef,
   ColumnRange,
+  RowDef,
   CellValue,
   WorkbookProperties,
   WriteSheet,
@@ -439,7 +440,9 @@ function columnElements(
   sheet: WriteSheet,
   dataColumns: number,
   layouts: Map<string, string>,
-  titles?: [number, number],
+  titles: [number, number] | undefined,
+  collector: StyleCollector,
+  styles: Array<CellStyle | undefined>,
 ): string[] {
   const attrs: Array<Record<string, string>> = []
   const levels = new Map<number, number>()
@@ -449,8 +452,9 @@ function columnElements(
     while (attrs.length <= col) attrs.push({})
     const properties: Record<string, string> = {}
     if (breaks.has(col)) properties["fo:break-before"] = "page"
-    if (width !== undefined && Number.isFinite(width)) {
-      properties["style:column-width"] = lengthFromChars(width)
+    const own = width ?? sheet.defaultColWidth
+    if (own !== undefined && Number.isFinite(own)) {
+      properties["style:column-width"] = lengthFromChars(own)
     }
     if (Object.keys(properties).length) {
       attrs[col]!["table:style-name"] = layoutStyleName(layouts, "table-column", properties)
@@ -460,8 +464,14 @@ function columnElements(
     const { width, hidden } = column
     const level = outlineLevel(column.outlineLevel)
     if (column.collapsed) collapsed.add(col)
-    if (width === undefined && !hidden && !level) return
+    const cellStyle = columnStyle(column)
+    if (width === undefined && !hidden && !level && !cellStyle) return
     style(col, width)
+    const name = cellStyle && getOrCreateStyleName(collector, cellStyle)
+    if (name) {
+      styles[col] = cellStyle
+      attrs[col]!["table:default-cell-style-name"] = name
+    }
     if (level) levels.set(col, level)
     if (hidden) attrs[col]!["table:visibility"] = "collapse"
   }
@@ -483,6 +493,12 @@ function columnElements(
     if (!attrs[col]?.["table:style-name"]) style(col, undefined)
   }
   while (attrs.length < Math.max(dataColumns, titles ? titles[1] + 1 : 0)) attrs.push({})
+  if (sheet.defaultColWidth !== undefined) {
+    while (attrs.length <= MAX_COL_INDEX) attrs.push({})
+    for (let c = 0; c < attrs.length; c++) {
+      if (!attrs[c]!["table:style-name"]) style(c, undefined)
+    }
+  }
 
   flattenSpan(levels, titles)
   const summaryRight = sheet.outlineProperties?.summaryRight ?? true
@@ -506,7 +522,8 @@ function columnElements(
       end - 1 !== titles?.[1] &&
       levels.get(end) === levels.get(c) &&
       attrs[end]!["table:style-name"] === run["table:style-name"] &&
-      attrs[end]!["table:visibility"] === run["table:visibility"]
+      attrs[end]!["table:visibility"] === run["table:visibility"] &&
+      attrs[end]!["table:default-cell-style-name"] === run["table:default-cell-style-name"]
     ) {
       end++
     }
@@ -520,6 +537,11 @@ function columnElements(
   return out
 }
 
+const columnStyle = (column: ColumnDef | ColumnRange): CellStyle | undefined => {
+  const numFmt = "numFmt" in column ? column.numFmt : undefined
+  return numFmt ? { numFmt, ...column.style } : column.style
+}
+
 /** The indices that start a page: the model names the last one of the page before. */
 function breaksBefore(breaks: number[] | undefined, last: number): Set<number> {
   const out = new Set<number>()
@@ -528,10 +550,11 @@ function breaksBefore(breaks: number[] | undefined, last: number): Set<number> {
 }
 
 /** The `<table:table-row>` attributes of the rows that state more than their cells. */
-function rowAttributes(sheet: WriteSheet, layouts: Map<string, string>) {
+function rowAttributes(sheet: WriteSheet, layouts: Map<string, string>, collector: StyleCollector) {
+  const styles = new Map<number, string>()
   const out = new Map<number, Record<string, string>>()
   const breaks = breaksBefore(sheet.rowBreaks, MAX_ROW_INDEX)
-  const add = (row: number, height: number | undefined, hidden: boolean | undefined) => {
+  const add = (row: number, { height = sheet.defaultRowHeight, hidden, style }: RowDef) => {
     const properties: Record<string, string> = {}
     if (breaks.has(row)) properties["fo:break-before"] = "page"
     if (height !== undefined && height > 0 && Number.isFinite(height)) {
@@ -543,13 +566,15 @@ function rowAttributes(sheet: WriteSheet, layouts: Map<string, string>) {
       attrs["table:style-name"] = layoutStyleName(layouts, "table-row", properties)
     }
     if (hidden) attrs["table:visibility"] = "collapse"
-    if (attrs["table:style-name"] || hidden) out.set(row, attrs)
+    const name = style && getOrCreateStyleName(collector, style)
+    if (name) styles.set(row, name)
+    if (Object.keys(attrs).length) out.set(row, attrs)
   }
-  for (const row of breaks) add(row, undefined, false)
-  for (const [row, { height, hidden }] of sheet.rowDefs ?? []) {
-    if (row >= 0 && row <= MAX_ROW_INDEX) add(row, height, hidden)
+  for (const row of breaks) add(row, {})
+  for (const [row, def] of sheet.rowDefs ?? []) {
+    if (row >= 0 && row <= MAX_ROW_INDEX) add(row, def)
   }
-  return out
+  return { attrs: out, styles }
 }
 
 function rowLevels(sheet: WriteSheet): Map<number, number> {
@@ -563,6 +588,10 @@ function rowLevels(sheet: WriteSheet): Map<number, number> {
 
 // ── Row serialization with merge and cell override support ──────────
 
+const sameRow = (a?: Record<string, string>, b?: Record<string, string>) =>
+  a?.["table:style-name"] === b?.["table:style-name"] &&
+  a?.["table:visibility"] === b?.["table:visibility"]
+
 const validationAt = (areas: ReturnType<SheetValidations["row"]>, col: number) =>
   areas.find((area) => area.c1 <= col && col <= area.c2)?.name
 
@@ -574,8 +603,10 @@ function rowToOds(
   styleCollector: StyleCollector,
   lastExtraCol: number,
   attrs: Record<string, string> | undefined,
+  rowStyle: string | undefined,
   areas: ReturnType<SheetValidations["row"]> = [],
   styleNames: Map<CellStyle, string>,
+  columnStyles: Array<CellStyle | undefined>,
   frames?: Map<number, string>,
 ): string {
   let cells = ""
@@ -588,6 +619,8 @@ function rowToOds(
   while (lastMeaningful > lastExtraCol && row[lastMeaningful] == null) lastMeaningful--
   lastMeaningful = Math.max(lastMeaningful, lastExtraCol)
   for (const area of areas) lastMeaningful = Math.max(lastMeaningful, area.c2)
+
+  // Calc misplaces a row's default style, so each cell of the row states it.
 
   let i = 0
   while (i <= lastMeaningful) {
@@ -641,7 +674,8 @@ function rowToOds(
 
     // Only a date or an override can carry a style.
     if (cellOverride?.style || cell instanceof Date) {
-      const { style, time } = odsCellStyle(cell ?? null, cellOverride?.style)
+      const inherited = sheet.rowDefs?.get(rowIndex)?.style ?? columnStyles[i]
+      const { style, time } = odsCellStyle(cell ?? null, cellOverride?.style ?? inherited)
       if (time) (ctx ??= {}).time = true
       if (style) {
         let name = styleNames.get(style)
@@ -649,7 +683,8 @@ function rowToOds(
           name = getOrCreateStyleName(styleCollector, style)
           styleNames.set(style, name)
         }
-        if (name) (ctx ??= {}).styleName = name
+        // A style that shows nothing still replaces the row's and the column's.
+        if (name || inherited) (ctx ??= {}).styleName = name || "Default"
       }
     }
 
@@ -674,6 +709,7 @@ function rowToOds(
           count++
         }
         const blank: Record<string, string> = {}
+        if (rowStyle) blank["table:style-name"] = rowStyle
         if (validation) blank["table:content-validation-name"] = validation
         if (count > 1) blank["table:number-columns-repeated"] = String(count)
         cells += xmlSelfClose("table:table-cell", blank)
@@ -683,17 +719,30 @@ function rowToOds(
     }
 
     if (validation) (ctx ??= {}).validation = validation
+    if (rowStyle && !ctx?.styleName) (ctx ??= {}).styleName = rowStyle
     const written = cellToOds(cell, ctx, styleCollector)
     const pictures = frames?.get(i)
     cells += pictures ? withFrames(written, pictures) : written
     i++
   }
 
+  if (rowStyle) cells += rowFiller(rowStyle, lastMeaningful + 1)
   // ODF requires at least one cell in a row.
   cells ||= "<table:table-cell/>"
   return attrs
     ? xmlElement("table:table-row", attrs, cells)
     : `<table:table-row>${cells}</table:table-row>`
+}
+
+/** The cells from `col` to the edge of the grid, all in the row's style. */
+function rowFiller(style: string, col: number): string {
+  const count = MAX_COL_INDEX + 1 - col
+  return count > 0
+    ? xmlSelfClose("table:table-cell", {
+        "table:style-name": style,
+        "table:number-columns-repeated": String(count),
+      })
+    : ""
 }
 
 // ── content.xml ─────────────────────────────────────────────────────
@@ -723,6 +772,7 @@ function tableStyleName(
   if (sheet.hidden || sheet.veryHidden) properties["table:display"] = "false"
   const color = odsColor(sheet.view?.tabColor)
   if (color) properties["table:tab-color"] = color
+  if (sheet.view?.rightToLeft) properties["style:writing-mode"] = "rl-tb"
   const master = masterPageName(sheet, index)
   return master || Object.keys(properties).length
     ? layoutStyleName(layouts, "table", properties, master)
@@ -830,9 +880,28 @@ function writeContentXml(
     const titleRows = titleSpan(sheet.pageSetup?.printTitlesRow)
     const titleColumns = titleSpan(sheet.pageSetup?.printTitlesColumn)
     if (titleRows) rowCount = Math.max(rowCount, titleRows[1] + 1)
-    const columns = columnElements(sheet, colCount, layouts, titleColumns)
-    const rowAttrs = rowAttributes(sheet, layouts)
+    const columnStyles: Array<CellStyle | undefined> = []
+    const columns = columnElements(
+      sheet,
+      colCount,
+      layouts,
+      titleColumns,
+      styleCollector,
+      columnStyles,
+    )
+    const { attrs: rowAttrs, styles: rowStyles } = rowAttributes(sheet, layouts, styleCollector)
+    // What a row without a `rowDefs` entry states.
+    const plain: Record<string, string> | undefined =
+      sheet.defaultRowHeight === undefined
+        ? undefined
+        : {
+            "table:style-name": layoutStyleName(layouts, "table-row", {
+              "style:row-height": `${sheet.defaultRowHeight}pt`,
+              "style:use-optimal-row-height": "false",
+            }),
+          }
     for (const r of rowAttrs.keys()) rowCount = Math.max(rowCount, r + 1)
+    for (const r of rowStyles.keys()) rowCount = Math.max(rowCount, r + 1)
     const levels = rowLevels(sheet)
     for (const r of levels.keys()) rowCount = Math.max(rowCount, r + 1)
     flattenSpan(levels, titleRows)
@@ -857,7 +926,7 @@ function writeContentXml(
       const groups = groupTags(r)
       if (groups) emit(groups)
       if (r === titleRows?.[0]) emit("<table:table-header-rows>")
-      const attrs = rowAttrs.get(r)
+      const attrs = rowAttrs.get(r) ?? plain
       // A distant cell can leave a gap of nearly a million rows. Keep
       // their positions without buffering one XML element per empty row.
       if (isGap(r)) {
@@ -869,8 +938,8 @@ function writeContentXml(
           r + 1 !== titleRows?.[0] &&
           !valid.startsAt(r + 1) &&
           levels.get(r + 1) === levels.get(first) &&
-          rowAttrs.get(r + 1)?.["table:style-name"] === attrs?.["table:style-name"] &&
-          rowAttrs.get(r + 1)?.["table:visibility"] === attrs?.["table:visibility"]
+          sameRow(rowAttrs.get(r + 1) ?? plain, attrs) &&
+          rowStyles.get(r + 1) === rowStyles.get(first)
         ) {
           r++
         }
@@ -887,8 +956,10 @@ function writeContentXml(
               styleCollector,
               -1,
               repeated,
+              rowStyles.get(first),
               areas,
               styleNames,
+              columnStyles,
             ),
           )
           continue
@@ -898,7 +969,9 @@ function writeContentXml(
             xmlElement(
               "table:table-row",
               { ...attrs, "table:number-rows-repeated": String(r - first + 1) },
-              [xmlSelfClose("table:table-cell")],
+              rowStyles.has(first)
+                ? rowFiller(rowStyles.get(first)!, 0)
+                : [xmlSelfClose("table:table-cell")],
             ),
           )
           continue
@@ -916,8 +989,10 @@ function writeContentXml(
           styleCollector,
           last,
           attrs,
+          rowStyles.get(r),
           areas,
           styleNames,
+          columnStyles,
           frames.get(r),
         ),
       )
@@ -926,6 +1001,11 @@ function writeContentXml(
     if (titleRows?.[1] === rowCount - 1) emit("</table:table-header-rows>")
     const closing = groupTags(rowCount)
     if (closing) emit(closing)
+    if (plain && rowCount > 0 && rowCount <= MAX_ROW_INDEX) {
+      const rest = String(MAX_ROW_INDEX + 1 - rowCount)
+      const attrs = { ...plain, "table:number-rows-repeated": rest }
+      emit(xmlElement("table:table-row", attrs, [xmlSelfClose("table:table-cell")]))
+    }
 
     const sheetNames: string[] = []
     appendNames(sheetNames, names.get(sheet.name))

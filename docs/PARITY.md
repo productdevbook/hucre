@@ -954,15 +954,28 @@ superscript and subscript, indent, rotation, shrink to fit, reading direction,
 locked and hidden, background colour, borders (diagonals included), horizontal and vertical
 alignment, wrap and number format. Also frozen and split panes, tab colour,
 data validation, auto filter, page setup, headers and footers, pictures,
-conditional formatting, sheet protection, outline groups and page breaks.
+conditional formatting, sheet protection, outline groups, page breaks, row and
+column formats, default sizes and view settings.
 
-Not carried in **either** direction: row and column formats as such
-(`RowDef.style`, `ColumnDef.style`; the reader applies ODF column and row
-default styles to cells), default row height and column width, outline
-auto width, the other sheet view settings,
-tables, and background and in-cell pictures. The two streaming writers carry no
-panes, tab colour, validation, auto filter, page setup, pictures, conditional
-formatting, protection, outline groups or page breaks.
+Not carried in **either** direction: auto width, tables, and background and
+in-cell pictures. The two streaming writers carry no panes, view settings, tab
+colour, validation, auto filter, page setup, pictures, conditional formatting,
+protection, outline groups, page breaks, row or column formats or default sizes.
+
+### Row and column formats, default sizes and view settings
+
+Row and column styles are carried with `readStyles`. LibreOffice 25.8 applies a
+row's `table:default-cell-style-name` to other rows, so a row style is written
+the way Calc writes it, on every cell of the row up to the last column, and read
+back from such a run. ODF has no sheet default for heights and widths:
+`defaultRowHeight` and `defaultColWidth` are written on every row and column
+without one, to the edge of the grid. A row at the default height reads back
+without `height`; a column states its width even at the default.
+
+Zoom, gridlines, headings and right-to-left are carried. Calc shows headings per
+document, so they are hidden only when every sheet hides them. LibreOffice
+saves zoom, gridlines and panes only from a window it opened: a headless resave
+drops them, while its XLSX export keeps them.
 
 ### Outline groups and page breaks
 

@@ -338,6 +338,8 @@ export interface LayoutStyle {
   height?: number
   /** A column or row that starts a printed page */
   breakBefore?: boolean
+  /** A table laid out from the right */
+  rightToLeft?: boolean
   /** A table that is not displayed */
   hidden?: boolean
   tabColor?: Color
@@ -376,6 +378,7 @@ function toLayout(family: string, el: XmlElement): LayoutStyle | undefined {
     const tab = attrs?.["table:tab-color"] ?? attrs?.["tableooo:tab-color"]
     return {
       hidden: attrs?.["table:display"] === "false",
+      ...(attrs?.["style:writing-mode"] === "rl-tb" && { rightToLeft: true }),
       ...(tab && /^#[0-9a-fA-F]{6}$/.test(tab) && { tabColor: color(tab) }),
     }
   }
@@ -484,7 +487,8 @@ export function readColumns(
   layouts: LayoutStyles,
   dataWidth: number,
   budget: LayoutBudget,
-): { columns: Sheet["columns"]; colBreaks: number[] } {
+  styles?: Map<string, CellStyle>,
+): { columns: Sheet["columns"]; colBreaks: number[]; defaultColWidth?: number } {
   const out: NonNullable<Sheet["columns"]> = []
   const colBreaks: number[] = []
   const outline: ColumnOutline = { level: 0, closed: false }
@@ -496,30 +500,42 @@ export function readColumns(
     out[i] = { ...out[i], ...column }
     return true
   }
+  // The run that ends the grid says how wide the rest of it is.
+  let tail: XmlElement | undefined
   let end = 0
+  for (const run of columnRuns(table)) {
+    end = run.end
+    tail = run.column
+  }
+  const rest = end >= PADDED_GRID_COLUMNS && tail && !isHidden(tail)
+  const defaultColWidth = rest ? layoutOf(layouts, "table-column", tail!)?.width : undefined
+  end = 0
   for (const run of columnRuns(table, outline)) {
     const { column, start } = run
     end = run.end
     const layout = layoutOf(layouts, "table-column", column)
     const width = layout?.width
     const hidden = isHidden(column)
+    const name = column.attrs["table:default-cell-style-name"]
+    const style = name === undefined || name === "Default" ? undefined : styles?.get(name)
     const level = Math.min(outline.level, MAX_OUTLINE)
     if (layout?.breakBefore && start > 0) colBreaks.push(start - 1)
     // The summary column follows its group, which is where Excel marks it.
     const collapsed = outline.closed
     outline.closed = false
     if (collapsed) set(start, { collapsed })
-    if (width === undefined && !hidden && !level) continue
+    if (width === undefined && !hidden && !level && !style) continue
     const last = !hidden && !level && end >= PADDED_GRID_COLUMNS ? Math.min(end, dataWidth) : end
     const own = {
       ...(width !== undefined && { width }),
       ...(hidden && { hidden }),
       ...(level && { outlineLevel: level }),
+      ...(style && { style }),
     }
     for (let i = start; i < last; i++) if (!set(i, own)) break
   }
   if (outline.closed && end <= MAX_COL_INDEX) set(end, { collapsed: true })
-  return { columns: out.length ? out : undefined, colBreaks }
+  return { columns: out.length ? out : undefined, colBreaks, defaultColWidth }
 }
 
 export interface RowRun {
@@ -528,6 +544,7 @@ export interface RowRun {
   height?: number
   hidden?: boolean
   level?: number
+  style?: CellStyle
 }
 
 export function toRowDefs(
@@ -538,7 +555,7 @@ export function toRowDefs(
 ): Sheet["rowDefs"] {
   const out: NonNullable<Sheet["rowDefs"]> = new Map()
   const limit = Math.min(maxRows, MAX_ROW_INDEX + 1)
-  for (const { start, count, height, hidden, level } of runs) {
+  for (const { start, count, height, hidden, level, style } of runs) {
     for (let row = start; row < Math.min(start + count, limit); row++) {
       if (row >= rowCount) {
         if (!budget.rows) break
@@ -548,6 +565,7 @@ export function toRowDefs(
         ...(height !== undefined && { height }),
         ...(hidden && { hidden }),
         ...(level && { outlineLevel: level }),
+        ...(style && { style }),
       })
     }
   }

@@ -428,6 +428,34 @@ async function checkOdsOutlineAndBreaks() {
   console.log("  ok   Calc ODS outline groups and page breaks")
 }
 
+async function checkOdsSheetFormats() {
+  const bold = { font: { bold: true } }
+  const italic = { font: { italic: true } }
+  const ods = await writeOds({
+    sheets: [
+      {
+        name: "S",
+        rows: [
+          ["a", "b"],
+          ["c", "d"],
+        ],
+        columns: [{}, { style: bold }],
+        rowDefs: new Map([[1, { style: italic }]]),
+        defaultRowHeight: 30,
+        defaultColWidth: 20,
+      },
+    ],
+  })
+  const [sheet] = (await readOds(resaveOds("formats.ods", ods), { readStyles: true })).sheets
+  deepStrictEqual([...sheet.rowDefs], [[1, { style: italic }]])
+  deepStrictEqual(
+    ["0,0", "0,1", "1,0", "1,1"].map((at) => sheet.cells.get(at)?.style?.font),
+    [undefined, bold.font, italic.font, italic.font],
+  )
+  deepStrictEqual([sheet.defaultColWidth, Math.round(sheet.defaultRowHeight)], [20, 30])
+  console.log("  ok   Calc ODS row and column formats and default sizes")
+}
+
 async function checkOdsFormulas() {
   const cells = new Map()
   const rows = [
@@ -842,6 +870,7 @@ try {
   await checkOdsImages()
   await checkOdsConditionalAndProtection()
   await checkOdsOutlineAndBreaks()
+  await checkOdsSheetFormats()
   await checkOdsFormulas()
   await checkOdsFormulaEdit()
   await checkRelativeOdsNames()
