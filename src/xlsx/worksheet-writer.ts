@@ -16,7 +16,6 @@ import type {
   AutoFilterColumn,
   RowDef,
   WriteSheet,
-  CellStyle,
   ColumnDef,
   ColumnRange,
   ConditionalRule,
