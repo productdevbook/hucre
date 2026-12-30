@@ -1,6 +1,6 @@
 // What styles.xml holds that no cell carries, kept for saveXlsx.
 import type { StylesCollectorOptions } from "./styles-writer"
-import { parseStyles } from "./styles"
+import { parseStyles, resolveStyle } from "./styles"
 import { BUILTIN_NUM_FMTS, BUILTIN_NUM_FMT_IDS } from "./builtin-num-fmts"
 import { writeXml } from "./sheet-capture"
 import { parseXml, type XmlElement } from "../xml/parser"
@@ -51,11 +51,34 @@ export function openedStyles(entries: ReadonlyMap<string, Uint8Array>): StylesCo
     return writeXml(node)
   }
 
+  let namedStyles: StylesCollectorOptions["namedStyles"]
+  const styleXfs = findChild(root, "cellStyleXfs")
+  const cellStyles = findChild(root, "cellStyles")
+  if (styleXfs && cellStyles && parsed.cellStyleXfs!.length > 1) {
+    const full = { ...parsed, cellXfs: parsed.cellStyleXfs!, kept: undefined }
+    namedStyles = {
+      xfs: childElements(styleXfs).map((node, i) => ({
+        attrs: node.attrs,
+        // A built-in number format stays under its id; a code would freeze its locale.
+        style: {
+          ...resolveStyle(full, i),
+          ...(!parsed.numFmts.has(full.cellXfs[i]!.numFmtId) && { numFmt: undefined }),
+        },
+        children: childElements(node)
+          .filter((child) => child.local !== "extLst")
+          .map(standalone)
+          .join(""),
+      })),
+      cellStyles: standalone(cellStyles),
+    }
+  }
+
   const dxfs = indexed ? findChild(root, "dxfs") : undefined
   return {
     builtinNumFmtIds,
     defaultXf: parsed.cellXfs[0],
     dxfs: dxfs && childElements(dxfs).map((dxf, i) => [standalone(dxf), parsed.dxfs[i]]),
     tableStyles: styled ? standalone(tableStyles) : undefined,
+    namedStyles,
   }
 }

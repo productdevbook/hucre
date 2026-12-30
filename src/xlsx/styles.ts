@@ -1,4 +1,5 @@
 import { parseFont, parseColor } from "./font-reader"
+import { KEPT_XF, type Kept, type KeptXf } from "../_kept"
 // ── Styles Parser ────────────────────────────────────────────────────
 // Parses xl/styles.xml — number formats, fonts, fills, borders, cell XFs.
 
@@ -30,6 +31,9 @@ export interface ParsedStyles {
   fills: FillStyle[]
   borders: BorderStyle[]
   cellXfs: CellXf[]
+  cellStyleXfs?: CellXf[]
+  /** Set by openXlsx to have resolved styles carry {@link KEPT_XF}, one object per format. */
+  kept?: KeptXf[]
   /**
    * Differential formats from `<dxfs>`, indexed by the `dxfId` that
    * conditional-formatting rules (and table styles) reference. Unlike
@@ -47,6 +51,8 @@ export interface CellXf {
   alignment?: AlignmentStyle
   protection?: CellProtection
   quotePrefix?: boolean
+  xfId?: number
+  pivotButton?: boolean
   applyNumberFormat?: boolean
   applyFont?: boolean
   applyFill?: boolean
@@ -75,6 +81,7 @@ export function parseStyles(xml: string): ParsedStyles {
   const fills: FillStyle[] = []
   const borders: BorderStyle[] = []
   const cellXfs: CellXf[] = []
+  const cellStyleXfs: CellXf[] = []
   const dxfs: CellStyle[] = []
 
   for (const child of doc.children) {
@@ -94,6 +101,9 @@ export function parseStyles(xml: string): ParsedStyles {
       case "borders":
         parseBorders(child, borders)
         break
+      case "cellStyleXfs":
+        parseCellXfs(child, cellStyleXfs)
+        break
       case "cellXfs":
         parseCellXfs(child, cellXfs)
         break
@@ -110,7 +120,7 @@ export function parseStyles(xml: string): ParsedStyles {
   const palette = readIndexedPalette(doc)
   for (const group of [fonts, fills, borders, dxfs]) resolveIndexed(group, palette)
 
-  return { numFmts, fonts, fills, borders, cellXfs, dxfs }
+  return { numFmts, fonts, fills, borders, cellXfs, cellStyleXfs, dxfs }
 }
 
 // ── Indexed colours ──────────────────────────────────────────────────
@@ -363,6 +373,10 @@ function parseCellXf(el: XmlElement): CellXf {
     borderId: Number(el.attrs["borderId"] ?? "0"),
   }
 
+  const xfId = Number(el.attrs["xfId"] ?? "0")
+  if (xfId > 0) xf.xfId = xfId
+  if (el.attrs["pivotButton"] === "1" || el.attrs["pivotButton"] === "true") xf.pivotButton = true
+
   if (el.attrs["applyNumberFormat"] === "1" || el.attrs["applyNumberFormat"] === "true") {
     xf.applyNumberFormat = true
   }
@@ -524,6 +538,11 @@ function parseAlignment(el: XmlElement): AlignmentStyle {
  * Resolve a cell style index (the `s` attribute on a cell) to a full CellStyle.
  * Returns an object only containing applied style properties.
  */
+/** `{}` says nothing; a style that only names its parent format still has to be kept. */
+export function hasStyle(style: CellStyle): boolean {
+  return Object.keys(style).length > 0 || (style as Kept<CellStyle>)[KEPT_XF] !== undefined
+}
+
 export function resolveStyle(styles: ParsedStyles, styleIndex: number): CellStyle {
   const xf = styles.cellXfs[styleIndex]
   if (!xf) return {}
@@ -573,6 +592,13 @@ export function resolveStyle(styles: ParsedStyles, styleIndex: number): CellStyl
   // Protection
   if (xf.protection) {
     result.protection = xf.protection
+  }
+
+  if (styles.kept && (xf.xfId || xf.pivotButton)) {
+    ;(result as Kept<CellStyle>)[KEPT_XF] = styles.kept[styleIndex] ??= {
+      xfId: xf.xfId ?? 0,
+      pivotButton: !!xf.pivotButton,
+    }
   }
 
   return result

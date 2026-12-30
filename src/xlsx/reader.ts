@@ -132,6 +132,7 @@ export async function readWorkbookParts(
     sheetRelMap,
     nonWorksheetKinds,
   } = parts
+  if (views && parsedStyles) parsedStyles.kept = []
 
   // 7b. Parse theme colors if theme1.xml exists
   let themeColors: string[] | undefined

@@ -7,6 +7,7 @@ import { parseCellRef, parseRangeFilter, parseRange as parseRangeRef } from "../
 export { parseCellRef } from "../_cell-ref"
 import { readPasswordDigest } from "./password"
 import type {
+  RowDef,
   ReadWarning,
   Sheet,
   Cell,
@@ -38,7 +39,8 @@ import type { StringTableEntry } from "./shared-strings"
 import { applyFontProp } from "./font-reader"
 import type { ParsedStyles } from "./styles"
 import type { Relationship } from "./relationships"
-import { resolveStyle } from "./styles"
+import { hasStyle, resolveStyle } from "./styles"
+import { AUTO_HEIGHT, CALC_ALWAYS, type Kept } from "../_kept"
 import { cloneCellStyle } from "../_style"
 import { EXCEL_ERRORS, PAPER_SIZE_REVERSE } from "./worksheet-codes"
 import { worksheetBranches } from "./alternate-content"
@@ -464,6 +466,7 @@ function worksheetParser(
   let cellFormulaType = "" // "shared", "array", or ""
   let cellFormulaSi = -1 // shared formula index
   let cellFormulaRef = "" // formula ref range
+  let cellFormulaCa = false
   let cellFormulaCm = false // dynamic array flag
   let cellImageId: string | undefined // in-cell picture, resolved from `vm`
   let cellFormulaDataTable: DataTableFormula | undefined
@@ -520,7 +523,7 @@ function worksheetParser(
                 }
                 if (collapsed) range.collapsed = true
                 if (bestFit) range.autoWidth = true
-                if (columnStyle && Object.keys(columnStyle).length > 0) range.style = columnStyle
+                if (columnStyle && hasStyle(columnStyle)) range.style = columnStyle
                 columnRanges.push(range)
               }
               break
@@ -541,7 +544,7 @@ function worksheetParser(
               }
               if (collapsed) def.collapsed = true
               if (bestFit) def.autoWidth = true
-              if (columnStyle && Object.keys(columnStyle).length > 0) {
+              if (columnStyle && hasStyle(columnStyle)) {
                 // Each column gets its own copy: `columnDefs` is the caller's
                 // to edit, and `resolveStyle` hands out shared records.
                 def.style = cloneCellStyle(columnStyle)
@@ -601,6 +604,14 @@ function worksheetParser(
               if (!Number.isNaN(rowNum) && !Number.isNaN(height)) {
                 const existing = rowDefs.get(rowNum) ?? {}
                 existing.height = height
+                rowDefs.set(rowNum, existing)
+              }
+            } else if (ctx.views && attrs["ht"]) {
+              const rowNum = currentRowNum - 1
+              const height = Number(attrs["ht"])
+              if (!Number.isNaN(rowNum) && !Number.isNaN(height)) {
+                const existing: Kept<RowDef> = rowDefs.get(rowNum) ?? {}
+                existing[AUTO_HEIGHT] = height
                 rowDefs.set(rowNum, existing)
               }
             }
@@ -680,6 +691,7 @@ function worksheetParser(
             cellFormulaType = ""
             cellFormulaSi = -1
             cellFormulaRef = ""
+            cellFormulaCa = false
             cellFormulaDataTable = undefined
             // `cm` lives on `<c>` (§18.3.1.4) and is a one-based index
             // into xl/metadata.xml's cellMetadata collection, not a
@@ -712,6 +724,7 @@ function worksheetParser(
             if (attrs["ref"]) {
               cellFormulaRef = attrs["ref"]
             }
+            cellFormulaCa = ctx.views !== undefined && isOn(attrs["ca"])
             if (cellFormulaType === "dataTable") {
               cellFormulaDataTable = readDataTableAttrs(attrs)
             }
@@ -1281,6 +1294,10 @@ function worksheetParser(
                 cellFormulaDataTable,
                 cellImageId,
               )
+              if (cellFormulaCa) {
+                const cell = cells.get(`${effRow},${effCol}`)
+                if (cell) (cell as Kept<Cell>)[CALC_ALWAYS] = true
+              }
               // Track max dimensions
               if (effRow >= 0 && effCol >= 0) {
                 if (effCol > maxCol) maxCol = effCol
@@ -2236,7 +2253,7 @@ function processCell(
     }
     if (ctx.readStyles && ctx.styles && styleIndex >= 0) {
       const style = resolveStyle(ctx.styles, styleIndex)
-      if (Object.keys(style).length > 0) {
+      if (hasStyle(style)) {
         cell.style = style
       } else if (styleIndex >= ctx.styles.cellXfs.length) {
         // The xf the cell names is not in the file, so the cell comes back

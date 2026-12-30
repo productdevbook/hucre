@@ -1,6 +1,7 @@
 import { reconcileRowEdit } from "../_opened-values"
 import { EXCEL_ERRORS } from "./worksheet-codes"
 import type {
+  Cell,
   CellType,
   CellValue,
   CellStyle,
@@ -14,6 +15,7 @@ import type {
   WriteSheet,
 } from "../_types"
 import { validateRowIndex } from "../_validate"
+import { AUTO_HEIGHT, CALC_ALWAYS, type Kept } from "../_kept"
 import { isHyperlinkValue } from "./hyperlink"
 import { overrideRows } from "./cell-overrides"
 import { toCellValue } from "../_inline-cells"
@@ -44,6 +46,7 @@ export interface ResolvedCell {
   formulaRef?: string
   formulaDataTable?: DataTableFormula
   formulaDynamic?: boolean
+  [CALC_ALWAYS]?: true
   richText?: RichTextRun[]
   hyperlink?: Hyperlink
 }
@@ -91,7 +94,8 @@ export function hasRowAttributes(rowDef?: RowDef): boolean {
       Boolean(rowDef.hidden) ||
       Boolean(rowDef.outlineLevel) ||
       Boolean(rowDef.collapsed) ||
-      rowDef.style !== undefined)
+      rowDef.style !== undefined ||
+      (rowDef as Kept<RowDef>)[AUTO_HEIGHT] !== undefined)
   )
 }
 
@@ -207,6 +211,7 @@ export function* resolveRows(sheet: WriteSheet): Generator<ResolvedRow> {
           formulaRef: cellOverride.formulaRef ?? existing?.formulaRef,
           formulaDataTable: cellOverride.formulaDataTable ?? existing?.formulaDataTable,
           formulaDynamic: cellOverride.formulaDynamic ?? existing?.formulaDynamic,
+          [CALC_ALWAYS]: (cellOverride as Kept<Cell>)[CALC_ALWAYS],
           richText: cellOverride.richText ?? existing?.richText,
           hyperlink: cellOverride.hyperlink ?? existing?.hyperlink,
         }

@@ -166,21 +166,24 @@ protection, custom table styles with their differential formats, pictures
 used by the theme, and the formatting of comments whose text is unchanged.
 The workbook code name is kept only with macros, which are what refer to it.
 
+Named cell styles, each cell format's link to one and its `pivotButton` flag,
+`<f ca="1">` and measured row heights (`ht` without `customHeight`) are kept
+too, without appearing in the model. The named style and pivot button travel
+with a cell's `style` object and copies of it, so assigning a new object drops
+them, and a style copied into another opened workbook takes the named style at
+the same position there.
+
 With no edit at all, 180 workbooks of the repository fixtures and the Open
 XML SDK test corpus still lose the following; the number is how many of them.
 
-| Lost                                                                                        | Workbooks  |
-| ------------------------------------------------------------------------------------------- | ---------- |
-| Named cell styles. Cells keep their formatting; the style gallery and the link to it do not | 62         |
-| `calcChain.xml`, which Excel rebuilds                                                       | 54         |
-| Automatic row heights (`ht` without `customHeight`), which the application computes again   | 43         |
-| The `pivotButton` flag of a cell format                                                     | 22         |
-| The `ca` (always calculate) flag of a formula; the workbook is recalculated on load anyway  | 16         |
-| Cell metadata of rich values and cube functions (`vm`, `metadata.xml`)                      | 5          |
-| `lastPrinted`, `template`, `totalTime` and content type document properties                 | 3 or fewer |
-| A dialog sheet, saved as an empty worksheet                                                 | 1          |
-| XML map cell bindings (`tableSingleCells`)                                                  | 1          |
-| The high-definition copy of a picture, and the cached drawing of a SmartArt graphic         | 1          |
+| Lost                                                                                | Workbooks  |
+| ----------------------------------------------------------------------------------- | ---------- |
+| `calcChain.xml`, which Excel rebuilds                                               | 54         |
+| Cell metadata of rich values and cube functions (`vm`, `metadata.xml`)              | 5          |
+| `lastPrinted`, `template`, `totalTime` and content type document properties         | 3 or fewer |
+| A dialog sheet, saved as an empty worksheet                                         | 1          |
+| XML map cell bindings (`tableSingleCells`)                                          | 1          |
+| The high-definition copy of a picture, and the cached drawing of a SmartArt graphic | 1          |
 
 One further file, written by a pre-release of Excel 2007 with relationship
 types of its own, opens with no sheets, and two are over the cell limit and

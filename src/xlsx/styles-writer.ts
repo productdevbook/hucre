@@ -13,6 +13,7 @@ import type {
 } from "../_types"
 import { xmlDocument, xmlElement, xmlSelfClose } from "../xml/writer"
 import { cloneBorder, cloneFill, cloneFont } from "../_style"
+import { KEPT_XF, type Kept } from "../_kept"
 import { FPB_NS, FPB_XF_EXT_URI } from "./feature-property-bag"
 
 const NS_SPREADSHEET = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -251,6 +252,13 @@ interface NumFmtEntry {
   formatCode: string
 }
 
+const APPLY_FLAGS = [
+  ["numFmtId", "applyNumberFormat"],
+  ["fontId", "applyFont"],
+  ["fillId", "applyFill"],
+  ["borderId", "applyBorder"],
+] as const
+
 interface XfEntry {
   key: string
   numFmtId: number
@@ -260,8 +268,17 @@ interface XfEntry {
   alignment?: AlignmentStyle
   protection?: CellProtection
   quotePrefix?: boolean
+  xfId?: number
+  pivotButton?: boolean
   /** Excel 2024 checkbox feature: emit `<extLst>` with xfComplement. */
   hasCheckboxFeature?: boolean
+}
+
+export interface NamedStyles {
+  /** `<cellStyleXfs>`: each entry's attributes, child XML and formatting. */
+  xfs: { attrs: Record<string, string>; children: string; style: CellStyle }[]
+  /** `<cellStyles>` as XML. */
+  cellStyles: string
 }
 
 export interface StylesCollectorOptions {
@@ -270,6 +287,7 @@ export interface StylesCollectorOptions {
   /** Differential formats to keep at their positions, as XML and as parsed. */
   dxfs?: [string, CellStyle][]
   tableStyles?: string
+  namedStyles?: NamedStyles
   /**
    * Reuse a cell format across cells that pass the *same* style object,
    * skipping the key rebuild. Only sound when the caller cannot mutate a
@@ -349,7 +367,7 @@ export function createStylesCollector(
   // `registerXf` builds one, checkbox flag included, or a style that sets
   // nothing — `{}` — never finds it and gets a second, identical xf. A
   // cell read back as explicitly unformatted (#601) relies on landing here.
-  const defaultXfKey = "nf:0|f:0|fl:0|b:0|a:|p:|q:0|cb:0"
+  const defaultXfKey = "x:0|pb:0|nf:0|f:0|fl:0|b:0|a:|p:|q:0|cb:0"
   const xfs: XfEntry[] = [
     {
       key: defaultXfKey,
@@ -452,6 +470,21 @@ export function createStylesCollector(
     return id
   }
 
+  // Named styles keep their positions, so a kept xfId still points at the same one.
+  const styleXfs = (options?.namedStyles?.xfs ?? []).map(({ attrs, children, style }) => {
+    const numFmtId = Number(attrs.numFmtId ?? 0)
+    const ids = {
+      numFmtId: style.numFmt ? addNumFmt(style.numFmt) : numFmtId,
+      fontId: style.font ? addFont(inheritBaseFont(style.font)) : 0,
+      fillId: style.fill ? addFill(style.fill) : Number(attrs.fillId ?? 0) === 1 ? 1 : 0,
+      borderId: style.border ? addBorder(style.border) : 0,
+    }
+    return { ...ids, attrs: { ...attrs, ...ids }, children }
+  })
+  const styleXfXml = styleXfs.map(({ attrs, children }) =>
+    children ? xmlElement("xf", attrs, children) : xmlSelfClose("xf", attrs),
+  )
+
   function alignmentKey(a?: AlignmentStyle): string {
     if (!a) return ""
     const parts: string[] = []
@@ -550,7 +583,13 @@ export function createStylesCollector(
       ? (builtinNumFmtIds?.get(style.numFmt) ?? addNumFmt(style.numFmt))
       : 0
 
+    const kept = (style as Kept<CellStyle>)[KEPT_XF]
+    const xfId = kept && kept.xfId < styleXfs.length ? kept.xfId : 0
+    const pivotButton = kept?.pivotButton
+
     const key = [
+      `x:${xfId}`,
+      pivotButton ? "pb:1" : "pb:0",
       `nf:${numFmtId}`,
       `f:${fontId}`,
       `fl:${fillId}`,
@@ -577,6 +616,8 @@ export function createStylesCollector(
       alignment: style.alignment ? { ...style.alignment } : undefined,
       protection: style.protection ? { ...style.protection } : undefined,
       quotePrefix: style.quotePrefix,
+      xfId,
+      pivotButton,
       hasCheckboxFeature: checkbox || undefined,
     })
     xfMap.set(key, id)
@@ -637,16 +678,14 @@ export function createStylesCollector(
     const borderChildren = borders.map((b) => serializeBorder(b.border))
     parts.push(xmlElement("borders", { count: borders.length }, borderChildren))
 
-    // cellStyleXfs (one default entry)
     parts.push(
-      xmlElement("cellStyleXfs", { count: 1 }, [
-        xmlSelfClose("xf", {
-          numFmtId: 0,
-          fontId: 0,
-          fillId: 0,
-          borderId: 0,
-        }),
-      ]),
+      xmlElement(
+        "cellStyleXfs",
+        { count: styleXfXml.length || 1 },
+        styleXfXml.length
+          ? styleXfXml
+          : [xmlSelfClose("xf", { numFmtId: 0, fontId: 0, fillId: 0, borderId: 0 })],
+      ),
     )
 
     // cellXfs
@@ -656,14 +695,17 @@ export function createStylesCollector(
         fontId: xf.fontId,
         fillId: xf.fillId,
         borderId: xf.borderId,
-        xfId: 0,
+        xfId: xf.xfId ?? 0,
       }
 
       if (xf.quotePrefix) attrs["quotePrefix"] = true
-      if (xf.numFmtId !== 0) attrs["applyNumberFormat"] = true
-      if (xf.fontId !== 0) attrs["applyFont"] = true
-      if (xf.fillId !== 0) attrs["applyFill"] = true
-      if (xf.borderId !== 0) attrs["applyBorder"] = true
+      if (xf.pivotButton) attrs["pivotButton"] = true
+      // Without the flag, LibreOffice takes a facet from the named style instead.
+      const parent = styleXfs[xf.xfId ?? 0]
+      for (const [id, flag] of APPLY_FLAGS) {
+        if (xf.xfId) attrs[flag] = xf[id] !== parent[id]
+        else if (xf[id] !== 0) attrs[flag] = true
+      }
 
       const hasAlignment = xf.alignment !== undefined
       const hasProtection = xf.protection !== undefined
@@ -701,9 +743,10 @@ export function createStylesCollector(
 
     // cellStyles — required by OOXML validators
     parts.push(
-      xmlElement("cellStyles", { count: 1 }, [
-        xmlSelfClose("cellStyle", { name: "Normal", xfId: 0, builtinId: 0 }),
-      ]),
+      options?.namedStyles?.cellStyles ??
+        xmlElement("cellStyles", { count: 1 }, [
+          xmlSelfClose("cellStyle", { name: "Normal", xfId: 0, builtinId: 0 }),
+        ]),
     )
 
     // dxfs (differential formatting for conditional formatting) — always emit

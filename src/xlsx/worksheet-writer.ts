@@ -24,6 +24,7 @@ import type {
   Sparkline,
   Hyperlink,
 } from "../_types"
+import { AUTO_HEIGHT, CALC_ALWAYS, type Kept } from "../_kept"
 import { BARE_DATE_STYLE, DEFAULT_DATE_FORMAT, type StylesCollector } from "./styles-writer"
 import { dateToSerial } from "../_date"
 import {
@@ -327,6 +328,9 @@ export function rowAttributes(
   if (rowDef?.height !== undefined) {
     attrs["ht"] = rowDef.height
     attrs["customHeight"] = 1
+  } else {
+    const measured = (rowDef as Kept<RowDef> | undefined)?.[AUTO_HEIGHT]
+    if (measured !== undefined) attrs["ht"] = measured
   }
   if (rowDef?.hidden) attrs["hidden"] = 1
   if (rowDef?.outlineLevel) attrs["outlineLevel"] = rowDef.outlineLevel
@@ -1044,6 +1048,7 @@ export function serializeCell(
       fElement = xmlElement("f", undefined, fText)
     }
 
+    if (resolved[CALC_ALWAYS]) fElement = `<f ca="1"${fElement.slice(2)}`
     const children: string[] = [fElement]
 
     // Cached formula result. A bare <v> reads back as a number, so text

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest"
-import { openXlsx, readXlsx, saveXlsx, writeXlsx, type WriteOptions } from "../src/index"
+import {
+  insertRows,
+  openXlsx,
+  readXlsx,
+  saveXlsx,
+  writeXlsx,
+  type WriteOptions,
+} from "../src/index"
 import { ZipReader } from "../src/zip/reader"
 import { ZipWriter } from "../src/zip/writer"
 import { chart } from "./_xlsx-objects"
@@ -233,5 +240,91 @@ describe("saving keeps what no cell carries", () => {
       ),
     )
     expect(map.get("xl/workbook.xml")).toContain(name)
+  })
+})
+
+describe("saving keeps what belongs to a cell format or a row", () => {
+  const styles = "xl/styles.xml"
+  const ids = (xml: string, block: string) =>
+    xml
+      .split(`<${block} `)[1]!
+      .split(`</${block}>`)[0]!
+      .match(/<xf [^>]*>/g)!
+
+  const named = () =>
+    build(
+      {
+        sheets: [
+          { name: "S", cells: new Map([["0,0", { value: "a", style: { numFmt: "0.00" } }]]) },
+        ],
+      },
+      replace(
+        styles,
+        /<cellStyleXfs[\s\S]*<\/cellStyleXfs>/,
+        '<cellStyleXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="10" fontId="1" fillId="0" borderId="0" applyFont="1"/></cellStyleXfs>',
+      ),
+      replace(styles, /<fonts count="1">/, '<fonts count="2">'),
+      replace(styles, "</fonts>", '<font><i/><sz val="11"/><name val="Arial"/></font></fonts>'),
+      (m) =>
+        m.set(
+          styles,
+          m
+            .get(styles)!
+            .replace(/<xf numFmtId="164"[^>]*?xfId="0"/, (xf) =>
+              xf.replace('xfId="0"', 'xfId="1" pivotButton="1"'),
+            )
+            .replace(
+              /<cellStyles[\s\S]*<\/cellStyles>/,
+              '<cellStyles count="2"><cellStyle name="Normal" xfId="0" builtinId="0"/><cellStyle name="Mine" xfId="1"/></cellStyles>',
+            ),
+        ),
+    )
+
+  const cellXf = (map: Map<string, string>, address: string) => {
+    const s = Number(new RegExp(`<c r="${address}"[^>]*? s="(\\d+)"`).exec(map.get(sheet)!)![1])
+    return ids(map.get(styles)!, "cellXfs")[s]!
+  }
+
+  it("keeps named styles, the format's parent and its pivot button", async () => {
+    const map = await saved(await named())
+    expect(map.get(styles)).toContain('<cellStyle name="Mine" xfId="1"/>')
+    const parent = ids(map.get(styles)!, "cellStyleXfs")[1]!
+    expect(parent).toContain('numFmtId="10"')
+    expect(parent).not.toContain('fontId="0"')
+    const xf = cellXf(map, "A1")
+    expect(xf).toContain('xfId="1"')
+    expect(xf).toContain('pivotButton="true"')
+    // The cell has the default font, not the named style's italic one.
+    expect(xf).toContain('applyFont="true"')
+  })
+
+  it("keeps the named style of a cell whose formatting was edited", async () => {
+    const workbook = await openXlsx(await named())
+    const cell = workbook.sheets[0]!.cells!.get("0,0")!
+    cell.style = { ...cell.style, font: { bold: true } }
+    const out = await saveXlsx(workbook)
+    await validatePackage(out)
+    const xf = cellXf(await parts(out), "A1")
+    expect(xf).toContain('xfId="1"')
+    expect(xf).toContain('applyFont="true"')
+  })
+
+  it("keeps a formula that always recalculates, also after rows move", async () => {
+    const bytes = await build(
+      { sheets: [{ name: "S", cells: new Map([["0,0", { formula: "NOW()" }]]) }] },
+      replace(sheet, "<f>", '<f ca="1">'),
+    )
+    expect((await saved(bytes)).get(sheet)).toContain('<f ca="1">NOW()</f>')
+    const workbook = await openXlsx(bytes)
+    insertRows(workbook.sheets[0]!, 0, 1)
+    expect((await parts(await saveXlsx(workbook))).get(sheet)).toContain('<f ca="1">NOW()</f>')
+  })
+
+  it("keeps a measured row height without making it a custom one", async () => {
+    const bytes = await source(replace(sheet, '<row r="2"', '<row r="2" ht="31.5"'))
+    const map = await saved(bytes)
+    expect(map.get(sheet)).toContain('<row r="2" ht="31.5">')
+    expect(map.get(sheet)).not.toContain("customHeight")
+    expect((await readXlsx(bytes)).sheets[0]!.rowDefs).toBeUndefined()
   })
 })

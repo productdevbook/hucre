@@ -1,6 +1,7 @@
 import type { Sheet, Cell, CellValue, MergeRange } from "../_types"
 import { isInRange, parseCellRef, toRange, type RangeLike } from "../cell-utils"
 import { cloneCellStyle } from "../_style"
+import { CALC_ALWAYS, type Kept } from "../_kept"
 import { carryOpenedValues, rowValueAt } from "../_opened-values"
 import { InvalidArgumentError } from "../errors"
 import { MAX_COL_INDEX, MAX_ROW_INDEX } from "../limits"
@@ -26,6 +27,7 @@ function cloneCell(
     rowCopy instanceof Date && cell.value === rowValue ? rowCopy : cloneValue(cell.value)
   const result: Cell = { value, type: cell.type }
   if (cell.style) result.style = cloneCellStyle(cell.style)
+  if ((cell as Kept<Cell>)[CALC_ALWAYS]) (result as Kept<Cell>)[CALC_ALWAYS] = true
   if (cell.checkbox !== undefined) result.checkbox = cell.checkbox
   if (cell.formula !== undefined) result.formula = cell.formula
   if (cell.formulaResult !== undefined) {
