@@ -16,7 +16,14 @@ const columns = [{ name: "Item" }, { name: "Qty" }]
 const roundTrip = async (sheet: Partial<WriteSheet>) =>
   (await readOds(await writeOds({ sheets: [{ name: "S", rows, ...sheet }] }))).sheets[0]!
 
-async function readRanges(ranges: string) {
+const texts = (width: number, count: number) =>
+  Array.from(
+    { length: count },
+    () =>
+      `<table:table-row>${Array.from({ length: width }, (_, i) => `<table:table-cell office:value-type="string"><text:p>h${i}</text:p></table:table-cell>`).join("")}</table:table-row>`,
+  ).join("")
+
+async function readRanges(ranges: string, body = texts(4, 3)) {
   const ns = ["office", "table", "text"]
     .map((n) => `xmlns:${n}="urn:oasis:names:tc:opendocument:xmlns:${n}:1.0"`)
     .join(" ")
@@ -25,7 +32,7 @@ async function readRanges(ranges: string) {
   add("mimetype", "application/vnd.oasis.opendocument.spreadsheet")
   add(
     "content.xml",
-    `<office:document-content ${ns}><office:body><office:spreadsheet><table:table table:name="S"><table:table-row><table:table-cell/></table:table-row></table:table><table:database-ranges>${ranges}</table:database-ranges></office:spreadsheet></office:body></office:document-content>`,
+    `<office:document-content ${ns}><office:body><office:spreadsheet><table:table table:name="S">${body}</table:table><table:database-ranges>${ranges}</table:database-ranges></office:spreadsheet></office:body></office:document-content>`,
   )
   return (await readOds(await zip.build())).sheets[0]!
 }
@@ -37,9 +44,16 @@ describe("ODS tables as database ranges", () => {
   it("round-trips name, range, columns and filter buttons beside the sheet filter", async () => {
     const tables: TableDefinition[] = [
       { name: "Sales", range: "A1:B3", columns, showAutoFilter: true },
-      { name: "Plain", range: "D1:D2", columns: [{ name: "Column1" }], showAutoFilter: false },
+      { name: "Plain", range: "D1:D2", columns: [{ name: "Note" }], showAutoFilter: false },
     ]
-    const sheet = await roundTrip({ tables, autoFilter: { range: "F1:F3" } })
+    const sheet = await roundTrip({
+      rows: [
+        ["Item", "Qty", null, "Note"],
+        ["a", 1],
+      ],
+      tables,
+      autoFilter: { range: "F1:F3" },
+    })
     expect(sheet.tables).toEqual(tables)
     expect(sheet.autoFilter).toEqual({ range: "F1:F3" })
   })
@@ -77,6 +91,7 @@ describe("ODS tables as database ranges", () => {
       wide("a", 0) +
         wide("a", 1) +
         Array.from({ length: 100_000 }, (_, i) => wide(`t_${i}`, i + 2)).join(""),
+      texts(16_384, 12),
     )
     expect(sheet.tables!.map((t) => t.name)).toEqual(["a", "t_0", "t_1", "t_2"])
   }, 60_000)
@@ -144,16 +159,18 @@ describe("ODS ranges that are no valid XLSX table", () => {
     expect(sheet.autoFilter).toEqual(autoFilter)
   })
 
-  it("makes column names unique and text, in the header cells too", async () => {
+  it.each([
+    ["repeated", ["a", "A"]],
+    ["numeric", ["a", 2024]],
+    ["empty", [null, "a"]],
+    ["dated", ["a", new Date(Date.UTC(2024, 0, 1))]],
+  ])("reads no table under a %s header and leaves its cells alone", async (_, header) => {
     const sheet = await roundTrip({
-      rows: [
-        ["a", "a", "A", 5, null],
-        [1, 2, 3, 4, 5],
-      ],
-      tables: [{ name: "T", range: "A1:E2", columns: [] }],
+      rows: [header, [1, 2]],
+      tables: [{ name: "T", range: "A1:B2", columns: [] }],
     })
-    const header = ["a", "a2", "A3", "5", "Column5"]
-    expect(sheet.tables![0]!.columns.map((c) => c.name)).toEqual(header)
-    expect(sheet.rows[0]).toEqual(header)
+    expect(sheet.tables).toBeUndefined()
+    expect(sheet.autoFilter).toEqual({ range: "A1:B2" })
+    expect(sheet.rows[0]!.map((v) => v ?? null)).toEqual(header)
   })
 })

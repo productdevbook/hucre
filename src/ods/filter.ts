@@ -248,46 +248,19 @@ function toRect(cells: string[]): MergeRange | undefined {
   return { startRow: from.row, startCol: from.col, endRow: to.row, endCol: to.col }
 }
 
-/**
- * Name the columns after the header cells, unique without case as Excel
- * makes them, and write the names back: XLSX requires the two to agree.
- */
-function nameColumns(sheet: Sheet, rect: MergeRange): TableColumn[] | undefined {
+/** The header cells as column names, if they are the distinct texts XLSX requires there. */
+function columnNames(sheet: Sheet, rect: MergeRange): TableColumn[] | undefined {
   const { startRow, startCol, endCol } = rect
-  for (let col = startCol; col <= endCol; col++) {
-    if (sheet.cells?.get(`${startRow},${col}`)?.formula) return
-  }
-  while (sheet.rows.length <= startRow) sheet.rows.push([])
-  const header = sheet.rows[startRow] ?? []
-  while (header.length < startCol) header.push(null)
   const used = new Set<string>()
-  const suffixes = new Map<string, number>()
-  return Array.from({ length: endCol - startCol + 1 }, (_, i) => {
-    const col = startCol + i
-    const value = header[col]
-    const base =
-      value instanceof Date
-        ? value.toISOString()
-        : value === null || value === undefined || value === ""
-          ? `Column${i + 1}`
-          : String(value)
-    const key = base.toLowerCase()
-    let suffix = suffixes.get(key) ?? 2
-    let name = base
-    while (used.has(name.toLowerCase())) name = `${base}${suffix++}`
-    suffixes.set(key, suffix)
+  const columns: TableColumn[] = []
+  for (let col = startCol; col <= endCol; col++) {
+    const name = sheet.rows[startRow]?.[col]
+    if (typeof name !== "string" || !name || used.has(name.toLowerCase())) return
+    if (sheet.cells?.get(`${startRow},${col}`)?.formula) return
     used.add(name.toLowerCase())
-    if (header[col] !== name) {
-      header[col] = name
-      const cell = sheet.cells?.get(`${startRow},${col}`)
-      if (cell) {
-        cell.value = name
-        cell.type = "string"
-        delete cell.richText
-      }
-    }
-    return { name }
-  })
+    columns.push({ name })
+  }
+  return columns
 }
 
 interface TableCandidate {
@@ -354,7 +327,7 @@ function addTables(candidates: TableCandidate[], namedRanges: NamedRange[]): voi
       !(filtered && overlaps(rect, filtered)) &&
       !others.some((other) => overlaps(rect, other)) &&
       !sheet.merges?.some((merge) => overlaps(rect, merge))
-    const columns = valid ? nameColumns(sheet, rect) : undefined
+    const columns = valid ? columnNames(sheet, rect) : undefined
     if (!columns) {
       if (buttons) rejected.push(candidate)
       continue
