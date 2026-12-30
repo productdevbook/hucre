@@ -181,14 +181,19 @@ export function createSaxDecoder(
   const decoder = new TextDecoder("utf-8")
   let buf = ""
   let bomStripped = false
+  let inText = false
   return (chunk) => {
     const final = chunk === undefined
-    buf += decoder.decode(chunk, { stream: !final })
+    const piece = decoder.decode(chunk, { stream: !final })
+    buf += piece
     if (!bomStripped && buf.length) {
       if (buf.charCodeAt(0) === 0xfeff) buf = buf.slice(1)
       bomStripped = true
     }
+    // Rescanning a held text run for every chunk costs its length each time.
+    if (inText && !final && buf.length <= SAX_TEXT_FLUSH_CHARS && !piece.includes("<")) return
     buf = processSaxBuffer(buf, handlers, final, strict)
+    inText = buf !== "" && buf.charCodeAt(0) !== 60 /* < */
   }
 }
 
