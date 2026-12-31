@@ -457,6 +457,40 @@ describe("ZipReader — data descriptor entries", () => {
 // ZipReader — extractStream
 // ═══════════════════════════════════════════════════════════════════════
 
+describe("ZipReader — part names that differ only in case (#720)", () => {
+  const body = enc.encode("<sst/>")
+
+  it("finds an entry whose spelling differs from the path that was asked for", async () => {
+    const buf = buildZip([{ name: "xl/SharedStrings.xml", body }])
+    const zip = new ZipReader(buf)
+
+    expect(zip.has("xl/sharedStrings.xml")).toBe(true)
+    expect(dec.decode(await zip.extract("xl/sharedStrings.xml"))).toBe("<sst/>")
+    expect(zip.declaredSize("xl/sharedStrings.xml")).toBe(body.length)
+
+    const streamed = await collect(zip.extractStream("xl/sharedStrings.xml"))
+    expect(dec.decode(streamed)).toBe("<sst/>")
+  })
+
+  it("keeps the exact spelling when two entries differ only in case", async () => {
+    const buf = buildZip([
+      { name: "xl/SharedStrings.xml", body: enc.encode("capital") },
+      { name: "xl/sharedStrings.xml", body: enc.encode("lower") },
+    ])
+    const zip = new ZipReader(buf)
+
+    expect(dec.decode(await zip.extract("xl/sharedStrings.xml"))).toBe("lower")
+    expect(dec.decode(await zip.extract("xl/SharedStrings.xml"))).toBe("capital")
+  })
+
+  it("still reports a path that is not in the archive", () => {
+    const zip = new ZipReader(buildZip([{ name: "xl/sharedStrings.xml", body }]))
+
+    expect(zip.has("xl/styles.xml")).toBe(false)
+    expect(zip.declaredSize("xl/styles.xml")).toBeUndefined()
+  })
+})
+
 describe("ZipReader — extractStream", () => {
   it("throws for an entry that is not in the archive", () => {
     const buf = buildZip([{ name: "a.txt", body: enc.encode("hello") }])
