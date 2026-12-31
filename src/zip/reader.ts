@@ -140,7 +140,7 @@ export class ZipReader {
 
   /** Check if an entry exists */
   has(path: string): boolean {
-    return this.entryMap.has(path)
+    return this.lookup(path) !== undefined
   }
 
   /**
@@ -171,7 +171,7 @@ export class ZipReader {
    * archive contradicting itself and is not trusted.
    */
   declaredSize(path: string): number | undefined {
-    const entry = this.entryMap.get(path)
+    const entry = this.lookup(path)
     if (!entry?.uncompressedSize) return undefined
     const most =
       entry.compressionMethod === 0
@@ -183,7 +183,7 @@ export class ZipReader {
 
   /** Extract a single file by path */
   async extract(path: string): Promise<Uint8Array> {
-    const entry = this.entryMap.get(path)
+    const entry = this.lookup(path)
     if (!entry) {
       throw new ZipError(`Entry not found: ${path}`)
     }
@@ -192,7 +192,7 @@ export class ZipReader {
 
   /** Extract a single file as a ReadableStream of decompressed bytes */
   extractStream(path: string): ReadableStream<Uint8Array> {
-    const entry = this.entryMap.get(path)
+    const entry = this.lookup(path)
     if (!entry) {
       throw new ZipError(`Entry not found: ${path}`)
     }
@@ -212,6 +212,29 @@ export class ZipReader {
   }
 
   // ── Private ─────────────────────────────────────────────────────
+
+  /**
+   * Find the central-directory entry for a path.
+   *
+   * The exact spelling wins. OPC part names are compared
+   * case-insensitively (ECMA-376 Part 2, part name equivalence), and some
+   * producers store `xl/SharedStrings.xml` while the relationships name
+   * `xl/sharedStrings.xml`. Without the fallback every cell of type `s`
+   * reads as null. See #720.
+   *
+   * The scan only runs when the exact name is absent, so two entries that
+   * differ only in case still resolve to the one that was asked for.
+   */
+  private lookup(path: string): CentralDirEntry | undefined {
+    const exact = this.entryMap.get(path)
+    if (exact) return exact
+
+    const wanted = path.toLowerCase()
+    for (const entry of this.centralDir) {
+      if (entry.fileName.toLowerCase() === wanted) return entry
+    }
+    return undefined
+  }
 
   private readEndOfCentralDir(): void {
     // EOCD is at least 22 bytes and located at the end of the file.
