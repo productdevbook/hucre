@@ -120,6 +120,26 @@ describe("formatValue — Scientific", () => {
   it("0.00E+00 with small number", () => {
     expect(formatValue(0.005, "0.00E+00")).toBe("5.00E-03")
   })
+
+  it("##0.0E+0 keeps the exponent a multiple of three", () => {
+    // Microsoft's "Number format codes" page: ##0.0E+0 shows 12,345 as 12.3E+3
+    expect(formatValue(12345, "##0.0E+0")).toBe("12.3E+3")
+    expect(formatValue(-12345, "##0.0E+0")).toBe("-12.3E+3")
+    expect(formatValue(1000, "##0.0E+0")).toBe("1.0E+3")
+    expect(formatValue(999, "##0.0E+0")).toBe("999.0E+0")
+    expect(formatValue(1, "##0.0E+0")).toBe("1.0E+0")
+    expect(formatValue(0.000123, "##0.0E+0")).toBe("123.0E-6")
+    expect(formatValue(0, "##0.0E+0")).toBe("0.0E+0")
+  })
+
+  it("##0.0E+0 moves to the next exponent when rounding reaches 1000", () => {
+    expect(formatValue(999960, "##0.0E+0")).toBe("1.0E+6")
+  })
+
+  it("#0.00E+0 keeps the exponent even", () => {
+    expect(formatValue(12345, "#0.00E+0")).toBe("1.23E+4")
+    expect(formatValue(123456, "#0.00E+0")).toBe("12.35E+4")
+  })
 })
 
 // ── Text Format ─────────────────────────────────────────────────────
