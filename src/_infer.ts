@@ -58,9 +58,15 @@ export function inferType(value: CellValue, preserveLeadingZeros: boolean): Cell
  * `Number()` accepts and none of which a spreadsheet cell means.
  */
 export function parseNumber(s: string): number | null {
-  // Handle locale-aware numbers like "1,234.56" or "1,234"
-  // Strip commas that are thousands separators (followed by 3 digits)
-  const stripped = s.replace(/,(\d{3})/g, "$1")
+  // Handle locale-aware numbers like "1,234.56" or "1,234".
+  // A comma is a thousands separator only inside a leading group run: one to
+  // three digits, then `,ddd` groups, ending where the integer part ends. A
+  // bare `/,(\d{3})/g` also ate commas in "1,2345" (12345), "1234,567"
+  // (1234567) and "1.5,000" (1.5), which are not grouped numbers.
+  const stripped = s.replace(
+    /^([+-]?\d{1,3})((?:,\d{3})+)(?![\d,])/,
+    (_m, head: string, groups: string) => head + groups.replace(/,/g, ""),
+  )
   // Now try parsing
   if (stripped === "" || stripped === "-" || stripped === "+") return null
   // Must look like a number (avoid parsing random strings)
