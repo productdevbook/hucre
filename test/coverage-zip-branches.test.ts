@@ -257,12 +257,14 @@ describe("ZipReader — ZIP64 extra field", () => {
     expect(() => new ZipReader(buf)).toThrow(/Truncated ZIP64 extra field for entry: a\.txt/)
   })
 
-  it("rejects a ZIP64 extra field whose declared size runs past the file", () => {
+  it("rejects a ZIP64 extra field whose declared size runs past the field", () => {
     // The header claims 24 bytes of ZIP64 data but the extra field length
-    // stops at the header, so the third value would be read out of the EOCD
-    // and beyond the end of the archive.
+    // stops at the header, so the values would be read out of whatever
+    // follows: the EOCD here, the next record's bytes in a longer directory.
     const extra = zip64Extra([], { declaredSize: 24 })
-    expect(() => new ZipReader(buildZip([escapedEntry(extra)]))).toThrow(/extends beyond file/)
+    expect(() => new ZipReader(buildZip([escapedEntry(extra)]))).toThrow(
+      /Truncated ZIP64 extra field for entry: a\.txt/,
+    )
   })
 
   it("refuses a ZIP64 size larger than JavaScript can index", () => {
