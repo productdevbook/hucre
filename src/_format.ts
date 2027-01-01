@@ -633,7 +633,7 @@ function formatFraction(value: number, fmt: string): string {
   // ('"#"?/?') from being mistaken for an integer slot.
   const hasIntPart = /[#0?]/.test(head.core)
 
-  const intPart = Math.trunc(value)
+  let intPart = Math.trunc(value)
   // With no whole-part placeholder there is nowhere to put the integer, so
   // Excel folds it into the numerator: 2.5 under "??/??" is "5/2", not
   // "1/2". Formatting the remainder alone would drop the whole part
@@ -668,6 +668,14 @@ function formatFraction(value: number, fmt: string): string {
     const result = findBestFraction(target, maxDen)
     bestNum = result.num
     bestDen = result.den
+  }
+
+  // The remainder can also round up to a whole one: 9.995 under "# ?/?" is
+  // 9 and 1/1, and 2.99 under "# ?/8" is 2 and 8/8. Excel carries it into
+  // the whole part and shows "10" and "3", never "9 1/1".
+  if (hasIntPart && bestNum === bestDen) {
+    intPart += value < 0 ? -1 : 1
+    bestNum = 0
   }
 
   // Nothing left for the fraction area: either the value is whole, or the
