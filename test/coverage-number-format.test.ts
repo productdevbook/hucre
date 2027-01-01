@@ -448,6 +448,15 @@ describe("formatValue — Excel parity", () => {
     expect(formatValue(-3.1, "# ?/2")).toBe("-3")
   })
 
+  // The remainder can round up to a whole one as well. Excel carries it
+  // into the whole part: 9.995 under "# ?/?" is "10", not "9 1/1".
+  it("carries a remainder that rounds up to a whole one into the whole part", () => {
+    expect(formatValue(9.995, "# ?/?")).toBe("10")
+    expect(formatValue(0.999, "# ?/?")).toBe("1")
+    expect(formatValue(2.99, "# ?/8")).toBe(formatValue(3, "# ?/8"))
+    expect(formatValue(-2.99, "# ?/8")).toBe("-3")
+  })
+
   // The remainder only rounds away against a coarse denominator; a search
   // that can reach the value still renders a fraction.
   it("still renders a fraction when the denominator can represent the remainder", () => {
