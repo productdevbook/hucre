@@ -132,6 +132,18 @@ describe("formatValue — Text", () => {
   it("@ with string value", () => {
     expect(formatValue("hello", "@")).toBe("hello")
   })
+
+  // `$$`, `$&`, `` $` `` and `$'` are replacement patterns to
+  // String.prototype.replace, and ordinary text in a cell.
+  it.each(["a$$b", "a$&b", "a$`b", "a$'b"])("@ keeps %j as it is", (text) => {
+    expect(formatValue(text, "@")).toBe(text)
+  })
+
+  it("keeps dollar signs in a text section with literal text, at every @", () => {
+    expect(formatValue("a$$b", '0;-0;0;"<"@">"')).toBe("<a$$b>")
+    expect(formatValue("$&", '@" / "@')).toBe("$& / $&")
+    expect(formatValue("$'", '@"!"')).toBe("$'!")
+  })
 })
 
 // ── Date Formats ────────────────────────────────────────────────────

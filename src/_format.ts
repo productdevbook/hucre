@@ -376,7 +376,9 @@ function applyTextSection(value: string, section: string): string {
   const expanded = expandLiterals(cleaned)
 
   if (expanded.includes("@")) {
-    return expanded.replace(/@/g, value)
+    // A replacer function, not `value` itself: in a replacement string `$$`,
+    // `$&`, `` $` `` and `$'` are patterns, so "a$$b" came out as "a$b".
+    return expanded.replace(/@/g, () => value)
   }
 
   // If no @ placeholder, return value as-is
