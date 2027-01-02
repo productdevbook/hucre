@@ -74,6 +74,27 @@ for (const [label, rows] of [
   )
 }
 
+// Formulas, by what LibreOffice computes from them. The cells hold 0, so one
+// it cannot parse, or does not calculate, never matches by accident.
+const FORMULAS = [
+  ["IF(A1>1,2,3)", 2],
+  ["ROUND(SUM(A1,A2)/3,1)", 3.7],
+  ["INDEX({1,2;3,4},2,1)", 3],
+  ["SUM((A1,A2),1)", 12],
+]
+const formulaRows = FORMULAS.map(([, result], i) => [i + 5, result])
+const formulaSheets = [
+  {
+    name: "S",
+    rows: FORMULAS.map((_, i) => [i + 5, 0]),
+    cells: new Map(FORMULAS.map(([formula], i) => [`${i},1`, { formula }])),
+  },
+]
+cases.push(
+  ["writeOds-formulas.ods", formulaRows, () => writeOds({ sheets: formulaSheets })],
+  ["writeXlsx-formulas.xlsx", formulaRows, () => writeXlsx({ sheets: formulaSheets })],
+)
+
 const work = mkdtempSync(join(tmpdir(), "hucre-libreoffice-"))
 let failures = 0
 
