@@ -109,12 +109,17 @@ export function odsSeparatorsToExcel(formula: string): string {
   return isExcel ? formula : converted
 }
 
-/** Put parentheses around every argument that has a `~` directly in it. */
+/**
+ * Put parentheses around every argument that has a `~` directly in it, and
+ * around a whole formula that does: Excel has no bare `=A1,A3` either.
+ */
 function parenthesizeUnions(formula: string): string {
   if (!formula.includes("~")) return formula
   const parens: Array<{ at: number; paren: string }> = []
   // The bracket around the current character, and its argument so far.
-  const open: Array<{ isCall: boolean; start: number; isUnion: boolean }> = []
+  // The formula itself counts as one.
+  const whole = { isCall: true, start: 0, isUnion: false }
+  const open = [whole]
 
   mapPunctuation(formula, (char, scope, index) => {
     if (char === "(" || char === "{") {
@@ -133,6 +138,7 @@ function parenthesizeUnions(formula: string): string {
     }
     return char
   })
+  if (whole.isUnion) parens.push({ at: 0, paren: "(" }, { at: formula.length, paren: ")" })
 
   let out = ""
   let from = 0

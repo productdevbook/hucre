@@ -205,6 +205,8 @@ describe("ODS formula separators", () => {
     ["RANK(1;[.A1]~[.A3])", "RANK(1,(A1,A3))"],
     ["RANK(1;[.A1]~[.A3];0)", "RANK(1,(A1,A3),0)"],
     ["SUM([.A1]~[.A3]~[.A5])", "SUM((A1,A3,A5))"],
+    ["[.A1]~[.A3]", "(A1,A3)"],
+    ["SUM([.A1]~[.A3])~[.A5]", "(SUM((A1,A3)),A5)"],
     ["SUM(AREAS([.A1]~[.A3]);[.B1]~[.B3])", "SUM(AREAS((A1,A3)),(B1,B3))"],
     ["SUM(INDEX([.A1]~[.A3];1;1;1)~[.B1])", "SUM((INDEX((A1,A3),1,1,1),B1))"],
     ['IF([.A1]="a~b";([.A1]~[.A3]);1)', 'IF(A1="a~b",(A1,A3),1)'],
