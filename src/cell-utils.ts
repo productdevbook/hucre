@@ -21,9 +21,14 @@ export { colToLetter, cellRef, rangeRef } from "./xlsx/worksheet-writer"
  * character from the excluded class, so it can't need the char the previous
  * match consumed. The negative lookahead rejects a
  * following "(" (so "SUM(" / "ATAN2(" are not treated as the column "SUM"
- * etc.) and a following letter/digit (so "A1B" isn't split).
+ * etc.) and a following letter/digit (so "A1B" isn't split). A preceding
+ * apostrophe also rejects the match: the token after one is inside a
+ * quoted sheet name, and `'A1'!A1` names a sheet "A1" — shifting the name
+ * would point the formula at a different sheet (#698). The letters match
+ * either case: `parseCellRef` and `letterToCol` already read both, and a
+ * hand-authored file can spell a reference `a1` the same as `A1` (#698).
  */
-const A1_REF_TOKEN = /(^|[^A-Za-z0-9_$])(\$?[A-Z]{1,3}\$?\d+)(?![A-Za-z0-9_(])/g
+const A1_REF_TOKEN = /(^|[^A-Za-z0-9_$'])(\$?[A-Za-z]{1,3}\$?\d+)(?![A-Za-z0-9_(])/g
 
 /**
  * The sheet a reference is qualified with, written either Excel's way
@@ -236,10 +241,10 @@ export function r1c1ToA1(formula: string, currentRow: number, currentCol: number
  * Replaces all A1 references in the formula string.
  */
 export function a1ToR1C1(formula: string, currentRow?: number, currentCol?: number): string {
-  // Match A1 patterns: $A$1, A1, $A1, A$1, AA100 — but skip refs inside
+  // Match A1 patterns: $A$1, A1, $A1, A$1, AA100, either case of letters (#698) — but skip refs inside
   // function names ("LOG10") and string literals ("AB1").
   return replaceA1Refs(formula, (ref) => {
-    const m = /(\$?)([A-Z]{1,3})(\$?)(\d+)/.exec(ref)!
+    const m = /(\$?)([A-Za-z]{1,3})(\$?)(\d+)/.exec(ref)!
     const colDollar = m[1]
     const colLetters = m[2]
     const rowDollar = m[3]

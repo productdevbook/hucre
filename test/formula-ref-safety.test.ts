@@ -22,6 +22,14 @@ describe("a1ToR1C1 — does not corrupt function names or string literals", () =
   it("does not treat ATAN2( as the column AT", () => {
     expect(a1ToR1C1("ATAN2(B2,C3)")).toBe("ATAN2(R2C2,R3C3)")
   })
+
+  it("reads a lowercase reference the same as an uppercase one", () => {
+    // The tokenizer hands either case to this converter (#698); a
+    // lowercase reference must convert, not throw.
+    expect(a1ToR1C1("a1")).toBe("R1C1")
+    expect(a1ToR1C1("a1*2", 1, 1)).toBe(a1ToR1C1("A1*2", 1, 1))
+    expect(a1ToR1C1("log10(a1)")).toBe("log10(R1C1)")
+  })
 })
 
 describe("ODS formula conversion — function names and literals preserved", () => {
